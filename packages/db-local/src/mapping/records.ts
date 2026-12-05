@@ -60,11 +60,15 @@ export type PartyRecord = {
   updatedAt: string;
 };
 
-/** Farmer master record after migration 004 (revision + optional contact fields). */
+export type PartyRegistrationClassification = "permanent" | "temporary";
+
+/** Farmer master record after migration 004, with Phase 43C identity columns. */
 export type FarmerRecord = PartyRecord & {
   revision: number;
   contactNumber: string | null;
   locality: string | null;
+  registrationClassification: PartyRegistrationClassification;
+  normalizedCode: string;
 };
 
 /** Buyer master record after migration 005. Stored on the traders table. */
@@ -72,6 +76,8 @@ export type BuyerRecord = PartyRecord & {
   revision: number;
   contactNumber: string | null;
   locality: string | null;
+  registrationClassification: PartyRegistrationClassification;
+  normalizedCode: string;
 };
 
 /** Vegetable catalog record after migration 006. */
@@ -82,6 +88,20 @@ export type VegetableRecord = PartyRecord & {
 /** Package-type catalog record after migration 006. No default tare fields. */
 export type PackageTypeRecord = PartyRecord & {
   revision: number;
+};
+
+/** Vegetable-specific packaging rule after migration 024. */
+export type VegetablePackageRuleRecord = {
+  id: string;
+  stallId: string;
+  vegetableId: string;
+  packageTypeId: string;
+  deductionWeightHundredths: number;
+  rentPerPackageMinor: number;
+  isActive: boolean;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
 };
 
 /** Stall commission policy pointer after migration 007. */
@@ -558,6 +578,13 @@ export function mapPartyRow(
   };
 }
 
+function requireClassification(value: unknown, label: string): "permanent" | "temporary" {
+  if (value === "permanent" || value === "temporary") {
+    return value;
+  }
+  throw new RowMappingError(`${label} must be permanent or temporary.`);
+}
+
 export function mapFarmerRow(row: Record<string, unknown>): FarmerRecord {
   const base = mapPartyRow(row, "farmers");
   return {
@@ -565,6 +592,11 @@ export function mapFarmerRow(row: Record<string, unknown>): FarmerRecord {
     revision: requireInteger(row["revision"], "farmers.revision"),
     contactNumber: optionalString(row["contact_number"], "farmers.contact_number"),
     locality: optionalString(row["locality"], "farmers.locality"),
+    registrationClassification: requireClassification(
+      row["registration_classification"],
+      "farmers.registration_classification",
+    ),
+    normalizedCode: requireString(row["normalized_code"], "farmers.normalized_code"),
   };
 }
 
@@ -575,6 +607,11 @@ export function mapBuyerRow(row: Record<string, unknown>): BuyerRecord {
     revision: requireInteger(row["revision"], "traders.revision"),
     contactNumber: optionalString(row["contact_number"], "traders.contact_number"),
     locality: optionalString(row["locality"], "traders.locality"),
+    registrationClassification: requireClassification(
+      row["registration_classification"],
+      "traders.registration_classification",
+    ),
+    normalizedCode: requireString(row["normalized_code"], "traders.normalized_code"),
   };
 }
 
@@ -591,6 +628,29 @@ export function mapPackageTypeRow(row: Record<string, unknown>): PackageTypeReco
   return {
     ...base,
     revision: requireInteger(row["revision"], "package_types.revision"),
+  };
+}
+
+export function mapVegetablePackageRuleRow(
+  row: Record<string, unknown>,
+): VegetablePackageRuleRecord {
+  return {
+    id: requireString(row["id"], "vegetable_package_rules.id"),
+    stallId: requireString(row["stall_id"], "vegetable_package_rules.stall_id"),
+    vegetableId: requireString(row["vegetable_id"], "vegetable_package_rules.vegetable_id"),
+    packageTypeId: requireString(row["package_type_id"], "vegetable_package_rules.package_type_id"),
+    deductionWeightHundredths: requireInteger(
+      row["deduction_weight_hundredths"],
+      "vegetable_package_rules.deduction_weight_hundredths",
+    ),
+    rentPerPackageMinor: requireInteger(
+      row["rent_per_package_minor"],
+      "vegetable_package_rules.rent_per_package_minor",
+    ),
+    isActive: requireBoolean01(row["is_active"], "vegetable_package_rules.is_active"),
+    revision: requireInteger(row["revision"], "vegetable_package_rules.revision"),
+    createdAt: requireString(row["created_at"], "vegetable_package_rules.created_at"),
+    updatedAt: requireString(row["updated_at"], "vegetable_package_rules.updated_at"),
   };
 }
 

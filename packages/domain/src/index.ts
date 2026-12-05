@@ -11,6 +11,16 @@ export {
 export { netWeightHundredths } from "./weight.js";
 
 export {
+  BILL_NEAREST_RUPEE_ROUNDING_ID,
+  calculatePackageRulePreview,
+  previewBuyerBillTotals,
+  roundBillTotalToNearestRupee,
+  type NearestRupeeProposal,
+  type PackageRulePreviewInput,
+  type PackageRulePreviewResult,
+} from "./package-rule-preview.js";
+
+export {
   PACKAGE_WEIGHT_ENTRY_MAX_ROWS,
   summarizePackageWeightEntry,
   summarizeValidatedPackageWeights,
@@ -153,6 +163,37 @@ export {
 } from "./reports.js";
 
 export {
+  EXPENSE_PAYMENT_METHODS,
+  EXPENSE_COMMIT_BLOCKERS,
+  EXPENSE_COMMIT_BLOCKED_MESSAGE,
+  EXPENSE_PREVIEW_BLOCKED_MESSAGE,
+  listExpenseCommitBlockers,
+  validateExpenseDraft,
+  type ExpensePaymentMethod,
+  type ExpenseCommitBlocker,
+} from "./expenses.js";
+export {
+  compareDashboardReportCutoff,
+  reportResultStatus,
+  type DashboardReportComparison,
+  type ReportResultStatus,
+} from "./report-reconciliation.js";
+export { isPhase43LReportType, PHASE43L_REPORT_TYPES, type Phase43LReportType } from "./reports.js";
+
+export { isBillingStaffWorkspaceEnabled } from "./billing-staff-rollout.js";
+export {
+  classifyDashboardBill,
+  contributesToPostedBillTotal,
+  distinctBillCount,
+  type ClassifiedDashboardBill,
+  type DashboardBillInput,
+  type DashboardPaidRow,
+  type DashboardPaymentStatus,
+  type DashboardRemainingRow,
+  type DashboardUnpaidRow,
+} from "./billing-staff-dashboard.js";
+
+export {
   areKnownCapabilities,
   BILLING_STAFF_DEFAULT_CAPABILITIES,
   CAPABILITY_GROUPS,
@@ -268,6 +309,54 @@ export {
   type SaleCorrectionAction,
   type SaleCorrectionEligibilityCode,
 } from "./sale-correction.js";
+export {
+  RETURN_REASON_MAX_LENGTH,
+  RETURN_COMMIT_BLOCKERS,
+  RETURN_COMMIT_BLOCKED_MESSAGE,
+  DEFERRED_REFUND_COMMIT_BLOCKED_MESSAGE,
+  RESALE_FINALIZE_BLOCKED_MESSAGE,
+  DISPOSAL_COMMIT_BLOCKED_MESSAGE,
+  PHASE_43K_COMMIT_BLOCKERS,
+  RETURNED_STOCK_RESALE_SALE_TYPE,
+  normalizeReturnReason,
+  remainingReturnableHundredths,
+  assertReturnQuantityAllowed,
+  computeGrossReturnValueMinor,
+  computeCommissionReductionMinor,
+  computeFarmerEntitlementPortionMinor,
+  computeDebtFirstSettlement,
+  computeReturnImpactPreview,
+  requireExcessSettlementChoice,
+  buildReturnPreviewFingerprintMaterial,
+  listReturnCommitBlockers,
+  computeAvailableReturnCreditMinor,
+  assertRefundAmountAllowed,
+  computeDeferredRefundImpactPreview,
+  buildDeferredRefundPreviewFingerprintMaterial,
+  listDeferredRefundCommitBlockers,
+  computeAvailableReturnLotHundredths,
+  deriveReturnLotPresentationStatus,
+  assertStockQuantityAllowed,
+  computeResaleImpactPreview,
+  buildResalePreviewFingerprintMaterial,
+  listResaleFinalizeBlockers,
+  computeDisposalImpactPreview,
+  buildDisposalPreviewFingerprintMaterial,
+  listDisposalCommitBlockers,
+  computeResaleProfitLossMinor,
+  type ReturnMode,
+  type ReturnQuantityBasis,
+  type ExcessSettlementChoice,
+  type ReturnEligibilityCode,
+  type ReturnCommitBlocker,
+  type ReturnImpactPreview,
+  type CostBasisStatus,
+  type ReturnLotPresentationStatus,
+  type SaleType,
+  type Phase43KCommitBlocker,
+  type DeferredRefundImpactPreview,
+  type DisposalImpactPreview,
+} from "./returns.js";
 
 export {
   PRINT_TEMPLATE_VERSION,
@@ -297,3 +386,10 @@ export {
 } from "./print-templates.js";
 
 export { printViewModelToRenderInput, type PrintableViewModel } from "./print-view-model-render.js";
+
+export {
+  PARTY_SHORT_CODE_MAX_LENGTH,
+  parsePartyShortCode,
+  type ParsedPartyShortCode,
+  type PartyRegistrationClassification,
+} from "./party-short-code.js";

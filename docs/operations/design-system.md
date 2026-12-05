@@ -37,7 +37,7 @@ Do not change supplied brand hex values silently. Prefer wrappers and tokens ove
 - Numeric alignment: `.tabular-nums` / `.text-numeric`
 - Fonts ship from `@fontsource/inter` and `@fontsource/noto-sans-sinhala` and are imported by the shared stylesheet so the desktop renderer does not depend on a network font request
 
-Logo artwork was not available in the repository for this phase. Applications use a text wordmark (`BrandMark`) until approved assets are added.
+`BrandMark` uses the approved black-tile Polivo mark at `/brand/polivo-mark.png` plus the Polivo wordmark. Canonical master: `packages/ui/src/assets/brand/polivo-mark.png`. Reverse/dark-surface and monochrome thermal masters are still outstanding.
 
 ## Public imports
 

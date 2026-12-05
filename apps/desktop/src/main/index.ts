@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session } from "electron";
+import { app, BrowserWindow, ipcMain, screen, session } from "electron";
 import { join } from "node:path";
 
 import {
@@ -12,12 +12,58 @@ import {
   switchStaffPrepare,
 } from "./connection.js";
 import { enrollTerminal, getTerminalEnrollmentStatus } from "./enrollment.js";
-import { changeBuyerStatus, createBuyer, getBuyer, listBuyers, updateBuyer } from "./buyers.js";
+import {
+  activateHostFromDesktop,
+  getDefaultHostDatabasePath,
+  getHostSetupStatus,
+  setHostDatabasePath,
+  setupLocalOwnerFromDesktop,
+} from "./host-setup.js";
+import { activateStaffFromDesktop, listStaffActivationCandidates } from "./staff-admin.js";
+import {
+  createBackup,
+  getBackupWorkspace,
+  pinBackup,
+  pruneBackups,
+  putBackupPolicy,
+  retryBackupUpload,
+  verifyBackup,
+} from "./backup.js";
+import {
+  activateRecovery,
+  assessRecovery,
+  cancelRecovery,
+  confirmRecoveryPlan,
+  cutoverRecovery,
+  getRecoveryWorkspace,
+  prepareRecovery,
+  startRecovery,
+} from "./recovery.js";
+import {
+  acknowledgeMonitoringAlert,
+  exportSupportDiagnostics,
+  getMonitoringStatus,
+  listMonitoringAlerts,
+  previewSupportDiagnostics,
+} from "./monitoring.js";
+import {
+  changeBuyerStatus,
+  createBuyer,
+  createTemporaryBuyer,
+  getBuyer,
+  listBuyers,
+  resolveBuyerIdentity,
+  suggestBuyerIdentities,
+  updateBuyer,
+} from "./buyers.js";
 import {
   changeFarmerStatus,
   createFarmer,
+  createTemporaryFarmer,
   getFarmer,
   listFarmers,
+  resolveFarmerIdentity,
+  suggestFarmerIdentities,
   updateFarmer,
 } from "./farmers.js";
 import {
@@ -26,6 +72,12 @@ import {
   listPackageTypes,
   updatePackageType,
 } from "./package-types.js";
+import {
+  changeVegetablePackageRuleStatus,
+  listVegetablePackageRules,
+  previewCatalogCalculation,
+  saveVegetablePackageRule,
+} from "./package-rules.js";
 import {
   changeVegetableStatus,
   createVegetable,
@@ -84,6 +136,23 @@ import {
   setCorrectionRecovery,
 } from "./bill-corrections.js";
 import {
+  commitDeferredRefund,
+  commitDisposal,
+  commitReturn,
+  finalizeResale,
+  getReturnLot,
+  getReturnSource,
+  getReturnableQuantity,
+  listReturnCredits,
+  listReturnHistory,
+  listReturnLots,
+  previewDeferredRefund,
+  previewDisposal,
+  previewResale,
+  previewReturn,
+  searchReturnSources,
+} from "./returns.js";
+import {
   parsePaymentCommitRecovery,
   type PaymentCommitRecoveryRecord,
 } from "./payment-commit-recovery.js";
@@ -114,6 +183,7 @@ import {
   reversePayment,
   setPaymentCommitRecovery,
 } from "./payments.js";
+import { getBillingStaffDashboard, getBillingStaffReadiness } from "./billing-staff-dashboard.js";
 import {
   abandonSaleDraft,
   createSaleDraft,
@@ -133,6 +203,7 @@ import {
   runReport,
   saveReportExport,
 } from "./reports.js";
+import { commitExpense, previewExpense, resolveExpenseOperation } from "./expenses.js";
 import { getConfigSyncStatus, refreshConfigSyncNow } from "./config-sync.js";
 import {
   cancelSyncRecoveryJob,
@@ -198,11 +269,13 @@ function isTrustedIpcSender(event: Electron.IpcMainInvokeEvent): boolean {
 }
 
 function createWindow(): void {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
   const mainWindow = new BrowserWindow({
-    width: 960,
-    height: 720,
+    width: workArea.width,
+    height: workArea.height,
     show: false,
     autoHideMenuBar: true,
+    icon: join(__dirname, "../../resources/icon.png"),
     webPreferences: {
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
@@ -211,6 +284,7 @@ function createWindow(): void {
       webSecurity: true,
     },
   });
+  mainWindow.maximize();
 
   mainWindow.on("ready-to-show", () => {
     mainWindow.show();
@@ -273,12 +347,183 @@ app.whenReady().then(() => {
     }
     return getConnectionStatus();
   });
+
+  ipcMain.handle("hostSetup:getStatus", (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getHostSetupStatus();
+  });
+  ipcMain.handle("hostSetup:getDefaultDatabasePath", (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getDefaultHostDatabasePath();
+  });
+  ipcMain.handle("hostSetup:setDatabasePath", (event, databasePath: string) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return setHostDatabasePath(databasePath);
+  });
+  ipcMain.handle(
+    "hostSetup:activateHost",
+    async (
+      event,
+      input: {
+        enrollmentSecret: string;
+        enrollmentBaseUrl?: string;
+        deploymentEnvironment?: "development" | "staging" | "production";
+      },
+    ) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      return activateHostFromDesktop(input);
+    },
+  );
+  ipcMain.handle(
+    "hostSetup:setupOwner",
+    async (
+      event,
+      input: {
+        staffCode: string;
+        secret: string;
+        setupGrantSecret: string;
+        enrollmentBaseUrl?: string;
+      },
+    ) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      return setupLocalOwnerFromDesktop(input);
+    },
+  );
+  ipcMain.handle("staffAdmin:listActivationCandidates", async (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return listStaffActivationCandidates();
+  });
+  ipcMain.handle(
+    "staffAdmin:activateStaff",
+    async (
+      event,
+      input: {
+        staffCode: string;
+        secret: string;
+        cloudMembershipId: string;
+        displayName?: string;
+        capabilities?: string[];
+        sourceRevision?: number;
+      },
+    ) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      return activateStaffFromDesktop(input);
+    },
+  );
   ipcMain.handle("sync:getStatus", async (event) => {
     if (!isTrustedIpcSender(event)) {
       throw new Error("Untrusted IPC sender.");
     }
     return getSyncStatus();
   });
+  ipcMain.handle("backup:getWorkspace", async (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getBackupWorkspace();
+  });
+  ipcMain.handle("backup:create", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return createBackup(input as { requestId: string; includeCloudUpload: boolean });
+  });
+  ipcMain.handle("backup:retryUpload", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return retryBackupUpload(input as { requestId: string; backupId: string });
+  });
+  ipcMain.handle("backup:verify", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return verifyBackup(input as { requestId: string; backupId: string; targetLevel: string });
+  });
+  ipcMain.handle("backup:prune", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return pruneBackups(input as { requestId: string; dryRun: boolean; maxDeletes: number });
+  });
+  ipcMain.handle("backup:pin", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return pinBackup(input as { requestId: string; backupId: string; pinned: boolean });
+  });
+  ipcMain.handle("backup:putPolicy", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return putBackupPolicy(
+      input as { requestId: string; policy: Parameters<typeof putBackupPolicy>[0]["policy"] },
+    );
+  });
+
+  ipcMain.handle("recovery:getWorkspace", async (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getRecoveryWorkspace();
+  });
+  ipcMain.handle("recovery:start", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return startRecovery(input as Parameters<typeof startRecovery>[0]);
+  });
+  ipcMain.handle("recovery:prepare", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return prepareRecovery(input as Parameters<typeof prepareRecovery>[0]);
+  });
+  ipcMain.handle("recovery:assess", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return assessRecovery(input as Parameters<typeof assessRecovery>[0]);
+  });
+  ipcMain.handle("recovery:confirmPlan", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return confirmRecoveryPlan(input as Parameters<typeof confirmRecoveryPlan>[0]);
+  });
+  ipcMain.handle("recovery:cutover", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return cutoverRecovery(input as Parameters<typeof cutoverRecovery>[0]);
+  });
+  ipcMain.handle("recovery:activate", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return activateRecovery(input as Parameters<typeof activateRecovery>[0]);
+  });
+  ipcMain.handle("recovery:cancel", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return cancelRecovery(input as Parameters<typeof cancelRecovery>[0]);
+  });
+
   ipcMain.handle("sync:getWorkspace", async (event) => {
     if (!isTrustedIpcSender(event)) {
       throw new Error("Untrusted IPC sender.");
@@ -325,6 +570,48 @@ app.whenReady().then(() => {
       throw new Error("Untrusted IPC sender.");
     }
     return exportSyncDiagnostics(input as { requestId: string });
+  });
+  ipcMain.handle("monitoring:getStatus", async (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getMonitoringStatus();
+  });
+  ipcMain.handle("monitoring:listAlerts", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return listMonitoringAlerts(input as { includeResolved?: boolean } | undefined);
+  });
+  ipcMain.handle("monitoring:acknowledgeAlert", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return acknowledgeMonitoringAlert(input as { incidentId: string });
+  });
+  ipcMain.handle("monitoring:previewDiagnostics", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return previewSupportDiagnostics(
+      input as {
+        categories: import("@polivo/contracts").SupportDiagnosticCategory[];
+        fromObservedAt?: string;
+        toObservedAt?: string;
+      },
+    );
+  });
+  ipcMain.handle("monitoring:exportDiagnostics", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return exportSupportDiagnostics(
+      input as {
+        categories: import("@polivo/contracts").SupportDiagnosticCategory[];
+        fromObservedAt?: string;
+        toObservedAt?: string;
+      },
+    );
   });
   ipcMain.handle("configSync:getStatus", async (event) => {
     if (!isTrustedIpcSender(event)) {
@@ -396,6 +683,7 @@ app.whenReady().then(() => {
         ? (input as {
             q?: string;
             active?: "active" | "inactive" | "all";
+            classification?: "permanent" | "temporary" | "all";
             limit?: number;
             cursor?: string;
           })
@@ -466,7 +754,40 @@ app.whenReady().then(() => {
       }
       return changeFarmerStatus(
         farmerId,
-        input as { expectedRevision: number; status: "active" | "inactive" },
+        input as { expectedRevision: number; status: "active" | "inactive"; reason?: string },
+        typeof idempotencyKey === "string" ? idempotencyKey : undefined,
+      );
+    },
+  );
+  ipcMain.handle("farmers:suggest", async (event, query: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof query !== "string") {
+      throw new Error("Farmer search text is required.");
+    }
+    return suggestFarmerIdentities(query);
+  });
+  ipcMain.handle("farmers:resolve", async (event, code: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof code !== "string") {
+      throw new Error("Farmer short code is required.");
+    }
+    return resolveFarmerIdentity(code);
+  });
+  ipcMain.handle(
+    "farmers:createTemporary",
+    async (event, input: unknown, idempotencyKey: unknown) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      if (!input || typeof input !== "object") {
+        throw new Error("Invalid temporary farmer payload.");
+      }
+      return createTemporaryFarmer(
+        input as { shortCode: string; displayName?: string },
         typeof idempotencyKey === "string" ? idempotencyKey : undefined,
       );
     },
@@ -481,6 +802,7 @@ app.whenReady().then(() => {
         ? (input as {
             q?: string;
             active?: "active" | "inactive" | "all";
+            classification?: "permanent" | "temporary" | "all";
             limit?: number;
             cursor?: string;
           })
@@ -551,7 +873,40 @@ app.whenReady().then(() => {
       }
       return changeBuyerStatus(
         buyerId,
-        input as { expectedRevision: number; status: "active" | "inactive" },
+        input as { expectedRevision: number; status: "active" | "inactive"; reason?: string },
+        typeof idempotencyKey === "string" ? idempotencyKey : undefined,
+      );
+    },
+  );
+  ipcMain.handle("buyers:suggest", async (event, query: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof query !== "string") {
+      throw new Error("Buyer search text is required.");
+    }
+    return suggestBuyerIdentities(query);
+  });
+  ipcMain.handle("buyers:resolve", async (event, code: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof code !== "string") {
+      throw new Error("Buyer short code is required.");
+    }
+    return resolveBuyerIdentity(code);
+  });
+  ipcMain.handle(
+    "buyers:createTemporary",
+    async (event, input: unknown, idempotencyKey: unknown) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      if (!input || typeof input !== "object") {
+        throw new Error("Invalid temporary buyer payload.");
+      }
+      return createTemporaryBuyer(
+        input as { shortCode: string; displayName?: string },
         typeof idempotencyKey === "string" ? idempotencyKey : undefined,
       );
     },
@@ -631,6 +986,90 @@ app.whenReady().then(() => {
       );
     },
   );
+
+  ipcMain.handle("packageRules:list", async (event, vegetableId: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof vegetableId !== "string" || vegetableId.trim().length === 0) {
+      throw new Error("Vegetable id is required.");
+    }
+    return listVegetablePackageRules(vegetableId);
+  });
+  ipcMain.handle(
+    "packageRules:save",
+    async (
+      event,
+      vegetableId: unknown,
+      packageTypeId: unknown,
+      input: unknown,
+      idempotencyKey: unknown,
+    ) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      if (typeof vegetableId !== "string" || typeof packageTypeId !== "string") {
+        throw new Error("Vegetable and package type are required.");
+      }
+      if (!input || typeof input !== "object") {
+        throw new Error("Invalid packaging rule payload.");
+      }
+      return saveVegetablePackageRule(
+        vegetableId,
+        packageTypeId,
+        input as {
+          expectedRevision: number | null;
+          deductionWeightHundredths: number;
+          rentPerPackageMinor: number;
+        },
+        typeof idempotencyKey === "string" ? idempotencyKey : undefined,
+      );
+    },
+  );
+  ipcMain.handle(
+    "packageRules:changeStatus",
+    async (
+      event,
+      vegetableId: unknown,
+      packageTypeId: unknown,
+      input: unknown,
+      idempotencyKey: unknown,
+    ) => {
+      if (!isTrustedIpcSender(event)) {
+        throw new Error("Untrusted IPC sender.");
+      }
+      if (typeof vegetableId !== "string" || typeof packageTypeId !== "string") {
+        throw new Error("Vegetable and package type are required.");
+      }
+      if (!input || typeof input !== "object") {
+        throw new Error("Invalid packaging rule status payload.");
+      }
+      return changeVegetablePackageRuleStatus(
+        vegetableId,
+        packageTypeId,
+        input as { expectedRevision: number; status: "active" | "inactive" },
+        typeof idempotencyKey === "string" ? idempotencyKey : undefined,
+      );
+    },
+  );
+  ipcMain.handle("catalog:previewCalculation", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (!input || typeof input !== "object") {
+      throw new Error("Invalid calculation preview payload.");
+    }
+    return previewCatalogCalculation(
+      input as {
+        vegetableId: string;
+        packageTypeId: string;
+        grossWeightHundredths: number;
+        packageQuantity: number;
+        pricePerKgMinor: number;
+        expectedRuleRevision: number;
+      },
+    );
+  });
 
   ipcMain.handle("packageTypes:list", async (event, input: unknown) => {
     if (!isTrustedIpcSender(event)) {
@@ -967,6 +1406,18 @@ app.whenReady().then(() => {
       );
     },
   );
+  ipcMain.handle("billingStaff:getDashboard", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getBillingStaffDashboard(input);
+  });
+  ipcMain.handle("billingStaff:getReadiness", async (event) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return getBillingStaffReadiness();
+  });
   ipcMain.handle("salesBilling:listDrafts", async (event, input: unknown) => {
     if (!isTrustedIpcSender(event)) {
       throw new Error("Untrusted IPC sender.");
@@ -1294,6 +1745,106 @@ app.whenReady().then(() => {
     return { ok: true as const, data: null };
   });
 
+  ipcMain.handle("returns:searchSources", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return searchReturnSources((input ?? {}) as Parameters<typeof searchReturnSources>[0]);
+  });
+  ipcMain.handle("returns:getSource", async (event, saleLineId: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof saleLineId !== "string") {
+      throw new Error("Invalid sale line id.");
+    }
+    return getReturnSource(saleLineId);
+  });
+  ipcMain.handle("returns:getReturnable", async (event, saleLineId: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof saleLineId !== "string") {
+      throw new Error("Invalid sale line id.");
+    }
+    return getReturnableQuantity(saleLineId);
+  });
+  ipcMain.handle("returns:listHistory", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return listReturnHistory((input ?? {}) as Parameters<typeof listReturnHistory>[0]);
+  });
+  ipcMain.handle("returns:getLot", async (event, returnLotId: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof returnLotId !== "string") {
+      throw new Error("Invalid return lot id.");
+    }
+    return getReturnLot(returnLotId);
+  });
+  ipcMain.handle("returns:preview", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return previewReturn(input as Parameters<typeof previewReturn>[0]);
+  });
+  ipcMain.handle("returns:commit", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return commitReturn(input as Parameters<typeof commitReturn>[0]);
+  });
+  ipcMain.handle("returns:listLots", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return listReturnLots((input ?? {}) as Parameters<typeof listReturnLots>[0]);
+  });
+  ipcMain.handle("returns:listCredits", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return listReturnCredits((input ?? {}) as Parameters<typeof listReturnCredits>[0]);
+  });
+  ipcMain.handle("returns:previewRefund", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return previewDeferredRefund(input as Parameters<typeof previewDeferredRefund>[0]);
+  });
+  ipcMain.handle("returns:commitRefund", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return commitDeferredRefund(input as Parameters<typeof commitDeferredRefund>[0]);
+  });
+  ipcMain.handle("returns:previewResale", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return previewResale(input as Parameters<typeof previewResale>[0]);
+  });
+  ipcMain.handle("returns:finalizeResale", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return finalizeResale(input as Parameters<typeof finalizeResale>[0]);
+  });
+  ipcMain.handle("returns:previewDisposal", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return previewDisposal(input as Parameters<typeof previewDisposal>[0]);
+  });
+  ipcMain.handle("returns:commitDisposal", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return commitDisposal(input as Parameters<typeof commitDisposal>[0]);
+  });
+
   ipcMain.handle("payments:listObligations", async (event, input: unknown) => {
     if (!isTrustedIpcSender(event)) {
       throw new Error("Untrusted IPC sender.");
@@ -1538,6 +2089,28 @@ app.whenReady().then(() => {
       throw new Error("Untrusted IPC sender.");
     }
     return saveReportExport(input as Parameters<typeof saveReportExport>[0]);
+  });
+
+  ipcMain.handle("expenses:preview", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return previewExpense(input);
+  });
+  ipcMain.handle("expenses:commit", async (event, input: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    return commitExpense(input);
+  });
+  ipcMain.handle("expenses:resolve", async (event, operationId: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof operationId !== "string") {
+      throw new Error("operationId is required.");
+    }
+    return resolveExpenseOperation(operationId);
   });
 
   createWindow();

@@ -5,7 +5,11 @@ import {
   farmerDisplayNameSchema,
   farmerLocalitySchema,
   farmerRevisionSchema,
+  partyClassificationFilterSchema,
+  partyRegistrationClassificationSchema,
   partyShortCodeSchema,
+  partyStatusReasonSchema,
+  PARTY_SHORT_CODE_MAX_LENGTH,
 } from "./farmers.js";
 import { absoluteTimestampSchema, opaqueIdSchema } from "./primitives.js";
 import {
@@ -22,6 +26,8 @@ export const buyerRecordSchema = z.strictObject({
   locality: farmerLocalitySchema.nullable(),
   isActive: z.boolean(),
   revision: farmerRevisionSchema,
+  registrationClassification: partyRegistrationClassificationSchema.default("permanent"),
+  normalizedCode: z.string().trim().min(1).max(PARTY_SHORT_CODE_MAX_LENGTH).optional(),
   createdAt: absoluteTimestampSchema,
   updatedAt: absoluteTimestampSchema,
 });
@@ -65,6 +71,7 @@ export const buyerStatusSchema = z.enum(["active", "inactive"]);
 export const changeBuyerStatusRequestSchema = z.strictObject({
   expectedRevision: farmerRevisionSchema,
   status: buyerStatusSchema,
+  reason: partyStatusReasonSchema.optional(),
 });
 
 export type ChangeBuyerStatusRequest = z.infer<typeof changeBuyerStatusRequestSchema>;
@@ -74,6 +81,7 @@ export const buyerActiveFilterSchema = z.enum(["active", "inactive", "all"]).def
 export const listBuyersQuerySchema = z.strictObject({
   q: z.string().trim().max(200).optional(),
   active: buyerActiveFilterSchema,
+  classification: partyClassificationFilterSchema,
   limit: paginationLimitQuerySchema.default(PAGINATION_DEFAULT_LIMIT),
   cursor: z.string().trim().min(1).max(32).optional(),
 });

@@ -282,8 +282,10 @@ export function DevicesAdmin({
           <AlertDescription>
             <p className="mb-2 break-all font-mono text-sm">{oneTimeSecret}</p>
             <p className="text-sm">
-              Keep this off screenshots, logs, and URLs. Paste it into the host activation command
-              or terminal enrollment dialog on the target computer.
+              Keep this off screenshots, logs, and URLs. For a host grant, paste it into Desktop{" "}
+              <strong>Activate this PC as host</strong> on the stall host computer. For a terminal
+              grant, paste it into Desktop <strong>Pair this terminal</strong> (pair on the host PC
+              first).
             </p>
             {lastGrantId ? (
               <Button

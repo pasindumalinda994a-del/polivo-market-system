@@ -11,11 +11,14 @@ This guide describes how automated tests and GitHub Actions checks are organized
 | `packages/db-local/src/**/*.test.ts`    | `@polivo/db-local`                 | Unit tests for SQLite connection, migrations, and repositories        |
 | `packages/db-cloud/src/**/*.test.ts`    | `@polivo/db-cloud`                 | Unit tests for config, client factory, and exact numeric adapters     |
 | `packages/db-cloud/src/test/isolation/` | `@polivo/db-cloud`                 | Postgres RLS isolation suite (`pnpm test:db-cloud`)                   |
+| `tests/financial-oracle/`               | Phase 42 independent oracle        | Scaled-integer expected values (not production calculators)           |
 | `tests/integration/`                    | Stall-service application boundary | Fastify inject, configuration, and local data-access foundation tests |
 | `tests/e2e/web/`                        | Web application                    | Playwright Chromium end-to-end smoke                                  |
 | `tests/e2e/desktop/`                    | Desktop application                | Playwright Electron startup and security smoke                        |
-| `tests/fixtures/`                       | Shared synthetic data              | Deterministic non-production fixtures only                            |
-| `tests/performance/`                    | Future (phase 43)                  | Reserved; no placeholder always-pass tests                            |
+| `tests/fixtures/`                       | Shared synthetic data              | Deterministic non-production fixtures only (incl. market-day)         |
+| `docs/testing/`                         | Phase 42 evidence                  | Matrix, reference scenarios, operator acceptance, results             |
+| `tests/performance/`                    | Phase 43 benchmarks                | Workload harness, datasets, arrival load-gen; no fragile CI wall-clock |
+| `docs/performance/`                     | Phase 43 evidence                  | Workload model, benchmark guide, capacity report, results             |
 
 ## Tooling
 
@@ -32,17 +35,24 @@ Node.js and pnpm must match `.node-version` and `package.json` (`>=26.13.0 <27`,
 
 Run from the repository root.
 
-| Command                 | Purpose                                                           |
-| ----------------------- | ----------------------------------------------------------------- |
-| `pnpm test:unit`        | Run contracts, domain, db-local, and db-cloud unit tests once     |
-| `pnpm test:integration` | Run stall-service integration tests once                          |
-| `pnpm test`             | Run unit and integration suites                                   |
-| `pnpm test:watch`       | Watch the Vitest unit and integration suites                      |
-| `pnpm test:coverage`    | Run unit and integration suites with coverage                     |
-| `pnpm test:db-cloud`    | Apply `supabase/migrations` on disposable Postgres; run RLS suite |
-| `pnpm test:e2e:web`     | Build web and workspace deps (`@polivo/web...`), then Playwright  |
-| `pnpm test:e2e:desktop` | Build desktop and workspace deps, then Electron smoke             |
-| `pnpm check`            | Doctor, lint, format check, typecheck, then `pnpm test`           |
+| Command                      | Purpose                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `pnpm test:unit`             | Run contracts, domain, db-local, and db-cloud unit tests once            |
+| `pnpm test:integration`      | Run stall-service integration tests once                                 |
+| `pnpm test:financial-oracle` | Run independent Phase 42 financial oracle tests                          |
+| `pnpm test:phase42:fast`     | Oracle + domain + contracts (deterministic PR-friendly)                  |
+| `pnpm test:phase42:integration` | Phase 42 market-day / failure / concurrency / backup integration      |
+| `pnpm test:phase42`          | Fast Phase 42 suites then Phase 42 integration                           |
+| `pnpm test:phase43:smoke`    | Bounded Phase 43 performance smoke (`POLIVO_PHASE43_SMOKE=1`)            |
+| `pnpm test:phase43`          | Full Phase 43 performance project                                        |
+| `pnpm bench:phase43`         | Phase 43 runner with metadata under `artifacts/performance/`             |
+| `pnpm test`                  | Run unit, integration, and financial-oracle suites                       |
+| `pnpm test:watch`            | Watch the Vitest unit, integration, and oracle suites                    |
+| `pnpm test:coverage`         | Run unit, integration, and oracle suites with coverage                   |
+| `pnpm test:db-cloud`         | Apply `supabase/migrations` on disposable Postgres; run RLS suite        |
+| `pnpm test:e2e:web`          | Build web and workspace deps (`@polivo/web...`), then Playwright         |
+| `pnpm test:e2e:desktop`      | Build desktop and workspace deps, then Electron smoke                    |
+| `pnpm check`                 | Doctor, lint, format check, typecheck, then `pnpm test`                  |
 
 Existing build, lint, and formatting commands remain unchanged. `pnpm check` includes unit and integration tests (not `test:db-cloud`). `pnpm typecheck` builds shared packages first (including `@polivo/db-cloud`), type-checks each application package, then type-checks Vitest unit and integration sources via root `tsconfig.test.json`.
 

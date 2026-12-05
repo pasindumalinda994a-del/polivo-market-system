@@ -64,7 +64,10 @@ describe("connection contracts", () => {
         lastErrorMessage: null,
         staffDisplayName: null,
         staffCode: null,
+        isLocalOwner: false,
         capabilities: [],
+        accessRole: null,
+        billingStaffWorkspaceEnabled: false,
       }).state,
     ).toBe("verified");
   });

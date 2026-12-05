@@ -21,6 +21,9 @@
     "packages/db-local/src/**/*.ts",
     "packages/db-cloud/src/**/*.ts",
     "tests/integration/**/*.ts",
+    "tests/financial-oracle/**/*.ts",
+    "tests/performance/**/*.ts",
+    "tests/fixtures/**/*.ts",
     "apps/stall-service/src/**/*.ts"
   ],
   "exclude": ["**/dist/**", "**/node_modules/**", "tests/e2e/**"]

@@ -1,7 +1,9 @@
 import {
+  recoveryNumberingBoundaryResponseSchema,
   syncCloudProgressResponseSchema,
   syncCloudReceiptLookupRequestSchema,
   syncCloudReceiptLookupResponseSchema,
+  type RecoveryNumberingBoundaryResponse,
   type SyncCloudProgressResponse,
   type SyncCloudReceiptLookupResponse,
 } from "@polivo/contracts";
@@ -157,6 +159,55 @@ export async function lookupSyncReceipts(input: {
     observedAt: new Date().toISOString(),
     receipts,
     truncated: receipts.length >= body.limit,
+  });
+}
+
+export async function getStallNumberingBoundary(input: {
+  rawBodyText: string;
+  auth: ReconcileAuthHeaders;
+}): Promise<RecoveryNumberingBoundaryResponse> {
+  await verifyHostReconcileRequest({
+    rawBodyText: input.rawBodyText,
+    auth: input.auth,
+    possessionKind: "numbering",
+  });
+
+  const client = createPrivilegedSupabaseClient();
+  const { data, error } = await client.rpc(
+    "host_get_stall_numbering_boundary" as never,
+    {
+      p_tenant_id: input.auth.tenantId,
+      p_device_id: input.auth.deviceId,
+      p_installation_id: input.auth.installationId,
+      p_credential_version: input.auth.credentialVersion,
+    } as never,
+  );
+
+  if (error) {
+    console.error(
+      "recovery.numbering_boundary_rpc_failed",
+      redactForLog({ message: error.message }),
+    );
+    throw serviceUnavailableError("Unable to load stall numbering boundary.");
+  }
+
+  const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
+  if (!row) {
+    return recoveryNumberingBoundaryResponseSchema.parse({
+      stallId: input.auth.tenantId,
+      maxFarmerBillNumber: 0,
+      maxTraderBillNumber: 0,
+      maxPaymentReferenceNumber: 0,
+      observedAt: new Date().toISOString(),
+    });
+  }
+
+  return recoveryNumberingBoundaryResponseSchema.parse({
+    stallId: String(row.stall_id ?? input.auth.tenantId),
+    maxFarmerBillNumber: Number(row.max_farmer_bill_number ?? 0),
+    maxTraderBillNumber: Number(row.max_trader_bill_number ?? 0),
+    maxPaymentReferenceNumber: Number(row.max_payment_reference_number ?? 0),
+    observedAt: toIso(row.observed_at),
   });
 }
 

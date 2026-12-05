@@ -1,0 +1,441 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import { billingStaffDashboardResponseSchema } from "@polivo/contracts";
+import type { LocalDatabase } from "@polivo/db-local";
+
+/** Same set as BILLING_STAFF_DEFAULT_CAPABILITIES. No payment, report, or sync capability. */
+const BILLING_STAFF_CAPABILITIES = [
+  "bills.create",
+  "bills.edit_draft",
+  "bills.finalize",
+  "bills.change_selling_price",
+  "parties.register_edit",
+  "catalog.manage",
+  "commission.manage",
+  "accounts.view",
+  "accounts.opening_prepare",
+  "documents.print",
+  "documents.reprint",
+  "inventory.manage_arrivals",
+] as const;
+
+import { buildApp } from "../../apps/stall-service/src/app.ts";
+import { buildTestApp } from "../../apps/stall-service/src/testing/build-test-app.ts";
+import { createTestAuthorizationAdapter } from "../../apps/stall-service/src/testing/test-auth.ts";
+import { cleanupTempDatabases, createTempDbPath, initBoundDatabase } from "./helpers/temp-db.ts";
+
+type StallApp = ReturnType<typeof buildApp>;
+
+const openApps: StallApp[] = [];
+const NOW = "2026-12-02T08:00:00.000Z";
+const DAY = "2026-12-02";
+
+function trackApp(app: StallApp): StallApp {
+  openApps.push(app);
+  return app;
+}
+
+afterEach(async () => {
+  while (openApps.length > 0) {
+    const app = openApps.pop();
+    if (app !== undefined) {
+      await app.close();
+    }
+  }
+  cleanupTempDatabases();
+});
+
+const AUTH_HEADERS = {
+  "x-polivo-device-id": "test-device",
+  "x-polivo-device-signed-at": "2026-12-02T08:00:00.000Z",
+  "x-polivo-device-signature": "test-signature",
+  "x-polivo-session": "test-session-secret",
+};
+
+function run(local: LocalDatabase, sql: string, params: Array<string | number | null> = []): void {
+  local.db.prepare(sql).run(...params);
+}
+
+function count(local: LocalDatabase, table: string): number {
+  const row = local.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as {
+    count: number | bigint;
+  };
+  return typeof row.count === "bigint" ? Number(row.count) : row.count;
+}
+
+function snapshot(local: LocalDatabase): Record<string, number> {
+  const sequence = local.db
+    .prepare(`SELECT COALESCE(SUM(next_value), 0) AS total FROM bill_sequences`)
+    .get() as { total: number | bigint };
+  return {
+    sales: count(local, "sales"),
+    payments: count(local, "payments"),
+    paymentAllocations: count(local, "payment_allocations"),
+    ledgerEntries: count(local, "ledger_entries"),
+    ledgerPostings: count(local, "ledger_postings"),
+    syncOutbox: count(local, "sync_outbox"),
+    traderBills: count(local, "trader_bills"),
+    farmerBills: count(local, "farmer_bills"),
+    billSequenceTotal: typeof sequence.total === "bigint" ? Number(sequence.total) : sequence.total,
+  };
+}
+
+function seedDashboardFixture(local: LocalDatabase): void {
+  run(
+    local,
+    `INSERT INTO traders (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+     VALUES ('buyer-ka', 'stall-1', 'KA', 'Buyer KA', 1, ?, ?)`,
+    [NOW, NOW],
+  );
+  run(
+    local,
+    `INSERT INTO traders (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+     VALUES ('buyer-other', 'stall-2', 'OT', 'Other stall', 1, ?, ?)`,
+    [NOW, NOW],
+  );
+  run(
+    local,
+    `INSERT INTO farmers (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+     VALUES ('farmer-fa', 'stall-1', 'FA', 'Farmer FA', 1, ?, ?)`,
+    [NOW, NOW],
+  );
+  run(
+    local,
+    `INSERT INTO vegetables (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+     VALUES ('veg-carrot', 'stall-1', 'CARROT', 'Carrot', 1, ?, ?)`,
+    [NOW, NOW],
+  );
+
+  const sales = [
+    ["sale-partial", "finalized"],
+    ["sale-paid", "finalized"],
+    ["sale-unpaid", "finalized"],
+    ["sale-unissued", "finalized"],
+    ["sale-draft-a", "draft"],
+    ["sale-draft-b", "draft"],
+  ] as const;
+  for (const [id, status] of sales) {
+    run(
+      local,
+      `INSERT INTO sales (
+         id, stall_id, trader_id, trader_short_code, trader_display_name,
+         business_date, status, revision, finalized_at, created_at, updated_at
+       ) VALUES (?, 'stall-1', 'buyer-ka', 'KA', 'Buyer KA', ?, ?, 1, ?, ?, ?)`,
+      [id, DAY, status, status === "finalized" ? NOW : null, NOW, NOW],
+    );
+  }
+  run(
+    local,
+    `INSERT INTO sales (
+       id, stall_id, trader_id, business_date, status, revision, finalized_at, created_at, updated_at
+     ) VALUES ('sale-other', 'stall-2', 'buyer-other', ?, 'finalized', 1, ?, ?, ?)`,
+    [DAY, NOW, NOW, NOW],
+  );
+
+  const lines = [
+    ["line-partial", "sale-partial", 20_000_000],
+    ["line-paid", "sale-paid", 0],
+    ["line-unpaid", "sale-unpaid", 0],
+    ["line-unissued", "sale-unissued", 1_500_000],
+  ] as const;
+  for (const [id, saleId, farmerReceives] of lines) {
+    const withFarmer = id === "line-partial" || id === "line-unissued";
+    run(
+      local,
+      `INSERT INTO sale_lines (
+         id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+         packaging_weight_hundredths, line_sale_amount_minor, farmer_id, farmer_short_code,
+         farmer_display_name, vegetable_short_code, net_weight_hundredths, farmer_receives_minor
+       ) VALUES (?, 'stall-1', ?, 'veg-carrot', 1, 10000, 0, ?, ?, ?, ?, 'CARROT', 1000, ?)`,
+      [
+        id,
+        saleId,
+        farmerReceives,
+        withFarmer ? "farmer-fa" : null,
+        withFarmer ? "FA" : null,
+        withFarmer ? "Farmer FA" : null,
+        farmerReceives,
+      ],
+    );
+  }
+
+  const buyerBills = [
+    ["tb-partial", "sale-partial", "T-444445", 10_000_000, "partially_paid"],
+    ["tb-paid", "sale-paid", "T-444444", 10_000_000, "fully_paid"],
+    ["tb-unpaid", "sale-unpaid", "T-444446", 10_000_000, "unpaid"],
+  ] as const;
+  for (const [id, saleId, billNumber, total, paymentStatus] of buyerBills) {
+    run(
+      local,
+      `INSERT INTO trader_bills (
+         id, stall_id, sale_id, trader_id, trader_short_code, trader_display_name,
+         bill_number, business_date, status, revision, total_amount_minor, payment_status,
+         commission_policy_id, commission_version_id, calculation_fingerprint, posting_id,
+         total_commission_minor, total_farmer_receives_minor, finalized_at, created_at, updated_at
+       ) VALUES (
+         ?, 'stall-1', ?, 'buyer-ka', 'KA', 'Buyer KA',
+         ?, ?, 'finalized', 1, ?, ?,
+         'policy-1', 'version-1', 'fingerprint-1', ?,
+         0, 0, ?, ?, ?
+       )`,
+      [id, saleId, billNumber, DAY, total, paymentStatus, `posting-bill-${id}`, NOW, NOW, NOW],
+    );
+  }
+  run(
+    local,
+    `INSERT INTO trader_bills (
+       id, stall_id, sale_id, trader_id, trader_short_code, trader_display_name,
+       bill_number, business_date, status, revision, total_amount_minor, payment_status,
+       commission_policy_id, commission_version_id, calculation_fingerprint, posting_id,
+       total_commission_minor, total_farmer_receives_minor, finalized_at, created_at, updated_at
+     ) VALUES (
+       'tb-other', 'stall-2', 'sale-other', 'buyer-other', 'OT', 'Other stall',
+       'T-999999', ?, 'finalized', 1, 100, 'unpaid',
+       'policy-1', 'version-1', 'fingerprint-1', 'posting-other',
+       0, 0, ?, ?, ?
+     )`,
+    [DAY, NOW, NOW, NOW],
+  );
+
+  const farmerBills = [
+    ["fb-partial", "F-200001", 20_000_000, "partially_paid"],
+    ["fb-unpaid", "F-200002", 3_000_000, "unpaid"],
+  ] as const;
+  for (const [id, billNumber, total, paymentStatus] of farmerBills) {
+    run(
+      local,
+      `INSERT INTO farmer_bills (
+         id, stall_id, farmer_id, farmer_short_code, farmer_display_name, bill_number,
+         business_date, status, revision, covered_business_date_from, covered_business_date_to,
+         total_sale_amount_minor, total_commission_minor, total_farmer_receives_minor,
+         total_amount_minor, payment_status, selection_fingerprint, finalized_at, created_at, updated_at
+       ) VALUES (
+         ?, 'stall-1', 'farmer-fa', 'FA', 'Farmer FA', ?,
+         ?, 'finalized', 1, ?, ?,
+         ?, 0, ?,
+         ?, ?, 'selection-1', ?, ?, ?
+       )`,
+      [id, billNumber, DAY, DAY, DAY, total, total, total, paymentStatus, NOW, NOW, NOW],
+    );
+  }
+  run(
+    local,
+    `INSERT INTO farmer_bill_lines (
+       id, stall_id, farmer_bill_id, sale_id, sale_line_id, line_order, business_date,
+       vegetable_id, vegetable_short_code, vegetable_display_name, package_count,
+       net_weight_hundredths, unit_price_per_kg_minor, sale_amount_minor,
+       commission_amount_minor, farmer_receives_minor, created_at
+     ) VALUES (
+       'fbl-partial', 'stall-1', 'fb-partial', 'sale-partial', 'line-partial', 1, ?,
+       'veg-carrot', 'CARROT', 'Carrot', 1,
+       1000, 10000, 20000000, 0, 20000000, ?
+     )`,
+    [DAY, NOW],
+  );
+  run(
+    local,
+    `INSERT INTO farmer_bill_lines (
+       id, stall_id, farmer_bill_id, sale_id, sale_line_id, line_order, business_date,
+       vegetable_id, vegetable_short_code, vegetable_display_name, package_count,
+       net_weight_hundredths, unit_price_per_kg_minor, sale_amount_minor,
+       commission_amount_minor, farmer_receives_minor, created_at
+     ) VALUES (
+       'fbl-unpaid', 'stall-1', 'fb-unpaid', 'sale-unpaid', 'line-unpaid', 1, ?,
+       'veg-carrot', 'CARROT', 'Carrot', 1,
+       1000, 10000, 3000000, 0, 3000000, ?
+     )`,
+    [DAY, NOW],
+  );
+
+  const payments = [
+    ["pay-partial", "trader", "buyer-ka", 8_000_000, "R-1"],
+    ["pay-full", "trader", "buyer-ka", 10_000_000, "R-2"],
+    ["pay-farmer", "farmer", "farmer-fa", 5_000_000, "P-1"],
+    ["pay-advance", "farmer", "farmer-fa", 500_000, "P-ADV"],
+  ] as const;
+  for (const [id, kind, partyId, amount, reference] of payments) {
+    run(
+      local,
+      `INSERT INTO ledger_postings (
+         id, stall_id, source_type, source_id, financial_event_type, event_sequence,
+         business_date, recorded_at, actor_staff_id, currency
+       ) VALUES (?, 'stall-1', 'payment', ?, 'payment_posted', 1, ?, ?, 'staff-1', 'LKR')`,
+      [`posting-${id}`, id, DAY, NOW],
+    );
+    run(
+      local,
+      `INSERT INTO payments (
+         id, stall_id, party_kind, farmer_id, trader_id, direction, method, amount_minor,
+         business_date, reference_number, status, paid_at, recorded_at, actor_staff_id,
+         posting_id, created_at
+       ) VALUES (
+         ?, 'stall-1', ?, ?, ?, ?, 'cash', ?,
+         ?, ?, 'posted', ?, ?, 'staff-1', ?, ?
+       )`,
+      [
+        id,
+        kind,
+        kind === "farmer" ? partyId : null,
+        kind === "trader" ? partyId : null,
+        kind === "trader" ? "receive" : "pay",
+        amount,
+        DAY,
+        reference,
+        NOW,
+        NOW,
+        `posting-${id}`,
+        NOW,
+      ],
+    );
+  }
+  run(
+    local,
+    `INSERT INTO payment_allocations (
+       id, stall_id, payment_id, obligation_kind, trader_bill_id, applied_amount_minor, status, created_at
+     ) VALUES ('alloc-partial', 'stall-1', 'pay-partial', 'trader_bill', 'tb-partial', 8000000, 'active', ?)`,
+    [NOW],
+  );
+  run(
+    local,
+    `INSERT INTO payment_allocations (
+       id, stall_id, payment_id, obligation_kind, trader_bill_id, applied_amount_minor, status, created_at
+     ) VALUES ('alloc-full', 'stall-1', 'pay-full', 'trader_bill', 'tb-paid', 10000000, 'active', ?)`,
+    [NOW],
+  );
+  run(
+    local,
+    `INSERT INTO payment_allocations (
+       id, stall_id, payment_id, obligation_kind, sale_line_id, farmer_bill_id,
+       applied_amount_minor, status, created_at
+     ) VALUES (
+       'alloc-farmer', 'stall-1', 'pay-farmer', 'farmer_sale_line', 'line-partial', 'fb-partial',
+       5000000, 'active', ?
+     )`,
+    [NOW],
+  );
+}
+
+describe("billing staff dashboard projection", () => {
+  it("returns the stall snapshot and does not insert financial rows", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "read.sqlite"));
+    seedDashboardFixture(local);
+    const before = snapshot(local);
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        now: () => NOW,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "billing-staff",
+            deviceRef: "test-device",
+            capabilities: new Set(BILLING_STAFF_CAPABILITIES),
+          },
+        }),
+      }),
+    );
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(response.statusCode).toBe(200);
+    const parsed = billingStaffDashboardResponseSchema.safeParse(response.json());
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) {
+      return;
+    }
+    const body = parsed.data;
+    expect(body.stallId).toBe("stall-1");
+    expect(body.observedAt).toBe(NOW);
+    expect(body.workingDate).toBe("2026-12-02");
+    expect(body.distinctBuyerBillCount).toBe(3);
+    expect(body.distinctFarmerBillCount).toBe(2);
+
+    const received = body.buyerReceived.items.find((row) => row.billId === "tb-partial");
+    const remaining = body.buyerRemaining.items.find((row) => row.billId === "tb-partial");
+    expect(received?.settledAmountMinor).toBe(8_000_000);
+    expect(remaining?.remainingAmountMinor).toBe(2_000_000);
+    expect(received?.billId).toBe(remaining?.billId);
+    expect(body.buyerReceived.items.some((row) => row.billId === "tb-paid")).toBe(true);
+    expect(body.buyerRemaining.items.some((row) => row.billId === "tb-paid")).toBe(false);
+    expect(body.buyerOpen.items.some((row) => row.recordId === "tb-paid")).toBe(false);
+    expect(body.buyerReceived.items.reduce((sum, row) => sum + row.settledAmountMinor, 0)).toBe(
+      18_000_000,
+    );
+
+    const drafts = body.buyerOpen.items.filter((row) => row.recordKind === "draft");
+    expect(drafts.map((row) => row.recordId).sort()).toEqual(["sale-draft-a", "sale-draft-b"]);
+    expect(drafts.every((row) => row.billNumber === null && row.amountMinor === null)).toBe(true);
+
+    const unpaid = body.buyerOpen.items.find((row) => row.recordId === "tb-unpaid");
+    expect(unpaid?.recordKind).toBe("unpaid_bill");
+    expect(unpaid?.billNumber).toBe("T-444446");
+
+    const farmerPaid = body.farmerPaid.items.find((row) => row.billId === "fb-partial");
+    const farmerRemaining = body.farmerRemaining.items.find((row) => row.billId === "fb-partial");
+    expect(farmerPaid?.settledAmountMinor).toBe(5_000_000);
+    expect(farmerRemaining?.remainingAmountMinor).toBe(15_000_000);
+    expect(body.farmerPaid.items).toHaveLength(1);
+
+    const unissued = body.farmerOpen.items.find((row) => row.recordId === "line-unissued");
+    expect(unissued?.recordKind).toBe("unissued_entitlement");
+    expect(unissued?.billNumber).toBeNull();
+    expect(unissued?.settlementLabel).toBe("unissued_entitlement");
+
+    const recent = body.recentLines.items.find((row) => row.saleLineId === "line-unissued");
+    expect(recent?.saleId).toBe("sale-unissued");
+    expect(recent?.billNumber).toBeNull();
+    expect(recent?.rentSupported).toBe(false);
+
+    expect(JSON.stringify(body)).not.toContain("stall-2");
+    expect(JSON.stringify(body)).not.toContain("T-999999");
+    expect(snapshot(local)).toEqual(before);
+
+    const searched = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard?buyerReceivedSearch=t-444445&buyerOpenSearch=ka",
+      headers: AUTH_HEADERS,
+    });
+    expect(searched.statusCode).toBe(200);
+    const searchedBody = billingStaffDashboardResponseSchema.parse(searched.json());
+    expect(searchedBody.buyerReceived.items.map((row) => row.billId)).toEqual(["tb-partial"]);
+    const openDrafts = searchedBody.buyerOpen.items.filter((row) => row.recordKind === "draft");
+    expect(openDrafts).toHaveLength(2);
+    expect(new Set(openDrafts.map((row) => row.recordId)).size).toBe(2);
+    expect(snapshot(local)).toEqual(before);
+
+    const foreign = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard?stallId=stall-2",
+      headers: AUTH_HEADERS,
+    });
+    expect(foreign.statusCode).toBe(400);
+    expect(snapshot(local)).toEqual(before);
+  });
+
+  it("rejects a cashier without writing rows", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "deny.sqlite"));
+    seedDashboardFixture(local);
+    const before = snapshot(local);
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "cashier",
+            deviceRef: "test-device",
+            capabilities: new Set(["accounts.view"]),
+          },
+        }),
+      }),
+    );
+    const denied = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(snapshot(local)).toEqual(before);
+  });
+});

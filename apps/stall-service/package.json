@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "activate-host": "tsx src/enrollment/cli.ts",
+    "host-bootstrap": "tsx src/enrollment/host-bootstrap-cli.ts",
     "staff-cli": "tsx src/auth/staff-cli.ts",
     "sync-sign": "tsx src/sync/sign-cli.ts"
   },

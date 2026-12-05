@@ -21,22 +21,31 @@ import { registerErrorHandler } from "./http/error-handler.js";
 import { registerBuyerRoutes } from "./http/buyer-routes.js";
 import { registerFarmerRoutes } from "./http/farmer-routes.js";
 import { registerPackageTypeRoutes } from "./http/package-type-routes.js";
+import { registerCatalogRuleRoutes } from "./http/catalog-rule-routes.js";
 import { registerVegetableRoutes } from "./http/vegetable-routes.js";
 import { registerCommissionPolicyRoutes } from "./http/commission-policy-routes.js";
 import { registerAccountRoutes } from "./http/account-routes.js";
+import { registerBillingStaffDashboardRoutes } from "./http/billing-staff-dashboard-routes.js";
 import { registerSalesBillingRoutes } from "./http/sales-billing-routes.js";
 import { registerFarmerBillingRoutes } from "./http/farmer-billing-routes.js";
 import { registerBillCorrectionRoutes } from "./http/bill-correction-routes.js";
 import { registerPaymentRoutes } from "./http/payment-routes.js";
+import { registerReturnRoutes } from "./http/return-routes.js";
 import { registerPrintRoutes } from "./http/print-routes.js";
 import { registerReportRoutes } from "./http/report-routes.js";
+import { registerExpenseRoutes } from "./http/expense-routes.js";
 import { registerConfigRoutes } from "./http/config-routes.js";
 import { registerSyncRoutes } from "./http/sync-routes.js";
+import { registerBackupRoutes } from "./http/backup-routes.js";
+import { registerRecoveryRoutes } from "./http/recovery-routes.js";
+import { registerMonitoringRoutes } from "./http/monitoring-routes.js";
 import type { ConfigWorkerHandle } from "./config-sync/worker.js";
 import { assertLoopbackOnly } from "./http/loopback-guard.js";
 import { registerLocalStaffRoutes } from "./http/local-staff-routes.js";
 import type { TlsMaterial } from "./security/tls-material.js";
 import type { SyncWorkerHandle } from "./sync/worker.js";
+import type { BackupWorkerHandle } from "./backup/worker.js";
+import type { MonitoringWorkerHandle } from "./monitoring/worker.js";
 
 export type BuildAppOptions = BuildDependenciesOptions & {
   /**
@@ -63,6 +72,16 @@ export type BuildAppOptions = BuildDependenciesOptions & {
   /** Phase 34 cloud reconciliation client (host-authenticated reads). */
   reconciliationCloudClient?:
     import("./sync/reconciliation/cloud-client.js").ReconciliationCloudClient | null;
+  /** Phase 38 backup worker. */
+  backupWorker?: BackupWorkerHandle | null;
+  /** Phase 40 monitoring alert evaluator. */
+  monitoringWorker?: MonitoringWorkerHandle | null;
+  /** Absolute path to the live SQLite database (required for recovery cutover). */
+  databasePath?: string;
+  /** Phase 39 recovery assess cloud numbering/progress boundary. */
+  fetchCloudBoundary?: () => Promise<
+    import("./recovery/cloud-boundary.js").RecoveryCloudBoundary | null
+  >;
 };
 
 export type StallApp = ReturnType<typeof buildApp>;
@@ -90,6 +109,8 @@ export function buildApp(options: BuildAppOptions = {}) {
 
   const syncWorker = options.syncWorker ?? deps.syncWorker ?? null;
   const configWorker = options.configWorker ?? deps.configWorker ?? null;
+  const backupWorker = options.backupWorker ?? deps.backupWorker ?? null;
+  const monitoringWorker = options.monitoringWorker ?? deps.monitoringWorker ?? null;
 
   const httpsOption =
     options.https === false
@@ -166,24 +187,38 @@ export function buildApp(options: BuildAppOptions = {}) {
   registerBuyerRoutes(app, deps);
   registerVegetableRoutes(app, deps);
   registerPackageTypeRoutes(app, deps);
+  registerCatalogRuleRoutes(app, deps);
   registerCommissionPolicyRoutes(app, deps);
   registerAccountRoutes(app, deps);
   registerSalesBillingRoutes(app, deps);
+  registerBillingStaffDashboardRoutes(app, deps);
   registerFarmerBillingRoutes(app, deps);
   registerBillCorrectionRoutes(app, deps);
   registerPaymentRoutes(app, deps);
+  registerReturnRoutes(app, deps);
   registerPrintRoutes(app, deps);
   registerReportRoutes(app, deps);
+  registerExpenseRoutes(app, deps);
   registerSyncRoutes(app, deps, syncWorker, {
     configWorker,
     cloudClient: options.reconciliationCloudClient ?? null,
   });
   registerConfigRoutes(app, deps, configWorker);
+  registerBackupRoutes(app, deps, backupWorker);
+  if (options.databasePath) {
+    registerRecoveryRoutes(app, deps, {
+      databasePath: options.databasePath,
+      fetchCloudBoundary: options.fetchCloudBoundary,
+    });
+  }
+  registerMonitoringRoutes(app, deps, { syncWorker, configWorker });
 
   return Object.assign(app, {
     getLocalDatabase: (): LocalDatabase | undefined => deps.database,
     getDependencies: (): ServiceDependencies => deps,
     getSyncWorker: (): SyncWorkerHandle | null => syncWorker,
     getConfigWorker: (): ConfigWorkerHandle | null => configWorker,
+    getBackupWorker: (): BackupWorkerHandle | null => backupWorker,
+    getMonitoringWorker: (): MonitoringWorkerHandle | null => monitoringWorker,
   });
 }

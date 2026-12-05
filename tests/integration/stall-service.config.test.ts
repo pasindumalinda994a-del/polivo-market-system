@@ -111,4 +111,38 @@ describe("stall-service configuration", () => {
       }),
     ).toThrow(/Invalid HOST/);
   });
+
+  it("rejects production insecure development flags", () => {
+    expect(() =>
+      loadConfig({
+        POLIVO_LOCAL_DB_PATH: sampleDbPath,
+        POLIVO_DEPLOYMENT_ENVIRONMENT: "production",
+        POLIVO_SYNC_ALLOW_INSECURE_HTTP: "true",
+      }),
+    ).toThrow(/POLIVO_SYNC_ALLOW_INSECURE_HTTP is forbidden/);
+    expect(() =>
+      loadConfig({
+        POLIVO_LOCAL_DB_PATH: sampleDbPath,
+        POLIVO_DEPLOYMENT_ENVIRONMENT: "production",
+        POLIVO_BACKUP_ALLOW_DEV_POLICY_FIXTURE: "1",
+      }),
+    ).toThrow(/POLIVO_BACKUP_ALLOW_DEV_POLICY_FIXTURE is forbidden/);
+    expect(() =>
+      loadConfig({
+        POLIVO_LOCAL_DB_PATH: sampleDbPath,
+        POLIVO_DEPLOYMENT_ENVIRONMENT: "staging",
+        POLIVO_SECURE_STORAGE: "simulated",
+      }),
+    ).toThrow(/POLIVO_SECURE_STORAGE=simulated is forbidden/);
+  });
+
+  it("accepts production when insecure flags are absent", () => {
+    const config = loadConfig({
+      POLIVO_LOCAL_DB_PATH: sampleDbPath,
+      POLIVO_DEPLOYMENT_ENVIRONMENT: "production",
+    });
+    expect(config.deploymentEnvironment).toBe("production");
+    expect(config.syncAllowInsecureHttp).toBe(false);
+    expect(config.backupAllowDevPolicyFixture).toBe(false);
+  });
 });

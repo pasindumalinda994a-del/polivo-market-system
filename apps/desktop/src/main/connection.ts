@@ -2,6 +2,7 @@ import { createPublicKey, verify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app } from "electron";
+import { isBillingStaffWorkspaceEnabled } from "@polivo/domain";
 import {
   buildHostIdentityMessage,
   configureHostAddressRequestSchema,
@@ -9,6 +10,7 @@ import {
   hostIdentityResponseSchema,
   localStaffSessionResponseSchema,
   localStaffSignInResponseSchema,
+  readinessResponseSchema,
   type ConfigureHostAddressResult,
   type ConnectionState,
   type DesktopConnectionStatus,
@@ -34,9 +36,19 @@ type StaffSessionState = {
   staffId: string;
   staffCode: string;
   displayName: string;
+  isLocalOwner: boolean;
+  accessRole: "owner" | "billing_staff" | "cashier" | null;
   capabilities: string[];
   absoluteExpiresAt: string;
 };
+
+/** Reads the Phase 43A flag. The renderer never sees the environment variable. */
+export function readBillingStaffWorkspaceEnabled(): boolean {
+  if (process.env.POLIVO_BILLING_STAFF_WORKSPACE === "1") {
+    return isBillingStaffWorkspaceEnabled(true);
+  }
+  return isBillingStaffWorkspaceEnabled();
+}
 
 type ConnectionRuntime = {
   settings: ConnectionSettings | null;
@@ -285,7 +297,10 @@ export function getConnectionStatus(): DesktopConnectionStatus {
     lastErrorMessage: runtime.lastErrorMessage,
     staffDisplayName: runtime.staff?.displayName ?? null,
     staffCode: runtime.staff?.staffCode ?? null,
+    isLocalOwner: runtime.staff?.isLocalOwner ?? false,
+    accessRole: runtime.staff?.accessRole ?? null,
     capabilities: runtime.staff?.capabilities ?? [],
+    billingStaffWorkspaceEnabled: readBillingStaffWorkspaceEnabled(),
   };
   return desktopConnectionStatusSchema.parse(status);
 }
@@ -418,6 +433,8 @@ export async function signIn(input: {
       staffId: payload.staffId,
       staffCode: input.staffCode.trim(),
       displayName: payload.displayName,
+      isLocalOwner: false,
+      accessRole: null,
       capabilities: [],
       absoluteExpiresAt: payload.absoluteExpiresAt,
     };
@@ -483,6 +500,8 @@ async function refreshSessionInternal(generation: number): Promise<void> {
     staffId: session.staffId,
     staffCode: session.staffCode,
     displayName: session.displayName,
+    isLocalOwner: session.isLocalOwner,
+    accessRole: session.accessRole,
     capabilities: session.capabilities,
     absoluteExpiresAt: session.absoluteExpiresAt,
   };
@@ -722,6 +741,38 @@ export async function authenticatedHostRequest(
     bodyText: response.bodyText,
     requestGeneration: generation,
   };
+}
+
+export type HostReadinessResult =
+  | { ok: true; status: "ready" | "not_ready"; reasonCode: string }
+  | { ok: false; message: string };
+
+/** Unauthenticated GET /ready. Failure means the host is unreachable, not that the cloud is offline. */
+export async function readHostReadiness(): Promise<HostReadinessResult> {
+  const settings = runtime.settings;
+  const pins = getHostTrustPins();
+  if (!settings || !pins) {
+    return { ok: false, message: "Stall host unavailable" };
+  }
+  try {
+    const response = await pinnedHttpsRequest({
+      method: "GET",
+      url: new URL("/ready", serviceBaseUrl(settings)).toString(),
+      expectedCertificateSha256: pins.tlsCertificateSha256,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      signal: runtime.abortController.signal,
+    });
+    if (response.status < 200 || response.status >= 300) {
+      return { ok: false, message: "Stall host unavailable" };
+    }
+    const body = readinessResponseSchema.parse(JSON.parse(response.bodyText));
+    return { ok: true, status: body.status, reasonCode: body.reasonCode };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : "Stall host unavailable",
+    };
+  }
 }
 
 export function getConnectionRequestGeneration(): number {

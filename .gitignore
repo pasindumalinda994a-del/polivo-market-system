@@ -30,6 +30,7 @@ test-results/
 playwright-report/
 blob-report/
 playwright/.cache/
+artifacts/performance/
 
 # Local Supabase CLI state (migrations under supabase/migrations remain tracked)
 .branches/

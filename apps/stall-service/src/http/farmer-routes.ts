@@ -1,22 +1,27 @@
 import {
   changeFarmerStatusRequestSchema,
   createFarmerRequestSchema,
+  createTemporaryPartyRequestSchema,
   idempotencyKeySchema,
+  identityResolveQuerySchema,
+  identitySuggestionQuerySchema,
   listFarmersQuerySchema,
   listFarmersResponseSchema,
   opaqueIdSchema,
   updateFarmerRequestSchema,
 } from "@polivo/contracts";
-import { getFarmerById, searchFarmers } from "@polivo/db-local";
+import { getFarmerById, getFarmerByNormalizedCode, searchFarmers, suggestFarmers } from "@polivo/db-local";
 import type { FastifyInstance } from "fastify";
 
 import {
   FARMER_MANAGE_CAPABILITY,
   runChangeFarmerStatusCommand,
   runCreateFarmerCommand,
+  runCreateTemporaryFarmerCommand,
   runUpdateFarmerCommand,
   toFarmerDto,
 } from "../commands/farmer-commands.js";
+import { parsePartyCodeOrThrow } from "../commands/party-identity.js";
 import { requireCommandDeps, type ServiceDependencies } from "../composition.js";
 import { resolveBoundStall } from "../context/execution-context.js";
 import { AppError, notFoundError, serviceUnavailableError } from "../errors/app-error.js";
@@ -119,6 +124,7 @@ export function registerFarmerRoutes(app: FastifyInstance, deps: ServiceDependen
       stallId: binding.stallId,
       query: query.q,
       active: query.active,
+      classification: query.classification,
       limit: query.limit,
       offset,
     });
@@ -129,6 +135,80 @@ export function registerFarmerRoutes(app: FastifyInstance, deps: ServiceDependen
       nextCursor: nextOffset < result.totalMatched ? String(nextOffset) : null,
     });
     return reply.status(200).header("x-request-id", requestId).send(response);
+  });
+
+  app.get("/farmers/identity-suggestions", async (request, reply) => {
+    const database = requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    authorizeFarmerAccess(deps, {
+      requestId,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret!,
+      method: "GET",
+      path: "/farmers/identity-suggestions",
+    });
+    const binding = resolveBoundStall(database);
+    if (binding instanceof AppError) {
+      throw binding;
+    }
+    const query = parseWithSchema(identitySuggestionQuerySchema, request.query, "query");
+    const items = suggestFarmers(database, {
+      stallId: binding.stallId,
+      query: query.q,
+      limit: 20,
+    }).map(toFarmerDto);
+    return reply.status(200).header("x-request-id", requestId).send({ items });
+  });
+
+  app.get("/farmers/identity-resolve", async (request, reply) => {
+    const database = requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    authorizeFarmerAccess(deps, {
+      requestId,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret!,
+      method: "GET",
+      path: "/farmers/identity-resolve",
+    });
+    const binding = resolveBoundStall(database);
+    if (binding instanceof AppError) {
+      throw binding;
+    }
+    const query = parseWithSchema(identityResolveQuerySchema, request.query, "query");
+    const parsed = parsePartyCodeOrThrow(query.code);
+    const farmer = getFarmerByNormalizedCode(database, binding.stallId, parsed.normalizedCode);
+    if (farmer === null) {
+      throw notFoundError("Farmer identity was not found for this stall.");
+    }
+    return reply.status(200).header("x-request-id", requestId).send(toFarmerDto(farmer));
+  });
+
+  app.post("/farmers/temporary", async (request, reply) => {
+    requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const body = parseWithSchema(createTemporaryPartyRequestSchema, request.body, "body");
+    const idempotencyKey = parseIdempotencyKey(request);
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    const result = runCreateTemporaryFarmerCommand(requireCommandDeps(deps), body, {
+      requestId,
+      idempotencyKey,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret,
+      method: "POST",
+      path: "/farmers/temporary",
+    });
+    return reply.status(200).header("x-request-id", requestId).send(result);
   });
 
   app.get("/farmers/:id", async (request, reply) => {

@@ -25,15 +25,29 @@ import {
 } from "lucide-react";
 
 import { BillingPanel } from "./billing/BillingPanel";
+import { BillingStaffWorkspace } from "./billing-staff/BillingStaffWorkspace";
+import { shouldMountBillingStaffWorkspace } from "./billing-staff/workspace-gate";
 import { BillHistoryPanel } from "./bill-history/BillHistoryPanel";
 import { BuyersPanel } from "./BuyersPanel";
+import { BillingStaffCatalogPopup } from "./billing-staff/BillingStaffCatalogPopup";
+import { BuyerBillPopup } from "./billing-staff/BuyerBillPopup";
+import { FarmerBillPopup } from "./billing-staff/FarmerBillPopup";
+import { HistoryDocumentsPopup } from "./billing-staff/HistoryDocumentsPopup";
+import { PartyDetailsPopup } from "./billing-staff/PartyDetailsPopup";
+import { PrintSettingsPopup } from "./billing-staff/PrintSettingsPopup";
+import { ReturnsPopup } from "./billing-staff/ReturnsPopup";
 import { CatalogPanel } from "./CatalogPanel";
 import { CommissionSettingsPanel } from "./CommissionSettingsPanel";
+import { HostSetupPanel } from "./HostSetupPanel";
+import { StaffAdminPanel } from "./StaffAdminPanel";
 import { SyncWorkspacePanel } from "./SyncWorkspacePanel";
 import { FarmerBillingPanel } from "./farmer-billing/FarmerBillingPanel";
 import { FarmersPanel } from "./FarmersPanel";
 import { PaymentsPanel, type PaymentsInitialContext } from "./payments/PaymentsPanel";
+import { BackupWorkspacePanel } from "./BackupWorkspacePanel";
+import { MonitoringWorkspacePanel } from "./MonitoringWorkspacePanel";
 import { PrintingSettingsPanel } from "./printing/PrintingSettingsPanel";
+import { ReportsStatementsPopup } from "./billing-staff/ReportsStatementsPopup";
 import { ReportsPanel } from "./ReportsPanel";
 
 type DesktopView =
@@ -167,7 +181,10 @@ type ConnectionStatus = {
   lastErrorMessage: string | null;
   staffDisplayName: string | null;
   staffCode: string | null;
+  isLocalOwner: boolean;
+  accessRole: "owner" | "billing_staff" | "cashier" | null;
   capabilities: string[];
+  billingStaffWorkspaceEnabled: boolean;
 };
 
 function statusTone(
@@ -303,17 +320,18 @@ export default function App() {
           setError("Enrollment bridge is unavailable.");
           return;
         }
+        const localHostBase = `https://${hostAddress.trim() || "127.0.0.1"}:${Number(hostPort) || 3040}`;
         const next = await window.polivoEnrollment.enrollTerminal({
           enrollmentSecret: enrollmentSecret.trim(),
           enrollmentBaseUrl: "http://localhost:3000",
           deploymentEnvironment: "development",
-          hostServiceBaseUrl: "https://127.0.0.1:3040",
+          hostServiceBaseUrl: localHostBase,
         });
         setEnrollment(next);
         setEnrollmentSecret("");
         setInfo(
           next.hasHostTrustPins
-            ? "Terminal paired with host trust pins. Configure the service address next."
+            ? `Terminal paired to ${next.stallDisplayName ?? "stall"} with host trust pins. Verify the host address next.`
             : "Terminal paired, but trust pins are missing. Re-pair after upgrading the stall service.",
         );
       } catch (err) {
@@ -454,6 +472,20 @@ export default function App() {
   const canSyncRetry = Boolean(connection?.capabilities.includes("sync.retry"));
   const canSyncRecover = Boolean(connection?.capabilities.includes("sync.recover"));
   const canSyncExport = Boolean(connection?.capabilities.includes("sync.export_diagnostics"));
+  const canBackupView = Boolean(connection?.capabilities.includes("backups.view"));
+  const canBackupCreate = Boolean(connection?.capabilities.includes("backups.create"));
+  const canBackupVerify = Boolean(connection?.capabilities.includes("backups.verify"));
+  const canBackupPrune = Boolean(connection?.capabilities.includes("backups.prune"));
+  const canBackupManagePolicy = Boolean(connection?.capabilities.includes("backups.manage_policy"));
+  const canBackupRestore = Boolean(connection?.capabilities.includes("backups.restore"));
+  const canRecoveryPrepare = Boolean(connection?.capabilities.includes("recovery.prepare"));
+  const canRecoveryCutover = Boolean(connection?.capabilities.includes("recovery.cutover"));
+  const canRecoveryCancel = Boolean(connection?.capabilities.includes("recovery.cancel"));
+  const canMonitoringView = Boolean(connection?.capabilities.includes("monitoring.view"));
+  const canMonitoringAcknowledge = Boolean(
+    connection?.capabilities.includes("monitoring.acknowledge"),
+  );
+  const canSupportExport = Boolean(connection?.capabilities.includes("support.export_diagnostics"));
   const canViewAccounts = Boolean(connection?.capabilities.includes("accounts.view"));
   const canPrepareOpening = Boolean(connection?.capabilities.includes("accounts.opening_prepare"));
   const canPostOpening = Boolean(connection?.capabilities.includes("accounts.opening_post"));
@@ -462,8 +494,11 @@ export default function App() {
   const canFinalizeBill = Boolean(connection?.capabilities.includes("bills.finalize"));
   const canCorrectFinalized = Boolean(connection?.capabilities.includes("bills.correct_finalized"));
   const canCancelFinalized = Boolean(connection?.capabilities.includes("bills.cancel_finalized"));
+  const canPrintDocuments = Boolean(connection?.capabilities.includes("documents.print"));
+  const canReprintDocuments = Boolean(connection?.capabilities.includes("documents.reprint"));
   const canReceivePayment = Boolean(connection?.capabilities.includes("payments.receive_trader"));
   const canPayFarmer = Boolean(connection?.capabilities.includes("payments.pay_farmer"));
+  const canRecordCheque = Boolean(connection?.capabilities.includes("payments.record_cheque"));
   const canReversePayment = Boolean(connection?.capabilities.includes("payments.reverse"));
   const canViewReports = Boolean(connection?.capabilities.includes("reports.view_financial"));
   const canExportData = Boolean(connection?.capabilities.includes("data.export"));
@@ -476,320 +511,551 @@ export default function App() {
 
   const staffSessionKey = signedIn ? `${connection?.staffCode ?? "staff"}:${staffEpoch}` : null;
   const navigation = buildNavigation(activeView);
+  const mountBillingStaffWorkspace = shouldMountBillingStaffWorkspace({
+    signedIn,
+    workspaceEnabled: connection?.billingStaffWorkspaceEnabled === true,
+    accessRole: connection?.accessRole ?? null,
+  });
+
+  function renderSettingsStack() {
+    return (
+      <div className="space-y-6">
+        <CommissionSettingsPanel
+          key={staffSessionKey ?? "signed-out"}
+          hostAvailable={hostAvailable}
+          signedIn={signedIn}
+          canManage={canManageCommission}
+          staffKey={staffSessionKey}
+        />
+        <SyncWorkspacePanel
+          hostAvailable={hostAvailable}
+          signedIn={signedIn}
+          canView={canSyncView}
+          canReconcile={canSyncReconcile}
+          canRetry={canSyncRetry}
+          canRecover={canSyncRecover}
+          canExport={canSyncExport}
+          staffKey={staffSessionKey}
+        />
+        <BackupWorkspacePanel
+          hostAvailable={hostAvailable}
+          signedIn={signedIn}
+          canView={canBackupView}
+          canCreate={canBackupCreate}
+          canVerify={canBackupVerify}
+          canPrune={canBackupPrune}
+          canManagePolicy={canBackupManagePolicy}
+          canRestore={canBackupRestore}
+          canRecoveryPrepare={canRecoveryPrepare}
+          canRecoveryCutover={canRecoveryCutover}
+          canRecoveryCancel={canRecoveryCancel}
+          staffKey={staffSessionKey}
+        />
+        <MonitoringWorkspacePanel
+          hostAvailable={hostAvailable}
+          signedIn={signedIn}
+          canView={canMonitoringView}
+          canAcknowledge={canMonitoringAcknowledge}
+          canExport={canSupportExport}
+          staffKey={staffSessionKey}
+        />
+        <PrintingSettingsPanel hostAvailable={hostAvailable} signedIn={signedIn} />
+      </div>
+    );
+  }
 
   return (
     <AppShell
       compactNav
-      brand={<BrandMark compact />}
-      navigation={navigation}
+      hideSidebar={mountBillingStaffWorkspace}
+      brand={<BrandMark compact markOnly />}
+      navigation={mountBillingStaffWorkspace ? [] : navigation}
       onNavigate={(item) => {
         if (isDesktopView(item.id)) {
           setActiveView(item.id);
         }
       }}
-      header={<AppHeader title="Desktop workspace" />}
+      header={mountBillingStaffWorkspace ? undefined : <AppHeader title="Desktop workspace" />}
       statusArea={
         <StatusIndicator
           tone={statusTone(connection, enrollment)}
           label={statusLabel(connection, enrollment)}
-          className="w-full justify-start bg-white/10 text-text-inverse"
+          className={
+            mountBillingStaffWorkspace
+              ? "w-full justify-start"
+              : "w-full justify-start bg-white/10 text-text-inverse"
+          }
         />
       }
     >
-      <PageHeader
-        title="Desktop application shell"
-        description="Connect to the stall host, sign in as staff, then use the keyboard-first workspace. Session secrets stay in the main process."
-      />
+      {mountBillingStaffWorkspace ? (
+        <BillingStaffWorkspace
+          stallName={connection?.verifiedStallDisplayName ?? "Stall"}
+          accessRole={connection?.accessRole === "owner" ? "owner" : "billing_staff"}
+          capabilities={connection?.capabilities ?? []}
+          connectionState={connection?.state ?? "unconfigured"}
+          canViewSync={canSyncView}
+          renderExistingPanel={(popupType, context, helpers) => {
+            if (popupType === "buyer_bill") {
+              return (
+                <BuyerBillPopup
+                  key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.draftId ?? "new"}`}
+                  context={context}
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canCreate={canCreateBill}
+                  canEditDraft={canEditDraft}
+                  canFinalize={canFinalizeBill}
+                  canPrint={canPrintDocuments}
+                  canReceive={canReceivePayment}
+                  canCorrect={canCorrectFinalized}
+                  canCancel={canCancelFinalized}
+                  canManageParties={canManageParties}
+                  staffKey={staffSessionKey}
+                  packageRulesEpoch={helpers.packageRulesEpoch}
+                  onUnsavedChange={helpers.onUnsavedChange}
+                  onRegisterSaveClose={helpers.onRegisterSaveClose}
+                  onDraftMutated={helpers.onDraftMutated}
+                  onRequestClose={helpers.onRequestClose}
+                />
+              );
+            }
+            if (popupType === "farmer_bill") {
+              return (
+                <FarmerBillPopup
+                  key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.partyId ?? context.saleLineId ?? "new"}`}
+                  context={context}
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canRead={canCreateBill || canEditDraft || canFinalizeBill}
+                  canIssue={canFinalizeBill}
+                  canPrint={canPrintDocuments}
+                  canPay={canPayFarmer}
+                  canCheque={canRecordCheque}
+                  canCorrect={canCorrectFinalized}
+                  canManageParties={canManageParties}
+                  staffKey={staffSessionKey}
+                  onUnsavedChange={helpers.onUnsavedChange}
+                  onRegisterSaveClose={helpers.onRegisterSaveClose}
+                  onDraftMutated={helpers.onDraftMutated}
+                  onRequestClose={helpers.onRequestClose}
+                />
+              );
+            }
+            if (popupType === "history") {
+              return (
+                <HistoryDocumentsPopup
+                  key={staffSessionKey ?? "signed-out"}
+                  context={context}
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canRead={
+                    canCreateBill ||
+                    canEditDraft ||
+                    canFinalizeBill ||
+                    canCorrectFinalized ||
+                    canCancelFinalized
+                  }
+                  canCorrect={canCorrectFinalized}
+                  canCancel={canCancelFinalized}
+                  canReverse={canReversePayment}
+                  canReprint={canReprintDocuments}
+                  canViewAccounts={canViewAccounts}
+                  staffKey={staffSessionKey}
+                  onMutated={helpers.onDraftMutated}
+                  onRequestClose={helpers.onRequestClose}
+                  onOpenReports={helpers.onOpenReports}
+                />
+              );
+            }
+            if (popupType === "farmers") {
+              return (
+                <PartyDetailsPopup
+                  kind="farmer"
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canManage={canManageParties}
+                  canViewAccounts={canViewAccounts}
+                  staffKey={staffSessionKey}
+                  onOpenReports={helpers.onOpenReports}
+                />
+              );
+            }
+            if (popupType === "buyers") {
+              return (
+                <PartyDetailsPopup
+                  kind="buyer"
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canManage={canManageParties}
+                  canViewAccounts={canViewAccounts}
+                  staffKey={staffSessionKey}
+                  onOpenReports={helpers.onOpenReports}
+                />
+              );
+            }
+            if (popupType === "catalog") {
+              return (
+                <BillingStaffCatalogPopup
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canManage={canManageCatalog}
+                  staffKey={staffSessionKey}
+                  onRulesChanged={helpers.onPackageRulesChanged}
+                />
+              );
+            }
+            if (popupType === "print_settings") {
+              return (
+                <PrintSettingsPopup
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  canConfigure={canPrintDocuments}
+                  onSaved={helpers.onDraftMutated}
+                  onRequestClose={helpers.onRequestClose}
+                />
+              );
+            }
+            if (popupType === "returns") {
+              return (
+                <ReturnsPopup
+                  key={staffSessionKey ?? "signed-out"}
+                  entry={{
+                    saleLineId: context.saleLineId,
+                    saleId: context.saleId,
+                    billId: context.billId,
+                    partyId: context.partyId,
+                  }}
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  staffKey={staffSessionKey}
+                  onRequestClose={helpers.onRequestClose}
+                  onRequestResaleBuyerBill={helpers.onOpenResaleBuyerBill}
+                  onOpenReports={helpers.onOpenReports}
+                />
+              );
+            }
+            if (popupType === "reports") {
+              return (
+                <ReportsStatementsPopup
+                  canViewReports={canViewReports}
+                  canExport={canExportData}
+                  canViewAccounts={canViewAccounts}
+                  hostAvailable={hostAvailable}
+                  signedIn={signedIn}
+                  staffKey={staffSessionKey}
+                  reportType={context.reportType ?? null}
+                  partyId={context.partyId}
+                  statementPartyKind={context.statementPartyKind ?? null}
+                  onRequestClose={helpers.onRequestClose}
+                />
+              );
+            }
+            return null;
+          }}
+        />
+      ) : (
+        <>
+          <PageHeader
+            title="Desktop application shell"
+            description="On the host PC, activate the stall database and create the local owner here. Then pair this terminal, verify the stall name, and sign in. Session secrets stay in the main process."
+          />
 
-      {error ? (
-        <Alert variant="destructive" className="mb-4">
-          <AlertTitle>Action failed</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {info ? (
-        <Alert className="mb-4">
-          <AlertTitle>Status</AlertTitle>
-          <AlertDescription>{info}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      {!paired ? (
-        <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-          <h2 className="text-base font-semibold">Terminal enrollment</h2>
-          <p className="text-sm text-muted-foreground">
-            Paste the one-time secret from the owner Devices page. Pair on the stall host so trust
-            pins can be captured over loopback HTTPS.
-          </p>
-          {enrollment ? (
-            <p className="text-sm">
-              Installation {enrollment.installationId.slice(0, 8)}… · state{" "}
-              {enrollment.pairingState}
-              {enrollment.stallDisplayName ? ` · ${enrollment.stallDisplayName}` : ""}
-            </p>
-          ) : null}
-          <div className="space-y-1">
-            <Label htmlFor="enrollment-secret">Enrollment secret</Label>
-            <Input
-              id="enrollment-secret"
-              value={enrollmentSecret}
-              onChange={(event) => setEnrollmentSecret(event.target.value)}
-              autoComplete="off"
-              disabled={pending}
-            />
-          </div>
-          <Button
-            type="button"
-            disabled={pending || enrollmentSecret.trim().length < 32}
-            onClick={enroll}
-          >
-            Pair this terminal
-          </Button>
-        </section>
-      ) : null}
-
-      {paired ? (
-        <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-          <h2 className="text-base font-semibold">1. Configure host</h2>
-          <p className="text-sm text-muted-foreground">
-            Paired host: {enrollment?.stallDisplayName ?? "stall"}
-            {enrollment?.hostDeviceId ? ` (${enrollment.hostDeviceId})` : ""}. Enter the editable
-            network address only — credentials are never stored here.
-          </p>
-          {!enrollment?.hasHostTrustPins ? (
-            <Alert variant="destructive">
-              <AlertTitle>Trust pins missing</AlertTitle>
-              <AlertDescription>
-                Re-pair this terminal on the stall host after upgrading the service. Do not send
-                staff credentials until host identity can be verified.
-              </AlertDescription>
+          {error ? (
+            <Alert variant="destructive" className="mb-4">
+              <AlertTitle>Action failed</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
-          <div className="grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
-            <div className="space-y-1">
-              <Label htmlFor="host-address">Host address</Label>
-              <Input
-                id="host-address"
-                value={hostAddress}
-                onChange={(event) => setHostAddress(event.target.value)}
-                autoComplete="off"
-                disabled={pending}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="host-port">Port</Label>
-              <Input
-                id="host-port"
-                value={hostPort}
-                onChange={(event) => setHostPort(event.target.value)}
-                inputMode="numeric"
-                autoComplete="off"
-                disabled={pending}
-              />
-            </div>
-            <Button
-              type="button"
-              disabled={pending || !enrollment?.hasHostTrustPins || hostAddress.trim().length === 0}
-              onClick={configureHost}
-            >
-              Verify host
-            </Button>
-          </div>
-          {(hostDown || identityFailed) && (
-            <Button type="button" variant="secondary" disabled={pending} onClick={retryHost}>
-              Retry connection
-            </Button>
-          )}
-        </section>
-      ) : null}
-
-      {paired && verified && !identityFailed ? (
-        <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-          <h2 className="text-base font-semibold">2. Staff sign-in</h2>
-          {connection?.verifiedStallDisplayName ? (
-            <p className="text-sm">
-              Verified stall: <strong>{connection.verifiedStallDisplayName}</strong>
-            </p>
+          {info ? (
+            <Alert className="mb-4">
+              <AlertTitle>Status</AlertTitle>
+              <AlertDescription>{info}</AlertDescription>
+            </Alert>
           ) : null}
-          {signedIn ? (
-            <div className="space-y-3">
-              <p className="text-sm">
-                Signed in as {connection?.staffDisplayName}
-                {connection?.staffCode ? ` (${connection.staffCode})` : ""}.
+
+          {!paired ? <HostSetupPanel /> : null}
+
+          {!paired ? (
+            <section className="mb-6 space-y-3 rounded-md border border-border p-4">
+              <h2 className="text-base font-semibold">Terminal enrollment</h2>
+              <p className="text-sm text-muted-foreground">
+                Paste the one-time secret from the owner Devices page. Pair on the stall host so
+                trust pins can be captured over loopback HTTPS. Accept uses the host address/port
+                below (default 127.0.0.1:3040).
               </p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="secondary" disabled={pending} onClick={switchStaff}>
-                  Switch staff
-                </Button>
-                <Button type="button" variant="secondary" disabled={pending} onClick={signOut}>
-                  Sign out
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <form
-              className="space-y-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!pending) {
-                  submitSignIn();
-                }
-              }}
-            >
+              {enrollment ? (
+                <p className="text-sm">
+                  Installation {enrollment.installationId.slice(0, 8)}… · state{" "}
+                  {enrollment.pairingState}
+                  {enrollment.stallDisplayName ? ` · ${enrollment.stallDisplayName}` : ""}
+                </p>
+              ) : null}
               <div className="space-y-1">
-                <Label htmlFor="staff-code">Staff code</Label>
+                <Label htmlFor="enrollment-secret">Enrollment secret</Label>
                 <Input
-                  id="staff-code"
-                  ref={staffCodeRef}
-                  value={staffCode}
-                  onChange={(event) => setStaffCode(event.target.value)}
-                  autoComplete="username"
-                  disabled={pending || hostDown}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="staff-secret">Secret</Label>
-                <Input
-                  id="staff-secret"
-                  ref={staffSecretRef}
-                  type="password"
-                  value={staffSecret}
-                  onChange={(event) => setStaffSecret(event.target.value)}
-                  autoComplete="current-password"
-                  disabled={pending || hostDown}
+                  id="enrollment-secret"
+                  value={enrollmentSecret}
+                  onChange={(event) => setEnrollmentSecret(event.target.value)}
+                  autoComplete="off"
+                  disabled={pending}
                 />
               </div>
               <Button
-                type="submit"
-                disabled={
-                  pending || hostDown || staffCode.trim().length === 0 || staffSecret.length === 0
-                }
+                type="button"
+                disabled={pending || enrollmentSecret.trim().length < 32}
+                onClick={enroll}
               >
-                Sign in
+                Pair this terminal
               </Button>
-            </form>
-          )}
-        </section>
-      ) : null}
+            </section>
+          ) : null}
 
-      {activeView === "farmer-bills" ? (
-        <FarmerBillingPanel
-          key={staffSessionKey ?? "signed-out"}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canRead={canCreateBill || canEditDraft || canFinalizeBill}
-          canIssue={canFinalizeBill}
-          staffKey={staffSessionKey}
-        />
-      ) : activeView === "bill-history" ? (
-        <BillHistoryPanel
-          key={staffSessionKey ?? "signed-out"}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canRead={
-            canCreateBill ||
-            canEditDraft ||
-            canFinalizeBill ||
-            canCorrectFinalized ||
-            canCancelFinalized
-          }
-          canCorrect={canCorrectFinalized}
-          canCancel={canCancelFinalized}
-          staffKey={staffSessionKey}
-          paymentKinds={[
-            ...(canReceivePayment ? (["trader"] as const) : []),
-            ...(canPayFarmer ? (["farmer"] as const) : []),
-          ]}
-          onRecordPayment={(context) =>
-            openPayments({
-              partyKind: context.partyKind,
-              party: { ...context.party, active: true },
-              bill: context.bill,
-            })
-          }
-        />
-      ) : activeView === "reports" ? (
-        <ReportsPanel canView={canViewReports} canExport={canExportData} />
-      ) : activeView === "payments" ? (
-        <PaymentsPanel
-          key={staffSessionKey ?? "signed-out"}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canReceive={canReceivePayment}
-          canPay={canPayFarmer}
-          canReverse={canReversePayment}
-          staffKey={staffSessionKey}
-          initialContext={paymentsContext}
-          onInitialContextConsumed={() => setPaymentsContext(null)}
-        />
-      ) : activeView === "farmers" ? (
-        <FarmersPanel
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canManage={canManageParties}
-          canViewAccounts={canViewAccounts}
-          canPrepareOpening={canPrepareOpening}
-          canPostOpening={canPostOpening}
-          staffKey={staffSessionKey}
-          onRecordPayout={
-            canPayFarmer
-              ? (farmer) => openPayments({ partyKind: "farmer", party: farmer })
-              : undefined
-          }
-        />
-      ) : activeView === "buyers" ? (
-        <BuyersPanel
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canManage={canManageParties}
-          canViewAccounts={canViewAccounts}
-          canPrepareOpening={canPrepareOpening}
-          canPostOpening={canPostOpening}
-          staffKey={staffSessionKey}
-          onReceivePayment={
-            canReceivePayment
-              ? (buyer) => openPayments({ partyKind: "trader", party: buyer })
-              : undefined
-          }
-        />
-      ) : activeView === "catalog" ? (
-        <CatalogPanel
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canManage={canManageCatalog}
-          staffKey={staffSessionKey}
-        />
-      ) : activeView === "settings" ? (
-        <div className="space-y-6">
-          <CommissionSettingsPanel
-            key={staffSessionKey ?? "signed-out"}
-            hostAvailable={hostAvailable}
-            signedIn={signedIn}
-            canManage={canManageCommission}
-            staffKey={staffSessionKey}
-          />
-          <SyncWorkspacePanel
-            hostAvailable={hostAvailable}
-            signedIn={signedIn}
-            canView={canSyncView}
-            canReconcile={canSyncReconcile}
-            canRetry={canSyncRetry}
-            canRecover={canSyncRecover}
-            canExport={canSyncExport}
-            staffKey={staffSessionKey}
-          />
-          <PrintingSettingsPanel hostAvailable={hostAvailable} signedIn={signedIn} />
-        </div>
-      ) : (
-        <BillingPanel
-          key={staffSessionKey ?? "signed-out"}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canCreate={canCreateBill}
-          canEditDraft={canEditDraft}
-          canFinalize={canFinalizeBill}
-          staffKey={staffSessionKey}
-        />
+          {paired ? (
+            <section className="mb-6 space-y-3 rounded-md border border-border p-4">
+              <h2 className="text-base font-semibold">1. Configure host</h2>
+              <p className="text-sm text-muted-foreground">
+                Paired stall:{" "}
+                <span className="font-medium text-foreground">
+                  {enrollment?.stallDisplayName ?? "unknown stall"}
+                </span>
+                {enrollment?.hostDeviceId ? ` (${enrollment.hostDeviceId})` : ""}. Confirm this name
+                after Verify host. Enter the editable network address only — credentials are never
+                stored here. Same-PC default is 127.0.0.1:3040.
+              </p>
+              {!enrollment?.hasHostTrustPins ? (
+                <Alert variant="destructive">
+                  <AlertTitle>Trust pins missing</AlertTitle>
+                  <AlertDescription>
+                    Re-pair this terminal on the stall host after upgrading the service. Do not send
+                    staff credentials until host identity can be verified.
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+              <div className="grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
+                <div className="space-y-1">
+                  <Label htmlFor="host-address">Host address</Label>
+                  <Input
+                    id="host-address"
+                    value={hostAddress}
+                    onChange={(event) => setHostAddress(event.target.value)}
+                    autoComplete="off"
+                    disabled={pending}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="host-port">Port</Label>
+                  <Input
+                    id="host-port"
+                    value={hostPort}
+                    onChange={(event) => setHostPort(event.target.value)}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    disabled={pending}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  disabled={
+                    pending || !enrollment?.hasHostTrustPins || hostAddress.trim().length === 0
+                  }
+                  onClick={configureHost}
+                >
+                  Verify host
+                </Button>
+              </div>
+              {(hostDown || identityFailed) && (
+                <Button type="button" variant="secondary" disabled={pending} onClick={retryHost}>
+                  Retry connection
+                </Button>
+              )}
+            </section>
+          ) : null}
+
+          {signedIn && connection?.isLocalOwner ? <StaffAdminPanel /> : null}
+
+          {paired && verified && !identityFailed ? (
+            <section className="mb-6 space-y-3 rounded-md border border-border p-4">
+              <h2 className="text-base font-semibold">2. Staff sign-in</h2>
+              {connection?.verifiedStallDisplayName ? (
+                <p className="text-sm">
+                  Verified stall: <strong>{connection.verifiedStallDisplayName}</strong>
+                </p>
+              ) : null}
+              {signedIn ? (
+                <div className="space-y-3">
+                  <p className="text-sm">
+                    Signed in as {connection?.staffDisplayName}
+                    {connection?.staffCode ? ` (${connection.staffCode})` : ""}
+                    {connection?.isLocalOwner ? " · local owner" : ""}.
+                    {connection?.verifiedStallDisplayName
+                      ? ` Stall: ${connection.verifiedStallDisplayName}.`
+                      : ""}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={pending}
+                      onClick={switchStaff}
+                    >
+                      Switch staff
+                    </Button>
+                    <Button type="button" variant="secondary" disabled={pending} onClick={signOut}>
+                      Sign out
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  className="space-y-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!pending) {
+                      submitSignIn();
+                    }
+                  }}
+                >
+                  <div className="space-y-1">
+                    <Label htmlFor="staff-code">Staff code</Label>
+                    <Input
+                      id="staff-code"
+                      ref={staffCodeRef}
+                      value={staffCode}
+                      onChange={(event) => setStaffCode(event.target.value)}
+                      autoComplete="username"
+                      disabled={pending || hostDown}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="staff-secret">Secret</Label>
+                    <Input
+                      id="staff-secret"
+                      ref={staffSecretRef}
+                      type="password"
+                      value={staffSecret}
+                      onChange={(event) => setStaffSecret(event.target.value)}
+                      autoComplete="current-password"
+                      disabled={pending || hostDown}
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={
+                      pending ||
+                      hostDown ||
+                      staffCode.trim().length === 0 ||
+                      staffSecret.length === 0
+                    }
+                  >
+                    Sign in
+                  </Button>
+                </form>
+              )}
+            </section>
+          ) : null}
+
+          {activeView === "farmer-bills" ? (
+            <FarmerBillingPanel
+              key={staffSessionKey ?? "signed-out"}
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canRead={canCreateBill || canEditDraft || canFinalizeBill}
+              canIssue={canFinalizeBill}
+              staffKey={staffSessionKey}
+            />
+          ) : activeView === "bill-history" ? (
+            <BillHistoryPanel
+              key={staffSessionKey ?? "signed-out"}
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canRead={
+                canCreateBill ||
+                canEditDraft ||
+                canFinalizeBill ||
+                canCorrectFinalized ||
+                canCancelFinalized
+              }
+              canCorrect={canCorrectFinalized}
+              canCancel={canCancelFinalized}
+              staffKey={staffSessionKey}
+              paymentKinds={[
+                ...(canReceivePayment ? (["trader"] as const) : []),
+                ...(canPayFarmer ? (["farmer"] as const) : []),
+              ]}
+              onRecordPayment={(context) =>
+                openPayments({
+                  partyKind: context.partyKind,
+                  party: { ...context.party, active: true },
+                  bill: context.bill,
+                })
+              }
+            />
+          ) : activeView === "reports" ? (
+            <ReportsPanel canView={canViewReports} canExport={canExportData} />
+          ) : activeView === "payments" ? (
+            <PaymentsPanel
+              key={staffSessionKey ?? "signed-out"}
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canReceive={canReceivePayment}
+              canPay={canPayFarmer}
+              canReverse={canReversePayment}
+              staffKey={staffSessionKey}
+              initialContext={paymentsContext}
+              onInitialContextConsumed={() => setPaymentsContext(null)}
+            />
+          ) : activeView === "farmers" ? (
+            <FarmersPanel
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canManage={canManageParties}
+              canViewAccounts={canViewAccounts}
+              canPrepareOpening={canPrepareOpening}
+              canPostOpening={canPostOpening}
+              staffKey={staffSessionKey}
+              onRecordPayout={
+                canPayFarmer
+                  ? (farmer) => openPayments({ partyKind: "farmer", party: farmer })
+                  : undefined
+              }
+            />
+          ) : activeView === "buyers" ? (
+            <BuyersPanel
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canManage={canManageParties}
+              canViewAccounts={canViewAccounts}
+              canPrepareOpening={canPrepareOpening}
+              canPostOpening={canPostOpening}
+              staffKey={staffSessionKey}
+              onReceivePayment={
+                canReceivePayment
+                  ? (buyer) => openPayments({ partyKind: "trader", party: buyer })
+                  : undefined
+              }
+            />
+          ) : activeView === "catalog" ? (
+            <CatalogPanel
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canManage={canManageCatalog}
+              staffKey={staffSessionKey}
+            />
+          ) : activeView === "settings" ? (
+            renderSettingsStack()
+          ) : (
+            <BillingPanel
+              key={staffSessionKey ?? "signed-out"}
+              hostAvailable={hostAvailable}
+              signedIn={signedIn}
+              canCreate={canCreateBill}
+              canEditDraft={canEditDraft}
+              canFinalize={canFinalizeBill}
+              staffKey={staffSessionKey}
+            />
+          )}
+        </>
       )}
     </AppShell>
   );

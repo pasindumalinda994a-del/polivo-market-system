@@ -1,9 +1,12 @@
 import {
+  buildNumberingBoundaryPossessionMessage,
   buildSyncManifestSummaryPossessionMessage,
   buildSyncProgressPossessionMessage,
   buildSyncReceiptLookupPossessionMessage,
+  recoveryNumberingBoundaryResponseSchema,
   syncCloudProgressResponseSchema,
   syncCloudReceiptLookupResponseSchema,
+  type RecoveryNumberingBoundaryResponse,
   type SyncCloudProgressResponse,
   type SyncCloudReceiptLookupResponse,
 } from "@polivo/contracts";
@@ -93,12 +96,17 @@ export type ReconciliationCloudClient = {
       }
     | { ok: false; code: string; message: string }
   >;
+  getNumberingBoundary: () => Promise<
+    | { ok: true; boundary: RecoveryNumberingBoundaryResponse }
+    | { ok: false; code: string; message: string }
+  >;
 };
 
 export function createHttpReconciliationCloudClient(input: {
   progressUrl: string | null;
   receiptsUrl: string | null;
   factSummaryUrl: string | null;
+  numberingBoundaryUrl: string | null;
   signer: ReconcileSigner | null;
   createId: () => string;
   now: () => string;
@@ -241,6 +249,18 @@ export function createHttpReconciliationCloudClient(input: {
           observedAt: String(raw.observedAt ?? raw.observed_at ?? input.now()),
         },
       };
+    },
+    async getNumberingBoundary() {
+      const result = await postSigned({
+        url: input.numberingBoundaryUrl,
+        possessionBuilder: buildNumberingBoundaryPossessionMessage,
+        body: { protocolVersion: "1" },
+      });
+      if (!result.ok) {
+        return result;
+      }
+      const boundary = recoveryNumberingBoundaryResponseSchema.parse(result.json);
+      return { ok: true, boundary };
     },
   };
 }

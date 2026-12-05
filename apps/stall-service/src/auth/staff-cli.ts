@@ -57,7 +57,12 @@ async function main(): Promise<void> {
       const setupGrantSecret =
         process.env.POLIVO_LOCAL_STAFF_SETUP_SECRET?.trim() ||
         (await promptSecret("Paste the one-time local staff setup grant secret"));
-      const secret = await promptSecret("Choose local owner secret");
+      const secret =
+        process.env.POLIVO_LOCAL_OWNER_SECRET?.trim() ||
+        (await promptSecret("Choose local owner secret"));
+      if (secret.length < 4) {
+        throw new Error("Local owner secret must be at least 4 characters.");
+      }
       const baseUrl = process.env.POLIVO_ENROLLMENT_BASE_URL?.trim() || "http://localhost:3000";
       const redeemer = createHttpSetupGrantRedeemer({ baseUrl });
       const proof = await redeemer.redeem({

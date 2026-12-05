@@ -6,7 +6,6 @@ import { phase27PaymentMethodSchema } from "./financial.js";
 import {
   PAGINATION_DEFAULT_LIMIT,
   PAGINATION_MAX_LIMIT,
-  paginationCursorSchema,
   paginationLimitQuerySchema,
 } from "./pagination.js";
 
@@ -25,6 +24,12 @@ export const REPORT_TYPES = [
   "outstanding",
   "vegetable_prices",
   "corrections_reversals",
+  "return_register",
+  "refund_credit",
+  "returned_stock",
+  "resale",
+  "disposal",
+  "income_expense",
 ] as const;
 export const reportTypeSchema = z.enum(REPORT_TYPES);
 export type ReportTypeDto = z.infer<typeof reportTypeSchema>;
@@ -63,11 +68,17 @@ export const reportExportFormatSchema = z.enum(REPORT_EXPORT_FORMATS);
 export type ReportExportFormatDto = z.infer<typeof reportExportFormatSchema>;
 
 export const REPORT_SNAPSHOT_TOKEN_MAX_LENGTH = 4096;
+/**
+ * Report page cursors embed the snapshot token. They must exceed the generic
+ * list-pagination 512-byte ceiling (measured Phase 43 large-history failure).
+ */
+export const REPORT_PAGE_CURSOR_MAX_LENGTH = REPORT_SNAPSHOT_TOKEN_MAX_LENGTH + 32;
 export const reportSnapshotTokenSchema = z
   .string()
   .trim()
   .min(1)
   .max(REPORT_SNAPSHOT_TOKEN_MAX_LENGTH);
+export const reportPageCursorSchema = z.string().min(1).max(REPORT_PAGE_CURSOR_MAX_LENGTH);
 
 export const reportPaymentDirectionSchema = z.enum(["receive", "pay"]);
 export type ReportPaymentDirectionDto = z.infer<typeof reportPaymentDirectionSchema>;
@@ -96,7 +107,7 @@ export const reportQuerySchema = z
     reportType: reportTypeSchema,
     filters: reportFiltersSchema.default({}),
     limit: paginationLimitQuerySchema.default(PAGINATION_DEFAULT_LIMIT),
-    cursor: paginationCursorSchema.optional(),
+    cursor: reportPageCursorSchema.optional(),
     snapshotToken: reportSnapshotTokenSchema.optional(),
   })
   .superRefine((value, ctx) => {
@@ -225,7 +236,7 @@ export const reportResponseSchema = z.strictObject({
   snapshot: reportSnapshotMetadataSchema,
   summary: reportSummaryTotalsSchema,
   rows: z.array(reportRowSchema),
-  nextCursor: paginationCursorSchema.nullable(),
+  nextCursor: reportPageCursorSchema.nullable(),
   rowCountEstimate: z.number().int().safe().nonnegative().nullable(),
   limitations: reportLimitationsSchema,
   emptyReason: z.enum(["no_activity", "data_unavailable", "access_denied"]).nullable(),

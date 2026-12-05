@@ -82,7 +82,18 @@ function rollback(db: DatabaseSync): void {
  * - Rejects Promise returns so async work cannot outlive the transaction.
  * - Invalidates the TxHandle after commit or rollback.
  */
-export function runInTransaction<T>(db: DatabaseSync, fn: (tx: TxHandle) => T): T {
+export type RunInTransactionOptions = {
+  /** Optional hook immediately before COMMIT (test/failure-injection only). */
+  beforeCommit?: () => void;
+  /** Optional hook immediately after COMMIT succeeds (test/failure-injection only). */
+  afterCommit?: () => void;
+};
+
+export function runInTransaction<T>(
+  db: DatabaseSync,
+  fn: (tx: TxHandle) => T,
+  options?: RunInTransactionOptions,
+): T {
   if (db.isTransaction) {
     throw new NestedTransactionError();
   }
@@ -103,8 +114,10 @@ export function runInTransaction<T>(db: DatabaseSync, fn: (tx: TxHandle) => T): 
       throw new AsyncTransactionCallbackError();
     }
 
+    options?.beforeCommit?.();
     commit(db);
     close();
+    options?.afterCommit?.();
     return result;
   } catch (error) {
     close();

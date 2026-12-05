@@ -1,4 +1,5 @@
 import {
+  buildNumberingBoundaryPossessionMessage,
   buildSyncManifestSummaryPossessionMessage,
   buildSyncProgressPossessionMessage,
   buildSyncReceiptLookupPossessionMessage,
@@ -64,7 +65,7 @@ export function parseReconcileAuthHeaders(request: Request): ReconcileAuthHeader
 export async function verifyHostReconcileRequest(input: {
   rawBodyText: string;
   auth: ReconcileAuthHeaders;
-  possessionKind: "progress" | "receipts" | "manifest";
+  possessionKind: "progress" | "receipts" | "manifest" | "numbering";
 }): Promise<{ publicKey: string }> {
   const computedBodyHash = sha256HexOfUtf8(input.rawBodyText);
   if (computedBodyHash !== input.auth.bodySha256) {
@@ -124,7 +125,9 @@ export async function verifyHostReconcileRequest(input: {
       ? buildSyncProgressPossessionMessage(messageInput)
       : input.possessionKind === "receipts"
         ? buildSyncReceiptLookupPossessionMessage(messageInput)
-        : buildSyncManifestSummaryPossessionMessage(messageInput);
+        : input.possessionKind === "numbering"
+          ? buildNumberingBoundaryPossessionMessage(messageInput)
+          : buildSyncManifestSummaryPossessionMessage(messageInput);
 
   const verified = verifyEd25519Possession({
     publicKey: deviceRow.public_key,

@@ -11,6 +11,8 @@ export default defineConfig({
       "apps/desktop/vitest.config.ts",
       "apps/stall-service/vitest.config.ts",
       "tests/integration/vitest.config.ts",
+      "tests/financial-oracle/vitest.config.ts",
+      "tests/performance/vitest.config.ts",
     ],
     coverage: {
       provider: "v8",

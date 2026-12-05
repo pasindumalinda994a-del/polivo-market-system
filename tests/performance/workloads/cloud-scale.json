@@ -1,0 +1,10 @@
+{
+  "id": "S-CLOUD-300",
+  "version": 1,
+  "datasetIds": ["market-300", "market-500"],
+  "description": "Market-scale ingest descriptors and reduced-scale fixture concurrency. Full 300/500 enrolled-host evidence remains unverified until staging run.",
+  "reducedScaleConcurrentStalls": 8,
+  "arrivalsPerSecond": 4,
+  "totalOffers": 24,
+  "note": "Do not multiply single-stall results by 300/500."
+}

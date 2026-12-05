@@ -57,6 +57,16 @@ jobs:
       - name: Unit and integration tests with coverage
         run: pnpm test:coverage
 
+      # Phase 42 suites are included above (financial-oracle + integration).
+      # Explicit command documents the Phase 42 entrypoint for operators/CI logs.
+      - name: Phase 42 financial oracle + phase42 integration
+        run: pnpm test:phase42
+
+      # Phase 43 smoke only — no fragile wall-clock gates; full benches are local/manual.
+      - name: Phase 43 performance smoke
+        run: pnpm test:phase43:smoke
+
+
       - name: Build applications
         run: pnpm build
 
@@ -67,6 +77,17 @@ jobs:
           name: coverage-report
           path: coverage/
           retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload Phase 42 sanitized results (if present)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phase42-docs
+          path: |
+            docs/testing/phase-42-results.md
+            docs/testing/end-to-end-financial-and-failure-tests.md
+          retention-days: 14
           if-no-files-found: ignore
 
   db-cloud:

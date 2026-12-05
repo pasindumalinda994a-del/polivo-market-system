@@ -6,11 +6,18 @@ import { requireAbsoluteDatabasePath } from "@polivo/db-local";
 
 export type ListenMode = "loopback" | "lan";
 
+export type DeploymentEnvironment = "development" | "staging" | "production";
+
 export type StallServiceConfig = {
   listenMode: ListenMode;
   host: string;
   port: number;
   databasePath: string;
+  /**
+   * Deployment environment for production security gates.
+   * Defaults to `development` when unset (safe local path).
+   */
+  deploymentEnvironment: DeploymentEnvironment;
   /** Root directory for host device credentials and TLS material. */
   credentialRoot: string;
   tlsKeyPath: string | null;
@@ -19,6 +26,8 @@ export type StallServiceConfig = {
   syncIngestUrl: string | null;
   /** Development-only: allow http:// ingest URLs. */
   syncAllowInsecureHttp: boolean;
+  /** Development-only: allow backup create without a stored policy. */
+  backupAllowDevPolicyFixture: boolean;
   /** Cloud configuration pull endpoint (Phase 33). */
   configPullUrl: string | null;
   /** Cloud configuration acknowledgement endpoint (Phase 33). */
@@ -29,6 +38,14 @@ export type StallServiceConfig = {
   syncReceiptsUrl: string | null;
   /** Cloud fact summary for reconciliation (Phase 34). */
   syncFactSummaryUrl: string | null;
+  /** Cloud numbering boundary for recovery assess (Phase 39). */
+  recoveryNumberingBoundaryUrl: string | null;
+  /** Cloud backup upload authorize URL (Phase 38). */
+  backupUploadAuthorizeUrl: string | null;
+  /** Cloud backup upload finalize URL (Phase 38). */
+  backupUploadFinalizeUrl: string | null;
+  /** Optional absolute root for local encrypted backup artifacts. */
+  backupRoot: string | null;
 };
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -80,6 +97,59 @@ function parseListenMode(raw: string | undefined): ListenMode {
     return mode;
   }
   throw new Error(`Invalid POLIVO_LISTEN_MODE "${raw}". Expected "loopback" (default) or "lan".`);
+}
+
+function parseDeploymentEnvironment(raw: string | undefined): DeploymentEnvironment {
+  if (raw === undefined) {
+    return "development";
+  }
+  const value = raw.trim().toLowerCase();
+  if (value === "development" || value === "staging" || value === "production") {
+    return value;
+  }
+  throw new Error(
+    `Invalid POLIVO_DEPLOYMENT_ENVIRONMENT "${raw}". Expected "development", "staging", or "production".`,
+  );
+}
+
+function parseBooleanFlag(raw: string | undefined): boolean {
+  if (raw === undefined) {
+    return false;
+  }
+  const value = raw.trim().toLowerCase();
+  return value === "1" || value === "true";
+}
+
+/**
+ * Rejects development-only insecure settings when running as production.
+ * Staging follows the same gate so insecure HTTP / simulated storage cannot ship accidentally.
+ */
+export function assertProductionSecurityConfig(input: {
+  deploymentEnvironment: DeploymentEnvironment;
+  syncAllowInsecureHttp: boolean;
+  backupAllowDevPolicyFixture: boolean;
+  secureStorageMode: string | undefined;
+}): void {
+  if (input.deploymentEnvironment === "development") {
+    return;
+  }
+
+  if (input.syncAllowInsecureHttp) {
+    throw new Error(
+      `POLIVO_SYNC_ALLOW_INSECURE_HTTP is forbidden when POLIVO_DEPLOYMENT_ENVIRONMENT=${input.deploymentEnvironment}. Use HTTPS service URLs.`,
+    );
+  }
+  if (input.backupAllowDevPolicyFixture) {
+    throw new Error(
+      `POLIVO_BACKUP_ALLOW_DEV_POLICY_FIXTURE is forbidden when POLIVO_DEPLOYMENT_ENVIRONMENT=${input.deploymentEnvironment}.`,
+    );
+  }
+  const storageMode = (input.secureStorageMode ?? "").trim().toLowerCase();
+  if (storageMode === "simulated") {
+    throw new Error(
+      `POLIVO_SECURE_STORAGE=simulated is forbidden when POLIVO_DEPLOYMENT_ENVIRONMENT=${input.deploymentEnvironment}. Production hosts must use Windows DPAPI.`,
+    );
+  }
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -146,6 +216,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): StallServiceCo
   }
 
   const listenMode = parseListenMode(readOptionalEnv(env, "POLIVO_LISTEN_MODE"));
+  const deploymentEnvironment = parseDeploymentEnvironment(
+    readOptionalEnv(env, "POLIVO_DEPLOYMENT_ENVIRONMENT"),
+  );
   const tlsKeyPath = readOptionalEnv(env, "POLIVO_TLS_KEY_PATH") ?? null;
   const tlsCertPath = readOptionalEnv(env, "POLIVO_TLS_CERT_PATH") ?? null;
 
@@ -160,9 +233,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): StallServiceCo
   }
 
   const syncIngestUrl = readOptionalEnv(env, "POLIVO_SYNC_INGEST_URL") ?? null;
-  const syncAllowInsecureHttp =
-    (readOptionalEnv(env, "POLIVO_SYNC_ALLOW_INSECURE_HTTP") ?? "").toLowerCase() === "1" ||
-    (readOptionalEnv(env, "POLIVO_SYNC_ALLOW_INSECURE_HTTP") ?? "").toLowerCase() === "true";
+  const syncAllowInsecureHttp = parseBooleanFlag(
+    readOptionalEnv(env, "POLIVO_SYNC_ALLOW_INSECURE_HTTP"),
+  );
+  const backupAllowDevPolicyFixture = parseBooleanFlag(
+    readOptionalEnv(env, "POLIVO_BACKUP_ALLOW_DEV_POLICY_FIXTURE"),
+  );
+
+  assertProductionSecurityConfig({
+    deploymentEnvironment,
+    syncAllowInsecureHttp,
+    backupAllowDevPolicyFixture,
+    secureStorageMode: readOptionalEnv(env, "POLIVO_SECURE_STORAGE"),
+  });
 
   const assertServiceUrl = (raw: string, name: string): void => {
     let parsed: URL;
@@ -235,8 +318,57 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): StallServiceCo
     assertServiceUrl(syncFactSummaryUrl, "POLIVO_SYNC_FACT_SUMMARY_URL");
   }
 
+  let recoveryNumberingBoundaryUrl =
+    readOptionalEnv(env, "POLIVO_RECOVERY_NUMBERING_BOUNDARY_URL") ?? null;
+  if (syncIngestUrl) {
+    try {
+      const ingest = new URL(syncIngestUrl);
+      recoveryNumberingBoundaryUrl =
+        recoveryNumberingBoundaryUrl ??
+        new URL("/api/recovery/numbering-boundary", ingest.origin).toString();
+    } catch {
+      // ingest already validated
+    }
+  }
+  if (recoveryNumberingBoundaryUrl) {
+    assertServiceUrl(recoveryNumberingBoundaryUrl, "POLIVO_RECOVERY_NUMBERING_BOUNDARY_URL");
+  }
+
+  let backupUploadAuthorizeUrl =
+    readOptionalEnv(env, "POLIVO_BACKUP_UPLOAD_AUTHORIZE_URL") ?? null;
+  let backupUploadFinalizeUrl = readOptionalEnv(env, "POLIVO_BACKUP_UPLOAD_FINALIZE_URL") ?? null;
+  if (syncIngestUrl) {
+    try {
+      const ingest = new URL(syncIngestUrl);
+      backupUploadAuthorizeUrl =
+        backupUploadAuthorizeUrl ??
+        new URL("/api/backup/upload/authorize", ingest.origin).toString();
+      backupUploadFinalizeUrl =
+        backupUploadFinalizeUrl ??
+        new URL("/api/backup/upload/finalize", ingest.origin).toString();
+    } catch {
+      // ingest already validated
+    }
+  }
+  if (backupUploadAuthorizeUrl) {
+    assertServiceUrl(backupUploadAuthorizeUrl, "POLIVO_BACKUP_UPLOAD_AUTHORIZE_URL");
+  }
+  if (backupUploadFinalizeUrl) {
+    assertServiceUrl(backupUploadFinalizeUrl, "POLIVO_BACKUP_UPLOAD_FINALIZE_URL");
+  }
+
+  const backupRootRaw = readOptionalEnv(env, "POLIVO_BACKUP_ROOT");
+  let backupRoot: string | null = null;
+  if (backupRootRaw) {
+    if (!isAbsolute(backupRootRaw)) {
+      throw new Error(`POLIVO_BACKUP_ROOT must be an absolute path (got "${backupRootRaw}").`);
+    }
+    backupRoot = resolve(backupRootRaw);
+  }
+
   return {
     listenMode,
+    deploymentEnvironment,
     host: parseHost(readOptionalEnv(env, "HOST"), listenMode),
     port: parsePort(readOptionalEnv(env, "PORT")),
     databasePath: parseDatabasePath(readOptionalEnv(env, "POLIVO_LOCAL_DB_PATH")),
@@ -245,10 +377,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): StallServiceCo
     tlsCertPath,
     syncIngestUrl,
     syncAllowInsecureHttp,
+    backupAllowDevPolicyFixture,
     configPullUrl,
     configAckUrl,
     syncProgressUrl,
     syncReceiptsUrl,
     syncFactSummaryUrl,
+    recoveryNumberingBoundaryUrl,
+    backupUploadAuthorizeUrl,
+    backupUploadFinalizeUrl,
+    backupRoot,
   };
 }

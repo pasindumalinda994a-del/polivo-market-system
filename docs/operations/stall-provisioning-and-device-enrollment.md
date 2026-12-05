@@ -24,12 +24,13 @@ Run these on the computers indicated. Keep secrets out of shell history when pos
 1. Sign in to `@polivo/web` as the stall owner.
 2. Open **Devices** for the stall (`/tenants/{tenantId}/devices`).
 3. Choose deployment environment (`development` / `staging` / `production`).
-4. **Authorize host** (first host only). Copy the one-time secret immediately and run `activate-host` **within 15 minutes**.
-5. After the host is **Activated**, **Authorize terminal** for that host and copy its secret (same 15-minute TTL).
+4. **Authorize host** (first host only). Copy the one-time secret immediately and redeem **within 15 minutes**.
+5. **Preferred:** On the host PC, open Desktop → **Activate this PC as host** (default DB `C:\PolivoData\stall.sqlite`). CLI `activate-host` / `host-bootstrap` remains the recovery path.
+6. After the host is **Activated**, **Authorize terminal** for that host and copy its secret (same 15-minute TTL). Pair in Desktop on the host PC first.
 
-### Host computer (Windows service account)
+### Host computer (Windows service account) — CLI fallback
 
-Use **PowerShell** (Cursor / Windows Terminal). Environment variables must use `$env:...` — `set VAR=...` is cmd.exe and will not satisfy `db:init`.
+Prefer Desktop host setup when available. For CLI recovery, use **PowerShell** (Cursor / Windows Terminal). Environment variables must use `$env:...` — `set VAR=...` is cmd.exe and will not satisfy `db:init`.
 
 ```powershell
 # Absolute path outside the git repository (required)

@@ -35,6 +35,21 @@ export const REPORT_SNAPSHOT_TTL_MS = STATEMENT_SNAPSHOT_TTL_MS;
 export const REPORT_EXPORT_MAX_ROWS = 50_000;
 export const REPORT_MAX_DATE_RANGE_DAYS = 366;
 
+/** Local committed-source reports added in Phase 43L. Cloud loaders must not treat these as sales. */
+export const PHASE43L_REPORT_TYPES = [
+  "return_register",
+  "refund_credit",
+  "returned_stock",
+  "resale",
+  "disposal",
+  "income_expense",
+] as const;
+export type Phase43LReportType = (typeof PHASE43L_REPORT_TYPES)[number];
+
+export function isPhase43LReportType(value: string): value is Phase43LReportType {
+  return (PHASE43L_REPORT_TYPES as readonly string[]).includes(value);
+}
+
 export const REPORT_TYPES = [
   "sales_summary",
   "sales_detail",
@@ -46,6 +61,7 @@ export const REPORT_TYPES = [
   "outstanding",
   "vegetable_prices",
   "corrections_reversals",
+  ...PHASE43L_REPORT_TYPES,
 ] as const;
 export type ReportType = (typeof REPORT_TYPES)[number];
 
@@ -515,7 +531,144 @@ export const REPORT_DEFINITIONS: readonly ReportDefinition[] = [
     ],
     limitations: [],
   },
+  ...phase43lReportDefinitions(),
 ];
+
+function phase43lReportDefinitions(): ReportDefinition[] {
+  const activityFilters = [
+    "fromBusinessDate",
+    "toBusinessDate",
+    "farmerId",
+    "buyerId",
+    "vegetableId",
+    "sort",
+  ] as const satisfies readonly ReportFilterKey[];
+  function phase43lMetric(key: string, sourceRecords: string): ReportMetricDefinition {
+    return {
+      key,
+      sourceRecords,
+      unit: key.endsWith("hundredths") ? "weight_hundredths" : "money_minor",
+      includedLifecycleStates: "committed rows only",
+      dateBasis: "business date of the committed record",
+      correctionTreatment: "Previews and blocked requests are excluded",
+      currencyOrWeight: key.endsWith("hundredths") ? "kg (hundredths)" : "LKR paisa",
+      rounding: "recorded integer",
+      applicableFilters: activityFilters,
+      drillDownQuery: "sales_detail",
+    };
+  }
+  const postingLimitation =
+    "Financial posting remains blocked until Decisions 01, 04, 06, and 07. An empty committed set is not a complete financial result.";
+  const costLimitation =
+    "Profit / loss: Not yet determined. Unresolved cost, rent, and stall loss are not stored as zero.";
+  return [
+    {
+      reportType: "return_register",
+      title: "Physical return register",
+      description: "Committed source-linked physical returns",
+      dateModel: "activity_range",
+      dateBasisLabel: "Activity by return business date",
+      supportedFilters: activityFilters,
+      supportedGroupings: ["none"],
+      available: true,
+      unavailableReason: null,
+      metrics: [phase43lMetric("weight_hundredths", "physical_returns.returned_weight_hundredths")],
+      limitations: [postingLimitation, "The same return is listed once."],
+    },
+    {
+      reportType: "refund_credit",
+      title: "Refunds and credits",
+      description: "Committed return credits and deferred refunds",
+      dateModel: "activity_range",
+      dateBasisLabel: "Activity by credit business date",
+      supportedFilters: ["fromBusinessDate", "toBusinessDate", "buyerId", "sort"],
+      supportedGroupings: ["none"],
+      available: true,
+      unavailableReason: null,
+      metrics: [phase43lMetric("gross_sale_minor", "return_credits.original_credit_minor")],
+      limitations: [
+        postingLimitation,
+        "Available credit, applied credit, and cash refunds stay separate. Unposted refunds are not shown as zero cash.",
+      ],
+    },
+    {
+      reportType: "returned_stock",
+      title: "Returned stock",
+      description: "Committed returned-stock lots",
+      dateModel: "activity_range",
+      dateBasisLabel: "Activity by lot intake date",
+      supportedFilters: activityFilters,
+      supportedGroupings: ["none"],
+      available: true,
+      unavailableReason: null,
+      metrics: [
+        phase43lMetric(
+          "weight_hundredths",
+          "return_lots received, resold, disposed, and available",
+        ),
+      ],
+      limitations: [postingLimitation, costLimitation],
+    },
+    {
+      reportType: "resale",
+      title: "Returned-stock resale",
+      description: "Finalized returned-stock resale bills",
+      dateModel: "activity_range",
+      dateBasisLabel: "Activity by resale business date",
+      supportedFilters: activityFilters,
+      supportedGroupings: ["none"],
+      available: true,
+      unavailableReason: null,
+      metrics: [phase43lMetric("gross_sale_minor", "finalized resale sale line amounts")],
+      limitations: [
+        postingLimitation,
+        "Resale drafts are excluded. Resale value is not cash received.",
+        "Stall-owned resale does not create a new farmer entitlement.",
+        costLimitation,
+      ],
+    },
+    {
+      reportType: "disposal",
+      title: "Returned-stock disposal",
+      description: "Committed returned-stock disposals",
+      dateModel: "activity_range",
+      dateBasisLabel: "Activity by disposal business date",
+      supportedFilters: ["fromBusinessDate", "toBusinessDate", "vegetableId", "sort"],
+      supportedGroupings: ["none"],
+      available: true,
+      unavailableReason: null,
+      metrics: [
+        phase43lMetric("weight_hundredths", "disposal_operations.disposal_quantity_hundredths"),
+      ],
+      limitations: [
+        postingLimitation,
+        "Disposal is not a buyer sale and has no fabricated revenue.",
+        costLimitation,
+      ],
+    },
+    {
+      reportType: "income_expense",
+      title: "Income and expenses",
+      description: "Recorded commission and committed stall expenses",
+      dateModel: "activity_range",
+      dateBasisLabel: "Activity by sale or expense business date",
+      supportedFilters: ["fromBusinessDate", "toBusinessDate", "sort"],
+      supportedGroupings: ["none"],
+      available: true,
+      unavailableReason: null,
+      metrics: [
+        phase43lMetric("commission_minor", "recorded sale-line commission snapshots"),
+        phase43lMetric("gross_sale_minor", "committed expense_operations.amount_minor"),
+      ],
+      limitations: [
+        "Commission uses recorded snapshots. Farmer payouts are not stall expenses.",
+        "Packaging rent and resale profit stay limited by Decisions 02, 03, and 06.",
+        "Expense posting remains blocked until Decisions 01 and 07.",
+        costLimitation,
+      ],
+    },
+  ];
+}
 
 export function getReportDefinition(reportType: ReportType): ReportDefinition {
   const found = REPORT_DEFINITIONS.find((d) => d.reportType === reportType);
@@ -688,30 +841,56 @@ export function createReportSnapshotPayload(input: {
   };
 }
 
+/**
+ * Compact page cursor: `{offset}.{snapshotToken}`.
+ * Avoids nesting a base64url snapshot inside another base64url JSON envelope
+ * (Phase 43: nested form exceeded the old 512-char pagination cursor ceiling).
+ */
 export function encodeReportPageCursor(input: { snapshotToken: string; offset: number }): string {
-  return Buffer.from(JSON.stringify(input), "utf8").toString("base64url");
+  if (!Number.isSafeInteger(input.offset) || input.offset < 0) {
+    throw new DomainError("INVALID_CURSOR", "Report pagination offset is invalid");
+  }
+  if (input.snapshotToken.includes("\n") || input.snapshotToken.length < 1) {
+    throw new DomainError("INVALID_CURSOR", "Report pagination cursor is invalid");
+  }
+  return `${input.offset}.${input.snapshotToken}`;
 }
 
 export function decodeReportPageCursor(cursor: string): { snapshotToken: string; offset: number } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-  } catch {
+  const separator = cursor.indexOf(".");
+  if (separator <= 0) {
+    // Legacy nested base64url JSON cursor (pre–Phase 43 compact form).
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    } catch {
+      throw new DomainError("INVALID_CURSOR", "Report pagination cursor is invalid");
+    }
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof (parsed as Record<string, unknown>)["snapshotToken"] !== "string" ||
+      typeof (parsed as Record<string, unknown>)["offset"] !== "number"
+    ) {
+      throw new DomainError("INVALID_CURSOR", "Report pagination cursor is invalid");
+    }
+    const offset = (parsed as { offset: number }).offset;
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new DomainError("INVALID_CURSOR", "Report pagination offset is invalid");
+    }
+    return parsed as { snapshotToken: string; offset: number };
+  }
+
+  const offsetRaw = cursor.slice(0, separator);
+  const snapshotToken = cursor.slice(separator + 1);
+  if (!/^\d+$/.test(offsetRaw) || snapshotToken.length < 1) {
     throw new DomainError("INVALID_CURSOR", "Report pagination cursor is invalid");
   }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    typeof (parsed as Record<string, unknown>)["snapshotToken"] !== "string" ||
-    typeof (parsed as Record<string, unknown>)["offset"] !== "number"
-  ) {
-    throw new DomainError("INVALID_CURSOR", "Report pagination cursor is invalid");
-  }
-  const offset = (parsed as { offset: number }).offset;
+  const offset = Number(offsetRaw);
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new DomainError("INVALID_CURSOR", "Report pagination offset is invalid");
   }
-  return parsed as { snapshotToken: string; offset: number };
+  return { snapshotToken, offset };
 }
 
 /** Carry-forward daily price observation. */

@@ -40,12 +40,14 @@ Cloud-only membership or device changes do **not** take effect locally until rec
 
 ## Development commands
 
-Set `POLIVO_LOCAL_DB_PATH` to an absolute SQLite path.
+Set `POLIVO_LOCAL_DB_PATH` to an absolute SQLite path when using CLI fallbacks.
+
+**Preferred:** After host activation, use Desktop **Create local owner** and (when signed in as local owner) **Add cashier / Activate local staff**. See [stall-onboarding.md](./stall-onboarding.md). CLI below remains the recovery path.
 
 ### First-owner setup (requires internet)
 
-1. As cloud owner, `POST /api/tenants/{tenantId}/local-staff/setup-grant` (authenticated Clerk session). Response includes one-time `setupGrantSecret` — show once.
-2. On the host, `staff-cli setup-owner` redeems via `POST /api/local-staff/setup-grants/redeem`. That redeem route is a **machine endpoint** (one-time setup grant secret), exempt from Clerk session checks the same way `/api/device-enrollment/*` is. Owner authorize under `/api/tenants/.../setup-grant` remains Clerk-protected.
+1. As cloud owner, issue a setup grant from Setup (or `POST /api/tenants/{tenantId}/local-staff/setup-grant`). Response includes one-time `setupGrantSecret` — show once.
+2. Prefer Desktop **Create local owner**. CLI fallback: `staff-cli setup-owner` redeems via `POST /api/local-staff/setup-grants/redeem`. That redeem route is a **machine endpoint** (one-time setup grant secret), exempt from Clerk session checks the same way `/api/device-enrollment/*` is. Owner authorize under `/api/tenants/.../setup-grant` remains Clerk-protected.
 
 ```powershell
 $env:POLIVO_LOCAL_DB_PATH = "C:\path\to\stall.sqlite"
@@ -59,7 +61,9 @@ Cloud setup redeem stores an **empty** capability snapshot for the local owner (
 
 ### Activate billing staff / cashier (local)
 
-Capabilities are a JSON array of capability ids. Prefer matching the cloud membership’s current capabilities and `capabilities_revision`. On **PowerShell + pnpm**, use a double-quoted argument with escaped inner quotes. Do **not** pass bash-style `'["cap"]'` through pnpm.
+**Preferred:** Members invite → accept → Desktop (local owner) **Refresh memberships** (pulls access config) → select membership → **Activate local staff**. Capabilities resolve from the applied access snapshot. Copy membership ID remains a recovery path when the dropdown is empty.
+
+CLI fallback: capabilities are a JSON array of capability ids. Prefer matching the cloud membership’s current capabilities and `capabilities_revision`. On **PowerShell + pnpm**, use a double-quoted argument with escaped inner quotes. Do **not** pass bash-style `'["cap"]'` through pnpm.
 
 ```powershell
 pnpm --filter @polivo/stall-service staff-cli activate-staff CASH1 mem_<membershipId> "[\"payments.receive_trader\",\"payments.pay_farmer\",\"payments.record_cheque\",\"reports.view_financial\"]" 1 "Cashier One"

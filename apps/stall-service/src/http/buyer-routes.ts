@@ -1,22 +1,27 @@
 import {
   changeBuyerStatusRequestSchema,
   createBuyerRequestSchema,
+  createTemporaryPartyRequestSchema,
   idempotencyKeySchema,
+  identityResolveQuerySchema,
+  identitySuggestionQuerySchema,
   listBuyersQuerySchema,
   listBuyersResponseSchema,
   opaqueIdSchema,
   updateBuyerRequestSchema,
 } from "@polivo/contracts";
-import { getBuyerById, searchBuyers } from "@polivo/db-local";
+import { getBuyerById, getBuyerByNormalizedCode, searchBuyers, suggestBuyers } from "@polivo/db-local";
 import type { FastifyInstance } from "fastify";
 
 import {
   BUYER_MANAGE_CAPABILITY,
   runChangeBuyerStatusCommand,
   runCreateBuyerCommand,
+  runCreateTemporaryBuyerCommand,
   runUpdateBuyerCommand,
   toBuyerDto,
 } from "../commands/buyer-commands.js";
+import { parsePartyCodeOrThrow } from "../commands/party-identity.js";
 import { requireCommandDeps, type ServiceDependencies } from "../composition.js";
 import { resolveBoundStall } from "../context/execution-context.js";
 import { AppError, notFoundError, serviceUnavailableError } from "../errors/app-error.js";
@@ -120,6 +125,7 @@ export function registerBuyerRoutes(app: FastifyInstance, deps: ServiceDependenc
       stallId: binding.stallId,
       query: query.q,
       active: query.active,
+      classification: query.classification,
       limit: query.limit,
       offset,
     });
@@ -130,6 +136,80 @@ export function registerBuyerRoutes(app: FastifyInstance, deps: ServiceDependenc
       nextCursor: nextOffset < result.totalMatched ? String(nextOffset) : null,
     });
     return reply.status(200).header("x-request-id", requestId).send(response);
+  });
+
+  app.get("/buyers/identity-suggestions", async (request, reply) => {
+    const database = requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    authorizeBuyerAccess(deps, {
+      requestId,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret!,
+      method: "GET",
+      path: "/buyers/identity-suggestions",
+    });
+    const binding = resolveBoundStall(database);
+    if (binding instanceof AppError) {
+      throw binding;
+    }
+    const query = parseWithSchema(identitySuggestionQuerySchema, request.query, "query");
+    const items = suggestBuyers(database, {
+      stallId: binding.stallId,
+      query: query.q,
+      limit: 20,
+    }).map(toBuyerDto);
+    return reply.status(200).header("x-request-id", requestId).send({ items });
+  });
+
+  app.get("/buyers/identity-resolve", async (request, reply) => {
+    const database = requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    authorizeBuyerAccess(deps, {
+      requestId,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret!,
+      method: "GET",
+      path: "/buyers/identity-resolve",
+    });
+    const binding = resolveBoundStall(database);
+    if (binding instanceof AppError) {
+      throw binding;
+    }
+    const query = parseWithSchema(identityResolveQuerySchema, request.query, "query");
+    const parsed = parsePartyCodeOrThrow(query.code);
+    const buyer = getBuyerByNormalizedCode(database, binding.stallId, parsed.normalizedCode);
+    if (buyer === null) {
+      throw notFoundError("Buyer identity was not found for this stall.");
+    }
+    return reply.status(200).header("x-request-id", requestId).send(toBuyerDto(buyer));
+  });
+
+  app.post("/buyers/temporary", async (request, reply) => {
+    requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const body = parseWithSchema(createTemporaryPartyRequestSchema, request.body, "body");
+    const idempotencyKey = parseIdempotencyKey(request);
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    const result = runCreateTemporaryBuyerCommand(requireCommandDeps(deps), body, {
+      requestId,
+      idempotencyKey,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret,
+      method: "POST",
+      path: "/buyers/temporary",
+    });
+    return reply.status(200).header("x-request-id", requestId).send(result);
   });
 
   app.get("/buyers/:id", async (request, reply) => {

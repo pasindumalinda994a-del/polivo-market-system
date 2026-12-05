@@ -94,4 +94,48 @@ describe("permission capability helpers", () => {
       expect(recommendedCapabilitiesForProfile("cashier")).not.toContain(cap);
     }
   });
+
+  it("includes Phase 38 backup capabilities", () => {
+    for (const cap of [
+      "backups.view",
+      "backups.create",
+      "backups.manage_policy",
+      "backups.manage_destinations",
+      "backups.verify",
+      "backups.prune",
+      "backups.restore",
+    ] as const) {
+      expect(PERMISSION_CAPABILITIES).toContain(cap);
+      expect(recommendedCapabilitiesForProfile("cashier")).not.toContain(cap);
+    }
+  });
+
+  it("includes Phase 39 recovery capabilities", () => {
+    for (const cap of [
+      "recovery.inspect",
+      "recovery.prepare",
+      "recovery.authorize_restore",
+      "recovery.authorize_replace",
+      "recovery.cutover",
+      "recovery.view_diagnostics",
+      "recovery.cancel",
+    ] as const) {
+      expect(PERMISSION_CAPABILITIES).toContain(cap);
+      expect(recommendedCapabilitiesForProfile("cashier")).not.toContain(cap);
+    }
+  });
+
+  it("includes Phase 40 monitoring and support capabilities", () => {
+    for (const cap of [
+      "monitoring.view",
+      "monitoring.acknowledge",
+      "support.export_diagnostics",
+    ] as const) {
+      expect(PERMISSION_CAPABILITIES).toContain(cap);
+      expect(recommendedCapabilitiesForProfile("cashier")).not.toContain(cap);
+      expect(effectiveLocalCapabilities({ isLocalOwner: true, snapshotCapabilities: [] })).toContain(
+        cap,
+      );
+    }
+  });
 });

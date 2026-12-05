@@ -115,8 +115,34 @@ $plain = [Security.Cryptography.ProtectedData]::Unprotect($protected, $null, [Se
   };
 }
 
-export function createDefaultHostSecureStorage(directory: string): SecureStorageAdapter {
-  if (platform() === "win32" && process.env.POLIVO_SECURE_STORAGE !== "simulated") {
+export type CreateDefaultHostSecureStorageOptions = {
+  /**
+   * When true (production/staging), refuse simulated storage and require Windows DPAPI.
+   * Callers must already reject POLIVO_SECURE_STORAGE=simulated via config gates.
+   */
+  requireWindowsDpapi?: boolean;
+};
+
+export function createDefaultHostSecureStorage(
+  directory: string,
+  options: CreateDefaultHostSecureStorageOptions = {},
+): SecureStorageAdapter {
+  const forceSimulated = process.env.POLIVO_SECURE_STORAGE === "simulated";
+  if (options.requireWindowsDpapi) {
+    if (forceSimulated) {
+      throw new SecureStorageError(
+        "POLIVO_SECURE_STORAGE=simulated is forbidden for production hosts.",
+      );
+    }
+    if (platform() !== "win32") {
+      throw new SecureStorageError(
+        "Production host secure storage requires Windows DPAPI. This platform is not supported.",
+      );
+    }
+    return createWindowsDpapiSecureStorage(directory);
+  }
+
+  if (platform() === "win32" && !forceSimulated) {
     return createWindowsDpapiSecureStorage(directory);
   }
   return createSimulatedFileSecureStorage(directory);

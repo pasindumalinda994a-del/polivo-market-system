@@ -52,15 +52,24 @@ Rules:
 
 ## Host enrollment and local owner setup
 
-1. Owner opens Devices → authorize host → one-time enrollment secret (shown once).
-2. Redeem on the host via existing stall-service / desktop enrollment.
-3. After host `activated`, owner opens Setup → **Issue local owner setup grant** (`POST /api/tenants/[tenantId]/local-staff/setup-grant`).
-4. Redeem on the host via existing setup-owner flow.
-5. Additional computers use terminal authorization + desktop connection — not a second host.
+Preferred path (no PowerShell):
+
+1. Owner opens Devices → **Authorize host** → one-time enrollment secret (shown once).
+2. On the stall host PC, open Desktop → **Host PC setup**:
+   - Default database path `C:\PolivoData\stall.sqlite` (change only if needed).
+   - Paste the secret → **Activate this PC as host** (runs init/migrate/`activateHost`).
+3. Start stall-service with the same database path (`POLIVO_LOCAL_DB_PATH`).
+4. Setup → **Issue local owner setup grant** → Desktop **Create local owner** (paste grant, choose staff code/secret).
+5. Devices → **Authorize terminal** → Desktop **Pair this terminal** on the host PC → **Verify host** (confirm stall display name) → staff sign-in.
+6. Optional cashiers: Members invite → accept → Desktop (signed in as local owner) **Refresh memberships** (pulls access config, then lists candidates) → **Activate local staff**. If the dropdown is empty, **Copy membership ID** from Members remains a recovery path.
+
+CLI fallback (recovery only): `db:init` / `db:migrate` / `host-bootstrap` or `activate-host` / `staff-cli setup-owner` / `staff-cli activate-staff` with `POLIVO_LOCAL_DB_PATH` set. See [stall-provisioning-and-device-enrollment.md](./stall-provisioning-and-device-enrollment.md) and [local-staff-authentication-and-offline-access.md](./local-staff-authentication-and-offline-access.md).
 
 Sensitive grants must not appear in analytics, public pages, or persistent browser storage beyond the one-time display.
 
 If an authoritative host already exists, direct additional computers to terminal setup. Host replacement belongs to Phase 39.
+
+Local owner setup and host-online status remain **unknown** on the website (cloud cannot prove them). Dashboard “Continue setup” is owner-oriented; non-owners are directed to Desktop staff sign-in after the owner activates their local login.
 
 ## Support content ownership
 

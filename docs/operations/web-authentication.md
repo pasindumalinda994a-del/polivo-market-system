@@ -23,6 +23,8 @@ Phase 12 online authentication for `@polivo/web` using Clerk, connected to Supab
 
 Request protection lives in `apps/web/src/proxy.ts` (`clerkMiddleware` for Next.js 16). Server helpers re-verify identity before reading protected data. Client-side UI checks are presentation only.
 
+Clerk middleware bypasses only **host-signed or grant-secret** machine paths (device enrollment, local-staff redeem, sync, config, backup upload/download authorize, recovery numbering-boundary). Owner `/api/recovery/host-replace` stays Clerk-protected. See [../security/access-control-matrix.md](../security/access-control-matrix.md).
+
 ## Environment configuration
 
 Documented in [environment-configuration.md](./environment-configuration.md). Required names:

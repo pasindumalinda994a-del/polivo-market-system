@@ -62,7 +62,6 @@ import {
   listEligibleTraderBillObligations,
   listLedgerEntriesForPosting,
   markPaymentReversed,
-  postLedgerEntries,
   reverseActiveAllocationsForPayment,
   sumAccountBalanceMinor,
   sumActiveAllocatedForPayment,
@@ -90,6 +89,8 @@ import {
 
 import { resolveBoundStall, type ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
+import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -329,6 +330,7 @@ function loadParty(
   if (party === null) {
     throw notFoundError(partyKind === "trader" ? "Buyer was not found." : "Farmer was not found.");
   }
+  rejectTemporaryForFinancialWrite(party, partyKind === "trader" ? "Buyer" : "Farmer");
   return { code: party.shortCode, displayName: party.displayName };
 }
 

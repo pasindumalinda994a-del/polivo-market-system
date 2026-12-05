@@ -38,7 +38,6 @@ import {
   listLedgerEntriesForPosting,
   markSaleCorrectedWithExpectedRevision,
   markTraderBillCorrected,
-  postLedgerEntries,
   resolveSaleCorrectionEligibility,
   type SaleRecord,
   type TxHandle,
@@ -67,6 +66,8 @@ import {
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
+import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -160,6 +161,7 @@ function assertActiveRefs(
       { path: "traderId", code: "INACTIVE_BUYER", message: "Buyer must be active." },
     ]);
   }
+  rejectTemporaryForFinancialWrite(buyer, "Buyer");
   for (const [index, line] of lines.entries()) {
     const farmer = getFarmerById(tx, stallId, line.farmerId);
     if (farmer === null || !farmer.isActive) {
@@ -171,6 +173,7 @@ function assertActiveRefs(
         },
       ]);
     }
+    rejectTemporaryForFinancialWrite(farmer, "Farmer");
     const vegetable = getVegetableById(tx, stallId, line.vegetableId);
     if (vegetable === null || !vegetable.isActive) {
       throw validationError("Replacement vegetable is missing or inactive.", [
@@ -636,6 +639,7 @@ function executeSaleCorrectionCommit(
     if (buyer === null) {
       throw notFoundError("Replacement buyer was not found.");
     }
+    rejectTemporaryForFinancialWrite(buyer, "Buyer");
 
     replacementSaleId = deps.createId();
     // Replacement lines always get new identities; never reuse original sale_line ids.

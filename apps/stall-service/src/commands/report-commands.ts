@@ -86,6 +86,7 @@ import {
   validationError,
 } from "../errors/app-error.js";
 import type { ExecutionContext } from "../context/execution-context.js";
+import { loadPhase43LReport } from "./phase43l-report-commands.js";
 
 export const REPORTS_VIEW_CAPABILITY = "reports.view_financial";
 export const DATA_EXPORT_CAPABILITY = "data.export";
@@ -765,6 +766,15 @@ export function loadReport(
   }
 
   const limit = parsed.limit;
+  const phase43l = loadPhase43LReport(
+    database,
+    stallId,
+    reportType,
+    filters,
+    watermarks,
+    limit,
+    offset,
+  );
   let result: {
     rows: ReportRowDto[];
     summary: ReportSummaryTotalsDto;
@@ -772,22 +782,25 @@ export function loadReport(
     limitations?: string[];
   };
 
-  switch (reportType) {
-    case "payments":
-      result = loadPaymentsReport(database, stallId, filters, watermarks, limit, offset);
-      break;
-    case "vegetable_prices":
-      result = loadPricesReport(database, stallId, filters, watermarks, limit, offset);
-      break;
-    case "corrections_reversals":
-      result = loadCorrectionsReport(database, stallId, filters, watermarks, limit, offset);
-      break;
-    case "outstanding":
-      result = loadOutstandingReport(database, stallId, filters, watermarks, limit, offset);
-      break;
-    default:
-      result = loadSalesReport(database, stallId, reportType, filters, watermarks, limit, offset);
-  }
+  if (phase43l) {
+    result = phase43l;
+  } else
+    switch (reportType) {
+      case "payments":
+        result = loadPaymentsReport(database, stallId, filters, watermarks, limit, offset);
+        break;
+      case "vegetable_prices":
+        result = loadPricesReport(database, stallId, filters, watermarks, limit, offset);
+        break;
+      case "corrections_reversals":
+        result = loadCorrectionsReport(database, stallId, filters, watermarks, limit, offset);
+        break;
+      case "outstanding":
+        result = loadOutstandingReport(database, stallId, filters, watermarks, limit, offset);
+        break;
+      default:
+        result = loadSalesReport(database, stallId, reportType, filters, watermarks, limit, offset);
+    }
 
   const nextOffset = offset + result.rows.length;
   const nextCursor =
@@ -834,30 +847,42 @@ function buildExportRows(
   const all: ReportRowDto[] = [];
   for (;;) {
     let page: { rows: ReportRowDto[]; totalCount: number };
-    switch (reportType) {
-      case "payments":
-        page = loadPaymentsReport(database, stallId, filters, watermarks, pageSize, offset);
-        break;
-      case "vegetable_prices":
-        page = loadPricesReport(database, stallId, filters, watermarks, pageSize, offset);
-        break;
-      case "corrections_reversals":
-        page = loadCorrectionsReport(database, stallId, filters, watermarks, pageSize, offset);
-        break;
-      case "outstanding":
-        page = loadOutstandingReport(database, stallId, filters, watermarks, pageSize, offset);
-        break;
-      default:
-        page = loadSalesReport(
-          database,
-          stallId,
-          reportType,
-          filters,
-          watermarks,
-          pageSize,
-          offset,
-        );
-    }
+    const phase43l = loadPhase43LReport(
+      database,
+      stallId,
+      reportType,
+      filters,
+      watermarks,
+      pageSize,
+      offset,
+    );
+    if (phase43l) {
+      page = phase43l;
+    } else
+      switch (reportType) {
+        case "payments":
+          page = loadPaymentsReport(database, stallId, filters, watermarks, pageSize, offset);
+          break;
+        case "vegetable_prices":
+          page = loadPricesReport(database, stallId, filters, watermarks, pageSize, offset);
+          break;
+        case "corrections_reversals":
+          page = loadCorrectionsReport(database, stallId, filters, watermarks, pageSize, offset);
+          break;
+        case "outstanding":
+          page = loadOutstandingReport(database, stallId, filters, watermarks, pageSize, offset);
+          break;
+        default:
+          page = loadSalesReport(
+            database,
+            stallId,
+            reportType,
+            filters,
+            watermarks,
+            pageSize,
+            offset,
+          );
+      }
     all.push(...page.rows);
     if (all.length > REPORT_EXPORT_MAX_ROWS) {
       throw validationError(

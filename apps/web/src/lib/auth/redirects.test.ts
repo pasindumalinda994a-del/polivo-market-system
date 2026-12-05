@@ -64,7 +64,15 @@ describe("isProtectedPath", () => {
     expect(isProtectedPath("/api/sync/ingest")).toBe(false);
     expect(isProtectedPath("/api/config/pull")).toBe(false);
     expect(isProtectedPath("/api/config/ack")).toBe(false);
+    expect(isProtectedPath("/api/backup/upload/authorize")).toBe(false);
+    expect(isProtectedPath("/api/backup/upload/finalize")).toBe(false);
+    expect(isProtectedPath("/api/backup/download/authorize")).toBe(false);
+    expect(isProtectedPath("/api/recovery/numbering-boundary")).toBe(false);
     expect(isProtectedPath("/api/downloads/desktop-windows-x64-0.1.0")).toBe(false);
+  });
+
+  it("keeps owner host-replace behind Clerk (not the host numbering-boundary bypass)", () => {
+    expect(isProtectedPath("/api/recovery/host-replace")).toBe(true);
   });
 
   it("keeps marketing pages public", () => {

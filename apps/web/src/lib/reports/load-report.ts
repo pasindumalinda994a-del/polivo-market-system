@@ -29,10 +29,14 @@ import {
   assertDateRangeWithinLimit,
   assertFiltersAllowed,
   buildVegetablePriceDay,
+  createReportSnapshotPayload,
   decodeReportPageCursor,
   emptyTotals,
   encodeReportPageCursor,
+  encodeReportSnapshotToken,
+  fingerprintReportFilters,
   getReportDefinition,
+  isPhase43LReportType,
   type ReportType,
   type VegetablePriceDay,
 } from "@polivo/domain";
@@ -606,6 +610,50 @@ export async function loadReport(
   }
 
   const definition = getReportDefinition(reportType);
+  if (isPhase43LReportType(reportType)) {
+    const filterFingerprint = fingerprintReportFilters(filters as Record<string, unknown>);
+    const payload = createReportSnapshotPayload({
+      stallId,
+      reportType,
+      fromBusinessDate: filters.fromBusinessDate ?? null,
+      toBusinessDate: filters.toBusinessDate ?? null,
+      asOfBusinessDate: filters.asOfBusinessDate ?? null,
+      filterFingerprint,
+      watermarks: {
+        maxPostingSequence: 0,
+        maxAllocationCreatedAt: nowIso,
+        maxAllocationId: "unavailable",
+        maxPaymentRecordedAt: nowIso,
+        maxPaymentId: "unavailable",
+      },
+      capturedAt: nowIso,
+    });
+    const token = encodeReportSnapshotToken(payload);
+    return reportResponseSchema.parse({
+      reportType,
+      definitionVersion: REPORT_DEFINITION_VERSION,
+      scope: {
+        stallId,
+        currency: "LKR",
+        weightUnit: "kg",
+        businessTimezone: "UTC",
+        dateModel: definition.dateModel,
+        dateBasisLabel: definition.dateBasisLabel,
+      },
+      normalizedFilters: filters,
+      snapshot: reportSnapshotMeta(token, payload),
+      summary: emptyTotals(),
+      rows: [],
+      nextCursor: null,
+      rowCountEstimate: 0,
+      limitations: [
+        ...definition.limitations,
+        "This report reads committed local stall records. Cloud reporting does not query return, stock, or expense tables and does not substitute sales totals.",
+      ],
+      emptyReason: "data_unavailable",
+    });
+  }
+
   const { payload, token, watermarks } = await resolveOrCreateReportSnapshot({
     client,
     tenantId,
@@ -637,6 +685,7 @@ export async function loadReport(
     summary: ReportSummaryTotalsDto;
     totalCount: number;
     limitations?: string[];
+    emptyReason?: "no_activity" | "data_unavailable" | "access_denied" | null;
   };
 
   switch (reportType) {
@@ -688,6 +737,6 @@ export async function loadReport(
     nextCursor,
     rowCountEstimate: result.totalCount,
     limitations: [...definition.limitations, ...(result.limitations ?? [])],
-    emptyReason: result.totalCount === 0 ? "no_activity" : null,
+    emptyReason: result.emptyReason ?? (result.totalCount === 0 ? "no_activity" : null),
   });
 }

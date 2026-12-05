@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { matchBillingShortcut } from "./billing-shortcuts";
+import { BILLING_SHORTCUTS, matchBillingShortcut } from "./billing-shortcuts";
 
 function keyEvent(partial: Partial<KeyboardEvent> & { key: string }): KeyboardEvent {
   return {
@@ -29,5 +29,20 @@ describe("matchBillingShortcut", () => {
 
   it("matches Escape to close panels", () => {
     expect(matchBillingShortcut(keyEvent({ key: "Escape" }))?.action).toBe("close_panel");
+  });
+
+  it("keeps the existing Ctrl billing map and does not add F4–F10", () => {
+    expect(BILLING_SHORTCUTS.map((shortcut) => [shortcut.chord, shortcut.action])).toEqual([
+      ["Ctrl+N", "new_bill"],
+      ["Ctrl+B", "focus_buyer"],
+      ["Ctrl+L", "add_line"],
+      ["Ctrl+S", "save"],
+      ["Ctrl+R", "review"],
+      ["Ctrl+Enter", "finalize"],
+      ["Ctrl+D", "open_draft_list"],
+      ["Ctrl+/", "toggle_help"],
+      ["Esc", "close_panel"],
+    ]);
+    expect(BILLING_SHORTCUTS.some((shortcut) => shortcut.keys.startsWith("f"))).toBe(false);
   });
 });

@@ -40,6 +40,16 @@ export const farmerLocalitySchema = z.string().trim().min(1).max(200);
 
 export const farmerRevisionSchema = z.number().int().positive();
 
+export const partyRegistrationClassificationSchema = z.enum(["permanent", "temporary"]);
+
+export const partyClassificationFilterSchema = z
+  .enum(["permanent", "temporary", "all"])
+  .default("permanent");
+
+export const PARTY_STATUS_REASON_MAX_LENGTH = 200;
+
+export const partyStatusReasonSchema = z.string().trim().min(1).max(PARTY_STATUS_REASON_MAX_LENGTH);
+
 export const farmerRecordSchema = z.strictObject({
   id: opaqueIdSchema,
   shortCode: partyShortCodeSchema,
@@ -48,6 +58,8 @@ export const farmerRecordSchema = z.strictObject({
   locality: farmerLocalitySchema.nullable(),
   isActive: z.boolean(),
   revision: farmerRevisionSchema,
+  registrationClassification: partyRegistrationClassificationSchema.default("permanent"),
+  normalizedCode: z.string().trim().min(1).max(PARTY_SHORT_CODE_MAX_LENGTH).optional(),
   createdAt: absoluteTimestampSchema,
   updatedAt: absoluteTimestampSchema,
 });
@@ -90,6 +102,7 @@ export const farmerStatusSchema = z.enum(["active", "inactive"]);
 export const changeFarmerStatusRequestSchema = z.strictObject({
   expectedRevision: farmerRevisionSchema,
   status: farmerStatusSchema,
+  reason: partyStatusReasonSchema.optional(),
 });
 
 export type ChangeFarmerStatusRequest = z.infer<typeof changeFarmerStatusRequestSchema>;
@@ -102,9 +115,25 @@ export const farmerActiveFilterSchema = z.enum(["active", "inactive", "all"]).de
 export const listFarmersQuerySchema = z.strictObject({
   q: z.string().trim().max(200).optional(),
   active: farmerActiveFilterSchema,
+  classification: partyClassificationFilterSchema,
   limit: paginationLimitQuerySchema.default(PAGINATION_DEFAULT_LIMIT),
   cursor: z.string().trim().min(1).max(32).optional(),
 });
+
+export const identitySuggestionQuerySchema = z.strictObject({
+  q: z.string().trim().min(2).max(200),
+});
+
+export const identityResolveQuerySchema = z.strictObject({
+  code: z.string().trim().min(1).max(PARTY_SHORT_CODE_MAX_LENGTH),
+});
+
+export const createTemporaryPartyRequestSchema = z.strictObject({
+  shortCode: partyShortCodeSchema,
+  displayName: farmerDisplayNameSchema.optional(),
+});
+
+export type CreateTemporaryPartyRequest = z.infer<typeof createTemporaryPartyRequestSchema>;
 
 export type ListFarmersQuery = z.infer<typeof listFarmersQuerySchema>;
 

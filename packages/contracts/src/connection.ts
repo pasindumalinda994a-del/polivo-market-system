@@ -50,7 +50,11 @@ export const desktopConnectionStatusSchema = z.object({
   lastErrorMessage: z.string().max(512).nullable(),
   staffDisplayName: z.string().min(1).max(128).nullable(),
   staffCode: z.string().min(1).max(64).nullable(),
+  isLocalOwner: z.boolean(),
   capabilities: z.array(z.string().min(1).max(128)),
+  accessRole: z.enum(["owner", "billing_staff", "cashier"]).nullable(),
+  /** Result of isBillingStaffWorkspaceEnabled. False unless an explicit override is passed. */
+  billingStaffWorkspaceEnabled: z.boolean(),
 });
 
 export const configureHostAddressRequestSchema = z.object({

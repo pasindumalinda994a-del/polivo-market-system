@@ -690,3 +690,593 @@ api.route.failed {
 Dashboard error (pre-fix)
 Report unavailable
 Unable to load this report.
+
+
+NOW:
+## Simplify stall and cashier setup — implemented (2026-11-23)
+
+**Problem:** Owners still needed PowerShell for DB path / `activate-host` / `setup-owner` / `activate-staff`, and Members hid `membershipId`.
+
+**Implementation (reuse-first, no second enrollment backend):**
+
+| Area | Change |
+|---|---|
+| Desktop Host PC setup | Default `C:\PolivoData\stall.sqlite`; `host-bootstrap` init/migrate/`activateHost`; remembered path + next-step status |
+| Desktop Create local owner | Wraps `staff-cli setup-owner` with setup-grant + owner secret (env-driven; no interactive PowerShell) |
+| Desktop Add cashier | Local-owner `POST /local-auth/activate-staff` + candidates from applied access snapshot; Members copy membership ID |
+| Devices / Setup copy | Point host/terminal secrets at Desktop actions |
+| Dashboard / tenant CTAs | Owners → Continue setup; non-owners → Desktop staff guidance; local owner/host-online remain honestly `unknown` from cloud |
+| Pair / verify | Accept uses configured host address/port; verified stall name emphasized |
+
+**Security invariants preserved:** stall-service owns SQLite; setup-owner remains host-local; enroll crypto unchanged; invite ≠ desktop credentials.
+
+**Operator verify:**
+
+1. Devices → Authorize host → Desktop **Activate this PC as host** (default DB path).
+2. Start stall-service with the same `POLIVO_LOCAL_DB_PATH`.
+3. Setup → Issue local owner setup grant → Desktop **Create local owner**.
+4. Devices → Authorize terminal → Desktop **Pair this terminal** → Verify host (confirm stall name) → Sign in.
+5. Members → invite cashier → accept → Copy membership ID → Desktop (as owner) **Activate local staff**.
+6. Sign in as cashier; billing gates follow capabilities.
+
+**CLI remains fallback** for recovery (`host-bootstrap`, `activate-host`, `staff-cli`).
+
+**Automated checks:** focused contracts / local-staff / readiness tests after this change; live enrolled-host smoke still operator-run.
+
+
+NOW:
+## New billing staff missing from Desktop membership dropdown — fixed (2026-11-23)
+
+**Symptom:** Newly accepted billing staff appear on web Members but not in Desktop **Add cashier / billing staff → Membership**, even after **Refresh memberships**.
+
+**Root cause:**
+1. `accept_tenant_invitation` inserted the cloud membership but never called `polivo_publish_access_config`, so hosts had nothing new to pull.
+2. Desktop **Refresh memberships** only re-read the local applied access snapshot; it did not run config pull/apply.
+
+**Fix:**
+- Forward migration `20261123150000_publish_access_on_invitation_accept.sql` — publish access snapshot after successful accept.
+- Desktop **Refresh memberships** now calls Access configuration refresh (`POST /config/refresh`) then re-lists activation candidates.
+- Ops/onboarding notes updated.
+
+**Operator verify:**
+1. Apply migration to polivo-dev (`supabase db push` while linked).
+2. Restart/reload web + stall-service + desktop.
+3. Members → invite billing staff → accept with that account.
+4. Desktop (local owner) → **Refresh memberships** → new membership appears in the dropdown.
+5. Activate local staff → sign in as that staff.
+
+**Temporary workaround (if migration not applied yet):** Permissions → Save (or membership capability edit) to force a publish, then Settings → Access configuration → Refresh now, then Refresh memberships.
+
+
+NOW:
+## Phase 38 — “Back up now” gives no visible result — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-11-25); operator Desktop retest still pending  
+**Environment** Polivo Test Stall A, Windows desktop, local stall-service
+
+### Symptom (observed)
+
+Clicking **Back up now** with an unconfigured policy returned `POST /backup/create → 200` (`state: "queued"`). Desktop refreshed once with no status text. After the worker failed, **Active job** showed `None` and **Last local snapshot** stayed `—`. No operator-visible reason.
+
+### Root cause
+
+1. Create enqueue had **no policy gate**; the worker then failed with `POLICY_REQUIRED` before any snapshot.
+2. `getActiveBackupJob` correctly excludes `failed`, so the failed job vanished from Active job.
+3. Workspace already returned `policyRequiredMessage`, but Desktop never rendered it, never showed create/job outcome, and never surfaced the failed job.
+
+Recovery-key custody messaging remains an honest Phase 38 PENDING item; it was not the hard blocker for this click.
+
+### Fix (code, 2026-11-25)
+
+- Stall-service `POST /backup/create`: fail-fast conflict when policy is missing/unconfigured (unless `POLIVO_BACKUP_ALLOW_DEV_POLICY_FIXTURE`), instead of silent queue. Worker `POLICY_REQUIRED` guard retained.
+- Workspace status: `lastFailedJob` (id, errorCode, errorMessage, completedAt) from latest failed `backup_jobs` row; contracts schema + `getLastFailedBackupJob`.
+- Desktop Backup panel: always show `policyRequiredMessage`; disable **Back up now** when `!policyConfigured`; show create message / job progress; poll `/backup/workspace` until the job settles; render Last failed job; prefer stall-service error body message on create failure.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop so the fix is loaded.
+2. Sign in as `OWNER1` → **Backup** with unconfigured policy.
+3. Expect visible **Backup policy configuration required** and a disabled **Back up now** (no silent None / dash).
+4. After a policy is configured (or labeled dev fixture enabled for local test), click **Back up now** again: expect queued → completed (snapshot time + history) or a specific failure under Last failed job / error banner, without PowerShell.
+
+### Verification so far
+
+- `pnpm --filter @polivo/contracts build` + backup contracts tests 6/6
+- `pnpm --filter @polivo/db-local build`
+- `pnpm --filter @polivo/stall-service typecheck`
+- `pnpm --filter @polivo/desktop typecheck`  
+Live Desktop click confirmation still pending operator. Recovery-key custody remains separate Phase 38 PENDING.
+
+NOW:
+## Phase 38 — Desktop asks for backup policy configuration without showing how to complete it — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-11-25); operator Desktop retest still pending  
+**Environment** Polivo Test Stall A, Windows Desktop, signed in as `OWNER1`
+
+### Symptom (observed)
+
+After the prior “Back up now” visibility fix, Backup correctly showed “Backup policy configuration required.” and disabled **Back up now**, but offered no configure action or procedure. Recovery-key custody messaging remained separate and honest.
+
+### Root cause
+
+Stall-service already exposed `PUT /backup/policy` (`backups.manage_policy`), but Desktop had no `putPolicy` IPC and `canManagePolicy` only gated Pin/Unpin. Phase 38 §15 “Manage permitted policy settings” was unimplemented in the UI. The dev policy fixture env does not write DB `configured`, so it could not reopen the Desktop path alone.
+
+### Fix (code, 2026-11-25)
+
+- Desktop `putPolicy` IPC → `PUT /backup/policy` (main/preload/types).
+- Backup panel: when unconfigured, show guidance (local artifacts under `POLIVO_BACKUP_ROOT` or `<db-dir>/backups`; off-host/cloud/production retention/custody not claimed) and **Configure backup policy** for `backups.manage_policy`.
+- Saves a local-only starter policy (`configured: true`, `destinationsEnabled: ["local"]`, retention with null day/count + `preserveMinimumUsableSet`, `recoveryKeyId: null`).
+- After save, workspace refresh clears the policy banner and enables **Back up now**.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop so the fix is loaded.
+2. Sign in as `OWNER1` → **Backup** on an unconfigured stall.
+3. Expect policy required guidance + **Configure backup policy**.
+4. Click Configure → policy banner clears; **Back up now** enables.
+5. Click **Back up now** → snapshot time + history, or a specific failure message.
+6. Recovery-key custody may still say not configured (expected).
+
+### Verification so far
+
+- `pnpm --filter @polivo/desktop typecheck` passed.  
+Live Desktop configure → backup confirmation still pending operator.
+
+
+NOW:
+## Phase 38 — Backup setup and verification feedback — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-11-25); operator Desktop retest still pending  
+**Environment** Polivo Test Stall A, Windows Desktop, signed in as `OWNER1`
+
+### Symptom (observed)
+
+1. After an earlier `POLICY_REQUIRED` failure and a later successful backup, **Last failed job** stayed red with “Backup policy configuration required,” competing with the successful snapshot as if setup were still the current outcome.
+2. **Verify selected** for `4f53f9cf…` updated “Last recoverability verification” timestamp only; history kept saying “Local backup created.” with no PASS/FAIL, level, or message.
+
+### Root cause
+
+1. `lastFailedJob` always surfaces the newest failed row with no demotion when a later snapshot succeeds; Desktop rendered it as a peer primary status.
+2. Desktop `onVerify` ignored `{ level, success, message }` and only refreshed; history labeled `localState` only; workspace exposed verification time without success/level/message (even though `backup_verifications` stores them).
+
+Configure CTA from the prior fix already covers unconfigured policy setup; remaining confusion was stale failure framing + verify presentation.
+
+### Fix (code, 2026-11-25)
+
+- Desktop: **Latest outcome** line; demote older / resolved `POLICY_REQUIRED` failures to **Earlier failure** (secondary copy).
+- Desktop `onVerify`: clear prior status; show `Verification PASS/FAIL — {level}. {message}`; history rows show `verify: {level|not run}`.
+- Workspace `lastVerification` (`success`, `level`, `message`, `createdAt`, `backupId`) from `getLatestBackupVerification`; panel renders PASS/FAIL beside timestamp.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop.
+2. With an earlier policy-required failure and a later successful backup: expect Latest outcome = success; Earlier failure secondary (not a stuck configure alert).
+3. Select a backup → **Verify selected** → immediate PASS/FAIL with level + message; history shows verification level; Last recoverability verification shows PASS/FAIL (not timestamp alone).
+
+### Verification so far
+
+- contracts backup tests 6/6; db-local build; stall-service + desktop typecheck.  
+Live Desktop confirmation still pending operator.
+
+NOW:
+## Phase 38 — Retry cloud upload stays pending — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-11-25); live Storage retest pending  
+**Environment** Polivo Test Stall A; local backup + integrity verify already passed
+
+### Symptom (observed)
+
+**Retry cloud upload** left the job at Cloud upload pending forever. Desktop showed pending; no object appeared in Storage.
+
+### Root cause
+
+1. `retryCloudUpload` inserted `state: "cloud_upload_pending"` while `pump()` only runs `queued` jobs → retry never entered `runJob`.
+2. Stuck pending jobs remained “active” and blocked further work.
+3. No stall-service authorize → PUT → finalize client; finalize URL was never passed into the worker. `CLOUD_UPLOAD_NOT_WIRED_IN_WORKER` was latent dead code (unreachable while pump skipped the job).
+
+### Fix (code, 2026-11-25)
+
+- Retry inserts as `queued`; pump reclaim re-queues stuck `cloud_upload_pending` jobs on each wake.
+- Host client `cloud-upload.ts`: signed authorize → PUT ciphertext → finalize; rejects missing URLs (`CLOUD_UPLOAD_URLS_NOT_CONFIGURED`) and placeholder `*.polivo.invalid` Storage URLs (`BACKUP_STORAGE_NOT_CONFIGURED`).
+- Worker wired with authorize + finalize URLs; success → `cloud_object_verified` / artifact `cloud: verified`; failures durable on job + artifact.
+- Desktop retry polls until settled and shows verified or failure reason.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop with enroll host, authorize/finalize URLs, private `stall-backups` bucket, and `POLIVO_BACKUP_STORAGE_CONFIGURED=1` on web when expecting a real signed URL.
+2. Select a verified local backup → **Retry cloud upload**.
+3. Expect Desktop `cloud: verified`, catalog finalize, and the same backup ID object in the bucket — or a clear failure (not silent pending).
+4. Without Storage/URLs: expect a specific error code/message on Last failed job.
+
+### Verification so far
+
+- cloud-upload unit tests 3/3; stall-service + desktop typecheck; db-local build.  
+Live enrolled-host Storage upload confirmation still pending operator.
+
+
+NOW:
+## Phase 38 — Cloud upload fails for verified local backups — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-11-26); live Retry retest pending  
+**Environment** Polivo Test Stall A; backups `6e9b2e0d…` / `beecfcfe…` passed local verify
+
+### Symptom (observed)
+
+**Retry cloud upload**: authorize succeeded, then failed with `Local artifact size does not match the recorded ciphertext length.`
+
+### Root cause
+
+Uploader compared the **full on-disk package** size to DB `ciphertextByteLength`, which records only the **inner AES-GCM payload**. Local verify parses via `openBackupPackage` and checks the inner slice, so verify passed and upload failed.
+
+### Fix (code, 2026-11-26)
+
+- Shared `inspectBackupPackage()` in crypto (header + inner ciphertext bounds).
+- Cloud upload: parse package, assert inner length/hash vs recorded fields, **PUT full `artifactBytes`**.
+- Authorize/finalize bodies unchanged (still send inner ciphertext metadata).
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop.
+2. Select an existing verified local backup → **Retry cloud upload**.
+3. Expect no false size mismatch; proceed to PUT/finalize → `cloud: verified`, or a real Storage/config error.
+
+### Verification so far
+
+- crypto + cloud-upload unit tests; stall-service typecheck. Live Retry confirmation still pending operator.
+
+
+NOW:
+## Phase 39 — Restore blocked at document-number check — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-11-26); operator Restore retest pending  
+**Environment** Polivo Test Stall A; recovery job `ca158919…` → `data_reconciliation_required`
+
+### Symptom (observed)
+
+Restore assess stopped at `data_reconciliation_required` with only a generic “cannot prove safe document-number continuation” message. Operator could not tell which of farmer/trader/payment evidence was missing vs conflicting.
+
+### Root cause
+
+1. `evaluateDocumentNumberingEvidence` fail-closed when cloud maxima were null, without recording candidate/live values or classifying missing vs conflict.
+2. Production `fetchCloudBoundary` is still unwired, so cloud maxima are always null in live assess — typically **missing_cloud**, not a local conflict.
+3. Desktop Restore showed only `plainLanguageSummary`, not per-sequence evidence. Cutover correctly stayed blocked (ADR 0026).
+
+### Fix (code, 2026-11-26)
+
+- Contracts: per-sequence `documentNumbering.evidence` (`status`, `candidateNext`, `liveNext`, `cloudMax`, `detail`).
+- Assess classifies farmer/trader/payment; proven flags stay fail-closed; message lists unproven sequences.
+- Desktop shows evidence + blockingReasons; Confirm/cutover disabled while `!activationAllowed` or state is `data_reconciliation_required`.
+- Did **not** invent a numbering floor or wire a half-baked cloud MAX fetch.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop.
+2. Restore → Prepare & assess on a local backup.
+3. Expect `data_reconciliation_required` until cloud numbering evidence exists, but Desktop must show each sequence status (e.g. `missing_cloud`) with candidate/live/cloud values.
+4. Confirm cutover stays disabled / blocked.
+
+### Verification so far
+
+- contracts recovery tests; assess numbering unit tests; stall-service + desktop typecheck. Live Restore UI confirmation still pending operator.
+
+
+## Phase 39 — Prepare & assess generic INTERNAL_ERROR (2026-11-26)
+
+**Status** Fixed in code (2026-11-26); operator Restore retest pending  
+**Environment** Polivo Test Stall A; overlapping recovery job often in `data_reconciliation_required`
+
+### Symptom (observed)
+
+Prepare & assess showed “An unexpected error occurred.” No recovery job ID; Cancel stayed disabled.
+
+### Root cause
+
+1. Recovery workflow threw plain `Error` for operator failures (especially active non-terminal job). Non-`AppError` throws become scrubbed `INTERNAL_ERROR`.
+2. Desktop only set `recoveryJob` after assess succeeded and never called `polivoRecovery.getWorkspace`, so Cancel could not hydrate a stuck job.
+3. Prepare soft-fails as HTTP 200 with `state: failed`/`blocked`; Desktop still called assess.
+4. Secondary: journals assessed before `documentNumbering.evidence` could fail workspace Zod parse.
+
+### Fix (code, 2026-11-26)
+
+- Workflow maps known failures to `conflictError` / `notFoundError` / `validationError` with exposed messages (active job includes id + Cancel guidance).
+- Journal `safeParse`s assessment; outdated → null + “Stored assessment is outdated; run Prepare & assess again.”
+- Desktop hydrates recovery workspace; sets job after start; stops on prepare failed/blocked; cutover still requires successful assessment with `activationAllowed`.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop with an existing `data_reconciliation_required` job.
+2. Open Restore: expect job id hydrated and Cancel enabled; Prepare & assess must show CONFLICT (or clear text with job id), not generic INTERNAL_ERROR.
+3. Cancel, then Prepare & assess again: assessment/evidence appears; cutover stays blocked while numbering unproven.
+4. Confirm prepare failure does not silently proceed into assess.
+
+### Verification so far
+
+- stall-service recovery journal tests 4/4 (incl. stale assessment); stall-service + desktop typecheck passed. Live Restore confirmation still pending operator.
+
+
+## Phase 39 — Stuck recovery job showed no numbering evidence (2026-11-26)
+
+**Status** Fixed in code (2026-11-26); operator Restore retest pending  
+**Environment** Polivo Test Stall A; recovery job `ca158919…` → `data_reconciliation_required`
+
+### Symptom (observed)
+
+Prepare & assess correctly reported the existing job (CONFLICT / job id). Same-host restore stayed blocked before cutover, and the recovery screen did not show which farmer/trader/payment numbering evidence was missing vs conflicting.
+
+### Root cause
+
+1. Evidence UI only renders after a successful `assess` payload is in Desktop state.
+2. Journals assessed before `documentNumbering.evidence` are nulled on read → hydrate shows the job with **no assessment**.
+3. Prepare & assess always called `start` first; with an active job it stopped on CONFLICT and **never re-assessed**, so evidence never refreshed.
+
+### Fix (code, 2026-11-26)
+
+- Desktop continues/re-assesses a hydrated non-terminal job (skip `start`; assess-only when candidate already prepared).
+- On `start` CONFLICT, hydrate then continue prepare/assess on the active job.
+- Prepare & assess enabled when a recovery job is hydrated even without a newly selected backup.
+- Cutover still requires `activationAllowed`; no numbering floor / `fetchCloudBoundary` invented.
+
+### Operator retest (do this next)
+
+1. Restart stall-service + Desktop with job `ca158919…` (or any `data_reconciliation_required` job).
+2. Open Restore → Prepare & assess: expect per-sequence evidence (typically `missing_cloud` + candidate/live/cloud), not only CONFLICT text.
+3. Confirm cutover stays disabled while numbering unproven.
+4. Fresh path (no active job): start → prepare → assess still works.
+
+### Verification so far
+
+- desktop typecheck passed. Live Restore confirmation still pending operator.
+
+
+## Phase 39 — Cloud numbering boundary unwired (missing_cloud) (2026-11-26)
+
+**Status** Fixed in code (2026-11-26); requires cloud migration push + operator Restore retest  
+**Environment** Polivo Test Stall A; job `ca158919…`; candidate/live Farmer 111114, Trader 444457, Payment 100003
+
+### Symptom (observed)
+
+Prepare & assess showed per-sequence evidence, but all three sequences were `missing_cloud` with empty cloud columns. Same-host restore stayed at `data_reconciliation_required`.
+
+### Root cause
+
+Production never wired `fetchCloudBoundary`. Assess always received null cloud maxima → fail-closed `missing_cloud`, even when cloud `farmer_bills` / `trader_bills` / `payments` may hold issued numbers.
+
+### Fix (code, 2026-11-26)
+
+- Migration `20261126180000_host_stall_numbering_boundary.sql`: host RPC returns max issued numeric bill/reference numbers (`0` when empty).
+- Host-signed `POST /api/recovery/numbering-boundary`; stall-service client + `fetchCloudBoundary` wired into recovery assess.
+- Proven requires `candidateNext > cloudMax` (max issued). Transport/RPC failure still yields null → `missing_cloud`. No manual numbering floor.
+
+### Operator retest (do this next)
+
+1. Push migration `20261126180000` to polivo-dev.
+2. Restart web + stall-service + Desktop (ensure `POLIVO_SYNC_INGEST_URL` so numbering URL defaults).
+3. Prepare & assess job `ca158919…`: expect non-null cloud columns (or `0` if no issued docs), not perpetual unwired `missing_cloud`.
+4. If cloud max issued ≥ candidate next → `conflict_cloud_ahead` and cutover stays blocked; if candidate next is strictly ahead and other gates pass, numbering may prove.
+
+### Verification so far
+
+- contracts recovery 5/5; stall-service assess/journal/cloud-boundary 14/14; web redirects 10/10; typecheck contracts/stall-service/web/desktop. Live Restore still pending operator (migration push required).
+
+
+<!-- NOW:
+Phase 39 — Cloud numbering boundary wired in code; push migration `20261126180000` and re-assess job ca158919… Keep cutover blocked until numbering proven. -->
+
+## Owner screen matches Billing Staff dashboard (2026-12-02) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-02); operator Desktop retest pending  
+**Environment** Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`
+
+### Symptom (observed)
+
+With the Billing Staff workspace preview flag on, a signed-in owner still saw the legacy left-rail shell. Only `billing_staff` (and not local owner) mounted the six-card dashboard.
+
+### Root cause
+
+`shouldMountBillingStaffWorkspace` required `accessRole === "billing_staff"` and `isLocalOwner === false`. Local owner sessions resolve as `accessRole: "owner"` with `isLocalOwner: true`, so both halves of the gate blocked them.
+
+### Fix (code, 2026-12-02)
+
+- Gate mounts for signed-in `owner` or `billing_staff` while the flag is on. Cashier and unresolved roles stay on the legacy shell.
+- Workspace header shows `Owner` or `Billing Staff` from `accessRole`.
+- No capability grants, financial writes, or schema changes. Owner-only surfaces (StaffAdmin, Sync, Backup, Monitoring, full Payments page) return when the flag is unset.
+
+### Operator retest (do this next)
+
+1. Restart Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1` set for the Electron main process.
+2. Sign in as local owner → expect the six-card dashboard with header **Owner**.
+3. Reports may open for owner (existing `reports.view_financial`); F10/F9 remain unavailable shells and do not post bills.
+4. Sign in as cashier with the flag still on → expect the legacy shell, not the dashboard.
+5. Unset the variable, restart Desktop, sign in as owner → expect the legacy owner shell with StaffAdmin again.
+
+### Verification so far
+
+- Desktop gate + workspace label unit tests; desktop typecheck. Live Desktop click confirmation still pending operator.
+
+## Settings popup includes full Settings stack (2026-12-02) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-02); operator Desktop retest pending  
+**Environment** Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`
+
+### Symptom (observed)
+
+Owner and billing staff F4 Settings popup only showed print settings. Commission, sync, backup, and monitoring from the legacy Settings page were missing while the dashboard workspace replaced that page.
+
+### Root cause
+
+43B wired F4 to `print_settings` with `documents.print` only and mounted `PrintingSettingsPanel` alone. The legacy Settings view already stacked commission, sync, backup, monitoring, and printing.
+
+### Fix (code, 2026-12-02)
+
+- F4 opens when any of `documents.print`, `commission.manage`, `sync.view`, `settings.manage`, `backups.view`, or `monitoring.view` is present.
+- Popup and legacy Settings page share one five-panel stack with the same capability props. No new grants. StaffAdmin stays outside this popup.
+
+### Operator retest (do this next)
+
+1. Restart Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`.
+2. Sign in as owner → F4 Settings → expect commission, sync, backup, monitoring, and printing.
+3. Sign in as billing staff → F4 Settings → expect commission and printing authorized; sync/backup/monitoring restricted by existing panel gates.
+4. Esc returns to the dashboard. No financial post from Settings.
+
+### Verification so far
+
+- Desktop popup-controller tests; desktop typecheck. Live Desktop click confirmation still pending operator.
+
+## Hide sidebar on dashboard workspace (2026-12-02) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-02); operator Desktop retest pending  
+**Environment** Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`
+
+### Symptom (observed)
+
+With the Billing Staff / Owner dashboard mounted, the left AppShell rail still showed Billing, Payments, Settings, and related items. Those clicks did not change the page because the workspace replaced legacy views. Navigation already lived on the F4–F10 bar.
+
+### Root cause
+
+43B mounted the dashboard inside `AppShell` without turning off the rail.
+
+### Fix (code, 2026-12-02)
+
+- `AppShell` accepts `hideSidebar`. When true, the aside and mobile nav strip are omitted; connection status moves to a slim top strip.
+- Desktop passes `hideSidebar` and empty navigation while the workspace is mounted, and omits the generic “Desktop workspace” header.
+- Cashier and flag-off sessions keep the full left rail.
+
+### Operator retest (do this next)
+
+1. Restart Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`.
+2. Sign in as owner or billing staff → no left sidebar; dashboard and F4–F10 still work.
+3. Sign in as cashier with the flag on, or unset the flag and sign in as owner → left sidebar returns.
+
+### Verification so far
+
+- Desktop `AppShell.hideSidebar` unit test; ui + desktop typecheck. Live Desktop click confirmation still pending operator.
+
+## Billing Staff dashboard layout polish (2026-12-05) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-05); operator Desktop retest pending  
+**Environment** Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`
+
+### Symptom (observed)
+
+Billing Staff / Owner dashboard felt like a tall scrollable prototype: small 960×720 window, F-keys mixed with report shortcuts at the bottom, recent bills showed up to 20 rows in a tall scroll box.
+
+### Root cause
+
+1. `BrowserWindow` used fixed 960×720 with no work-area sizing.
+2. Phase 43B grey-box put F10–F4, Returns, Reports, and report shortcuts in one bottom nav.
+3. Shared dashboard `limit: 20` drove both cards and recent lines; UI had no 3-row preview cap.
+4. `AppShell` main scrolled the whole page while cards used large fixed min-heights.
+
+### Fix (code, 2026-12-05)
+
+- Desktop window sizes to primary display work area and maximizes on create.
+- `AppShell` with `hideSidebar` locks to viewport height (`overflow-hidden` main).
+- Workspace is a one-screen flex column: top main menu (F10–F4 + Returns), flex card grid, recent bills (3 latest rows), bottom reports bar.
+- Status detail folded into StatusIndicator `title`; card heights share the middle flex region. Card query limit stays 20.
+
+### Operator retest (do this next)
+
+1. Restart Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`.
+2. Expect maximized / work-area window; dashboard fits without outer page scroll.
+3. Top: F10–F4 + Returns. Bottom: Reports + report shortcuts.
+4. Recent bills shows at most three rows.
+5. Cashier / flag-off still use the legacy shell with left rail.
+
+### Verification so far
+
+- Desktop BillingStaffWorkspace + AppShell.hideSidebar unit tests (7/7); ui + desktop typecheck passed. Live Desktop click confirmation still pending operator.
+
+## Billing Staff buyer create blocked by recovery maintenance (2026-12-05) — fixed (awaiting operator retest)
+
+**Status** Cleared on host (2026-12-05); operator Desktop bill-create retest pending  
+**Environment** Test Stall A; Desktop Billing Staff / Owner; acceptance DB
+
+### Symptom (observed)
+
+F10 New bill → short code `DAS` → Enter → name `dasanayake` → Enter →  
+**Stall is in recovery maintenance mode. Financial mutations are rejected until activation completes.**
+
+### Root cause
+
+Leftover Phase 39 recovery job `ca158919-9998-4762-ada2-a8bc23e9498e` was stuck at **`final_validation`** after cutover had already promoted the candidate DB. `maintenance.lock.json` remained under the host recovery root, so `assertBusinessWritesAllowed` rejected `POST /buyers` (`buyer.create`) before any SQLite write. This was expected ADR 0026 safety, not a Billing Staff or temporary-party bug. Cancel is not the path mid-cutover; **Activate** is.
+
+### Fix (ops, 2026-12-05)
+
+- Diagnosed: active job at `final_validation`, `activationAllowed: true`, numbering proven, `billingBlockedForNumbering: false`, lock present with `reason: recovery_cutover`.
+- Completed approved `activateRecovery` for that job (clear lock → state `activated`; recovery mode off).
+- Verified: `GET /ready` → `READY`; mutation gate allows business writes. No gate bypass; lock not deleted by hand.
+
+### Operator retest (do this next)
+
+1. Restart Desktop (and stall-service if workers were paused); sign in fresh as owner/billing staff (cutover invalidates old sessions).
+2. F10 → short code `DAS` → name → Enter → expect buyer create to succeed (or only normal validation errors).
+3. Confirm Local billing is not “Recovery restricted.”
+
+### Verification so far
+
+- Activate completed; lock cleared; `/ready` READY; mutation-gate writes allowed. Live F10 buyer-create click confirmation still pending operator.
+
+## Missing packaging rule on Buyer Bill draft (2026-12-05) — fixed messaging (awaiting operator F5 setup)
+
+**Status** Clearer Draft error in code (2026-12-05); operator must still create packaging rules via F5  
+**Environment** Billing Staff F10 Layout B after recovery gate cleared
+
+### Symptom (observed)
+
+Create a sale line in F10 → **Draft error** / **Missing packaging rule. Calculation path unavailable.**
+
+### Root cause
+
+Phase 43D `vegetable_package_rules` (migration 024) has **no seed rows**. Layout B refuses to accept a line until an **active** rule exists for the selected vegetable + package type. Missing ≠ zero. Stall-service draft APIs do not enforce this; the gate is client-side in `BuyerBillPopup`. Decision 02 still unresolved — do not invent default deduction/rent.
+
+### Fix (code, 2026-12-05)
+
+- Draft error / preview now names the vegetable + package short codes and points to **F5 Catalog** (save deduction kg + rent; use 0 only when intentional).
+- Package-rule **list failure** uses a distinct “Could not load packaging rules…” message instead of pretending the rule is missing.
+- Fail-closed gate unchanged; no auto-seeded rules.
+
+### Operator retest (do this next)
+
+1. Confirm migration **024** on the stall DB (`db:migrate` / `db:status`).
+2. F5 Catalog → each vegetable you bill → for each package type used in F10 → enter deduction + rent → Save.
+3. F10 → same veg + package → accept line → expect no missing-rule Draft error.
+4. Ensure signed-in staff has `catalog.manage` so rules can load and save.
+
+### Verification so far
+
+- `buyer-bill-draft` unit tests 6/6 (incl. new message helpers). Live F5 rule create + F10 line accept still pending operator.
+
+## Cannot add packaging rules in F5 (TV19 + bg1) (2026-12-05) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-05); operator must still Save rule once per veg×package  
+**Environment** Billing Staff F5 Catalog / F10 Layout B
+
+### Symptom (observed)
+
+F10: **No packaging rule for TV19 + bg1…** Operator saw Active vegetable/package rows but could not add packaging rules.
+
+### Root cause
+
+1. Packaging rules are saved only via per-row **Save rule** under **Vegetables → edit vegetable**, not via footer **Save** (name only) or the Packaging category.
+2. Package column showed display name (`bag1`) without short code (`bg1`), and blank fields are not zero.
+3. Failed rule list / missing bridge failed silently; successful save did not upsert local state (retry felt broken).
+4. Caution: catalog note listed **TB19** while F10 used **TV19** — rules must match the same vegetable short code.
+
+### Fix (code, 2026-12-05)
+
+- F5: clearer steps; footer **Save name**; package column `shortCode — displayName`; surface list/bridge errors; upsert rule after save; `onRulesChanged` bumps epoch.
+- F10: refetch package rules when `packageRulesEpoch` changes; missing-rule copy points at **Save rule** and reselect vegetable.
+- No auto-seeded zero rules (Decision 02).
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F5 → **Vegetables** → click **TV19** (same code as F10, not TB19).
+2. For **bg1** row: enter deduction + rent (e.g. `0` / `0.00` if intentional) → **Save rule** → expect “Packaging rule saved” / Save rev N.
+3. F10 → TV19 + bg1 → accept line → no missing-rule Draft error.
+
+### Verification so far
+
+- buyer-bill-draft + BillingStaffWorkspace tests 12/12; desktop typecheck. Live F5 Save rule + F10 accept still pending operator.
+
+NOW:
+Operator: F5 → Vegetables → TV19 → Save rule on bg1 row (not Save name), then F10 retry.

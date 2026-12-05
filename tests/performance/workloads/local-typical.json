@@ -1,0 +1,16 @@
+{
+  "id": "S-LOCAL-TYPICAL",
+  "version": 1,
+  "datasetId": "typical-stall",
+  "description": "Single-stall operating-day billing and search intensity (provisional).",
+  "arrivalsPerSecond": 2,
+  "totalOffers": 20,
+  "maxOutstanding": 8,
+  "maxDurationMs": 120000,
+  "provisionalBudgetsMs": {
+    "search": 150,
+    "draft_save": 200,
+    "finalize": 500,
+    "payment": 500
+  }
+}

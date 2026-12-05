@@ -26,7 +26,15 @@ import {
   serviceUnavailableError,
   unauthenticatedError,
 } from "../errors/app-error.js";
+import { assertBusinessWritesAllowed } from "../recovery/mutation-gate.js";
+import { resolveRecoveryRoot } from "../recovery/journal.js";
 import { notifySyncOutboxCommitted } from "../sync/notify.js";
+import {
+  InjectedFailureError,
+  maybeInjectFailure,
+  runWithFailureInjector,
+  type FailureInjector,
+} from "../testing/failure-injection.js";
 import { buildCommandFingerprint } from "./fingerprint.js";
 
 export type CommandDefinition<TInput, TResult> = {
@@ -56,6 +64,14 @@ export type CommandDeps = {
   authorization: AuthorizationAdapter;
   now: () => string;
   createId: () => string;
+  /** When set, financial command writes respect recovery maintenance gate. */
+  credentialRoot?: string;
+  recoveryRootEnv?: string;
+  /**
+   * TEST-ONLY failure injector. Production composition must leave this undefined.
+   * Never expose arming through ordinary network routes.
+   */
+  failureInjection?: FailureInjector;
 };
 
 export type RunCommandRequest<TInput> = {
@@ -94,6 +110,16 @@ function authorizeForCommand(
 }
 
 export function runIdempotentCommand<TInput, TResult>(
+  deps: CommandDeps,
+  definition: CommandDefinition<TInput, TResult>,
+  request: RunCommandRequest<TInput>,
+): TResult {
+  return runWithFailureInjector(deps.failureInjection, () =>
+    runIdempotentCommandInner(deps, definition, request),
+  );
+}
+
+function runIdempotentCommandInner<TInput, TResult>(
   deps: CommandDeps,
   definition: CommandDefinition<TInput, TResult>,
   request: RunCommandRequest<TInput>,
@@ -139,56 +165,88 @@ export function runIdempotentCommand<TInput, TResult>(
   });
 
   try {
+    maybeInjectFailure("before_transaction_start");
+
     let wroteNewWork = false;
-    const result = runInTransaction(deps.database.db, (tx) => {
-      const existing = getIdempotencyRecord(tx, scope, request.idempotencyKey);
-      if (existing !== null) {
-        if (existing.requestFingerprint !== fingerprint) {
-          throw conflictError("Idempotency key was reused with a different request payload.");
+    const result = runInTransaction(
+      deps.database.db,
+      (tx) => {
+        const existing = getIdempotencyRecord(tx, scope, request.idempotencyKey);
+        if (existing !== null) {
+          if (existing.requestFingerprint !== fingerprint) {
+            throw conflictError("Idempotency key was reused with a different request payload.");
+          }
+          if (existing.completedAt === null || existing.resultRef === null) {
+            throw conflictError("Idempotency key is already in use.");
+          }
+          // Recheck mutable authorization before returning a stored idempotent result.
+          authorizeForCommand(
+            deps,
+            definition as CommandDefinition<unknown, unknown>,
+            request as RunCommandRequest<unknown>,
+            false,
+          );
+          return definition.deserializeResult(existing.resultRef);
         }
-        if (existing.completedAt === null || existing.resultRef === null) {
-          throw conflictError("Idempotency key is already in use.");
-        }
-        // Recheck mutable authorization before returning a stored idempotent result.
+
+        // Recheck at the write boundary so concurrent deactivation cannot authorize a later write.
         authorizeForCommand(
           deps,
           definition as CommandDefinition<unknown, unknown>,
           request as RunCommandRequest<unknown>,
-          false,
+          true,
         );
-        return definition.deserializeResult(existing.resultRef);
-      }
 
-      // Recheck at the write boundary so concurrent deactivation cannot authorize a later write.
-      authorizeForCommand(
-        deps,
-        definition as CommandDefinition<unknown, unknown>,
-        request as RunCommandRequest<unknown>,
-        true,
-      );
+        if (deps.credentialRoot) {
+          try {
+            assertBusinessWritesAllowed(
+              resolveRecoveryRoot(deps.recoveryRootEnv, deps.credentialRoot),
+            );
+          } catch (error) {
+            throw serviceUnavailableError(
+              error instanceof Error
+                ? error.message
+                : "Recovery maintenance rejects business writes.",
+            );
+          }
+        }
 
-      const executed = definition.execute({ tx, context, input: request.input });
-      definition.afterExecute?.({ tx, context, input: request.input, result: executed });
+        const executed = definition.execute({ tx, context, input: request.input });
+        maybeInjectFailure("after_business_writes");
+        definition.afterExecute?.({ tx, context, input: request.input, result: executed });
 
-      const completedAt = deps.now();
-      insertCompletedIdempotencyRecord(tx, {
-        scope,
-        idempotencyKey: request.idempotencyKey,
-        commandType: definition.type,
-        requestFingerprint: fingerprint,
-        resultRef: definition.serializeResult(executed),
-        completedAt,
-        createdAt: completedAt,
-      });
+        const completedAt = deps.now();
+        insertCompletedIdempotencyRecord(tx, {
+          scope,
+          idempotencyKey: request.idempotencyKey,
+          commandType: definition.type,
+          requestFingerprint: fingerprint,
+          resultRef: definition.serializeResult(executed),
+          completedAt,
+          createdAt: completedAt,
+        });
 
-      wroteNewWork = true;
-      return executed;
-    });
+        wroteNewWork = true;
+        return executed;
+      },
+      {
+        beforeCommit: () => {
+          maybeInjectFailure("before_commit");
+        },
+        afterCommit: () => {
+          maybeInjectFailure("after_commit");
+        },
+      },
+    );
     if (wroteNewWork) {
       notifySyncOutboxCommitted();
     }
+    maybeInjectFailure("after_commit_before_response");
     return result;
   } catch (error) {
+    if (error instanceof InjectedFailureError) {
+      throw error;
+    }
     if (error instanceof AppError) {
       throw error;
     }
@@ -242,12 +300,16 @@ export function writeAuditAndOutbox(args: {
   eventId: string;
   auditId: string;
   now: string;
+  reason?: string | null;
+  /** Previous and new configuration values. Must not contain secrets. */
+  changeDetailsJson?: string | null;
   /**
    * Shared across every outbox event committed in the same local transaction group.
    * Defaults to eventId for single-event commands.
    */
   transactionGroupId?: string;
 }): void {
+  maybeInjectFailure("before_audit");
   appendAuditEvent(args.tx, {
     id: args.auditId,
     stallId: args.context.stallId,
@@ -259,8 +321,11 @@ export function writeAuditAndOutbox(args: {
     targetId: args.targetId ?? null,
     occurredAt: args.now,
     correlationRef: args.context.requestId,
+    reason: args.reason ?? null,
+    changeDetailsJson: args.changeDetailsJson ?? null,
   });
 
+  maybeInjectFailure("before_outbox");
   appendOutboxEvent(args.tx, {
     eventId: args.eventId,
     tenantId: args.context.tenantId,

@@ -110,20 +110,38 @@ export function TenantShell(props: TenantShellProps) {
             </Alert>
           ) : null}
 
-          <Alert className="mb-4">
-            <AlertTitle>Continue setup</AlertTitle>
-            <AlertDescription>
-              Cloud membership controls online access. Configuration delivery and local application
-              status are shown on Setup and Permissions after the host acknowledges snapshots. Open{" "}
-              <Link
-                className="font-semibold text-primary underline-offset-4 hover:underline"
-                href={`/tenants/${encodeURIComponent(props.membership.tenantId)}/setup`}
-              >
-                Setup overview
-              </Link>{" "}
-              for confirmed, awaiting, blocked, and unknown milestones.
-            </AlertDescription>
-          </Alert>
+          {props.membership.accessRole === "owner" ? (
+            <Alert className="mb-4">
+              <AlertTitle>Continue setup</AlertTitle>
+              <AlertDescription>
+                Finish host activation and local owner creation in Desktop, then invite cashiers
+                from Members. Open{" "}
+                <Link
+                  className="font-semibold text-primary underline-offset-4 hover:underline"
+                  href={`/tenants/${encodeURIComponent(props.membership.tenantId)}/setup`}
+                >
+                  Setup overview
+                </Link>{" "}
+                for the next confirmed action. Local owner and host-online status stay unknown from
+                this website until Desktop proves them.
+              </AlertDescription>
+            </Alert>
+          ) : (
+            <Alert className="mb-4">
+              <AlertTitle>Desktop staff access</AlertTitle>
+              <AlertDescription>
+                Web membership alone does not create a Desktop login. After the stall owner
+                activates your local staff code on the host Desktop, sign in there to bill. Use{" "}
+                <Link
+                  className="font-semibold text-primary underline-offset-4 hover:underline"
+                  href={`/tenants/${encodeURIComponent(props.membership.tenantId)}`}
+                >
+                  Open stall
+                </Link>{" "}
+                for cloud reports when available.
+              </AlertDescription>
+            </Alert>
+          )}
 
           <EmptyState
             title="Reporting workspace"

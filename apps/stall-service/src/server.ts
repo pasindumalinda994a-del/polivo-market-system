@@ -15,7 +15,13 @@ import {
   createHttpReconciliationCloudClient,
   createReconcileSigner,
 } from "./sync/reconciliation/cloud-client.js";
+import { createRecoveryCloudBoundaryFetcher } from "./recovery/cloud-boundary.js";
 import { createOutboxSyncWorker, type SyncWorkerHandle } from "./sync/worker.js";
+import { createBackupWorker, defaultBackupRoots, type BackupWorkerHandle } from "./backup/worker.js";
+import {
+  createMonitoringWorker,
+  type MonitoringWorkerHandle,
+} from "./monitoring/worker.js";
 
 async function start(): Promise<void> {
   let config;
@@ -58,6 +64,8 @@ async function start(): Promise<void> {
   let database: LocalDatabase | undefined;
   let syncWorker: SyncWorkerHandle | null = null;
   let configWorker: ConfigWorkerHandle | null = null;
+  let backupWorker: BackupWorkerHandle | null = null;
+  let monitoringWorker: MonitoringWorkerHandle | null = null;
 
   try {
     database = openExistingDatabaseAndVerify(config.databasePath);
@@ -78,6 +86,7 @@ async function start(): Promise<void> {
     database,
     credentialRoot: config.credentialRoot,
     tlsMaterial,
+    requireWindowsDpapi: config.deploymentEnvironment !== "development",
   });
 
   let transport = null;
@@ -143,25 +152,64 @@ async function start(): Promise<void> {
     progressUrl: config.syncProgressUrl,
     receiptsUrl: config.syncReceiptsUrl,
     factSummaryUrl: config.syncFactSummaryUrl,
+    numberingBoundaryUrl: config.recoveryNumberingBoundaryUrl,
     signer: reconcileSigner,
     createId: deps.createId,
     now: deps.now,
   });
 
+  const roots = defaultBackupRoots(config.databasePath);
+  backupWorker = createBackupWorker({
+    database,
+    secureStorage: deps.secureStorage,
+    backupRoot: config.backupRoot ?? roots.backupRoot,
+    stagingRoot: roots.stagingRoot,
+    cloudUploadAuthorizeUrl: config.backupUploadAuthorizeUrl,
+    cloudUploadFinalizeUrl: config.backupUploadFinalizeUrl,
+    now: deps.now,
+    createId: deps.createId,
+    allowDevelopmentPolicyFixture: config.backupAllowDevPolicyFixture,
+  });
+
+  monitoringWorker = createMonitoringWorker({
+    database,
+    syncWorker,
+    configWorker,
+    credentialRoot: config.credentialRoot,
+    recoveryRootEnv: process.env.POLIVO_RECOVERY_ROOT,
+    now: deps.now,
+    createId: deps.createId,
+  });
+
+  const fetchCloudBoundary = createRecoveryCloudBoundaryFetcher({
+    cloudClient: reconciliationCloudClient,
+    signer: reconcileSigner,
+  });
+
   const app = buildApp({
     database,
+    databasePath: config.databasePath,
     credentialRoot: config.credentialRoot,
     tlsMaterial,
     https: tlsMaterial,
     syncWorker,
     configWorker,
+    backupWorker,
+    monitoringWorker,
     reconciliationCloudClient,
-    dependencies: { ...deps, syncWorker, configWorker },
+    fetchCloudBoundary,
+    dependencies: { ...deps, syncWorker, configWorker, backupWorker, monitoringWorker },
   });
 
   const shutdown = async (signal: string): Promise<void> => {
     app.log.info({ signal }, "Shutting down stall service");
     try {
+      if (monitoringWorker) {
+        await monitoringWorker.stop();
+      }
+      if (backupWorker) {
+        await backupWorker.stop();
+      }
       if (configWorker) {
         await configWorker.stop();
       }
@@ -173,6 +221,20 @@ async function start(): Promise<void> {
       process.exit(0);
     } catch (error) {
       app.log.error({ err: error }, "Error while shutting down stall service");
+      try {
+        if (monitoringWorker) {
+          await monitoringWorker.stop();
+        }
+      } catch {
+        // Ignore secondary worker stop failures.
+      }
+      try {
+        if (backupWorker) {
+          await backupWorker.stop();
+        }
+      } catch {
+        // Ignore secondary worker stop failures.
+      }
       try {
         if (configWorker) {
           await configWorker.stop();
@@ -207,6 +269,8 @@ async function start(): Promise<void> {
     await app.listen({ host: config.host, port: config.port });
     syncWorker.start();
     configWorker.start();
+    backupWorker.start();
+    monitoringWorker.start();
     app.log.info(
       {
         host: config.host,
@@ -216,6 +280,9 @@ async function start(): Promise<void> {
         protocol: "https",
         syncIngestConfigured: transport !== null,
         configPullConfigured: configTransport !== null,
+        backupWorkerStarted: true,
+        monitoringWorkerStarted: true,
+        externalAlertDeliveryConfigured: false,
       },
       "Stall service listening (HTTPS)",
     );
@@ -235,6 +302,12 @@ async function start(): Promise<void> {
     }
     process.exitCode = 1;
     try {
+      if (monitoringWorker) {
+        await monitoringWorker.stop();
+      }
+      if (backupWorker) {
+        await backupWorker.stop();
+      }
       if (configWorker) {
         await configWorker.stop();
       }

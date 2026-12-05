@@ -1,3 +1,5 @@
+import { parsePartyShortCode } from "@polivo/domain";
+
 import {
   mapBuyerRow,
   mapFarmerRow,
@@ -9,7 +11,21 @@ import {
 import { RevisionConflictError, type DbExecutor } from "./types.js";
 
 const FARMER_SELECT_COLUMNS = `id, stall_id, short_code, display_name, is_active, revision,
-              contact_number, locality, created_at, updated_at`;
+              contact_number, locality, registration_classification, normalized_code,
+              created_at, updated_at`;
+
+export type PartyClassificationFilter = "permanent" | "temporary" | "all";
+
+function classificationSql(filter: PartyClassificationFilter | undefined): string | null {
+  const value = filter ?? "permanent";
+  if (value === "all") {
+    return null;
+  }
+  if (value === "temporary") {
+    return "registration_classification = 'temporary'";
+  }
+  return "registration_classification = 'permanent'";
+}
 
 export function getFarmerById(
   executor: DbExecutor,
@@ -78,21 +94,23 @@ export type InsertFarmerInput = {
 };
 
 export function insertFarmer(executor: DbExecutor, input: InsertFarmerInput): FarmerRecord {
+  const parsed = parsePartyShortCode(input.shortCode);
   executor.db
     .prepare(
       `INSERT INTO farmers (
          id, stall_id, short_code, display_name, is_active, revision,
-         contact_number, locality, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+         contact_number, locality, registration_classification, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.id,
       input.stallId,
-      input.shortCode,
+      parsed.displayedShortCode,
       input.displayName,
       input.isActive ? 1 : 0,
       input.contactNumber,
       input.locality,
+      parsed.classification,
       input.createdAt,
       input.updatedAt,
     );
@@ -115,6 +133,7 @@ export type SearchFarmersInput = {
   stallId: string;
   query?: string;
   active: FarmerActiveFilter;
+  classification?: PartyClassificationFilter;
   limit: number;
   offset: number;
 };
@@ -142,6 +161,10 @@ export function searchFarmers(
     conditions.push("is_active = 1");
   } else if (input.active === "inactive") {
     conditions.push("is_active = 0");
+  }
+  const classification = classificationSql(input.classification);
+  if (classification !== null) {
+    conditions.push(classification);
   }
 
   const trimmedQuery = input.query?.trim() ?? "";
@@ -262,7 +285,8 @@ export function setFarmerActiveWithExpectedRevision(
 }
 
 const BUYER_SELECT_COLUMNS = `id, stall_id, short_code, display_name, is_active, revision,
-              contact_number, locality, created_at, updated_at`;
+              contact_number, locality, registration_classification, normalized_code,
+              created_at, updated_at`;
 
 export function getBuyerById(
   executor: DbExecutor,
@@ -313,21 +337,23 @@ export type InsertBuyerInput = {
 };
 
 export function insertBuyer(executor: DbExecutor, input: InsertBuyerInput): BuyerRecord {
+  const parsed = parsePartyShortCode(input.shortCode);
   executor.db
     .prepare(
       `INSERT INTO traders (
          id, stall_id, short_code, display_name, is_active, revision,
-         contact_number, locality, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+         contact_number, locality, registration_classification, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.id,
       input.stallId,
-      input.shortCode,
+      parsed.displayedShortCode,
       input.displayName,
       input.isActive ? 1 : 0,
       input.contactNumber,
       input.locality,
+      parsed.classification,
       input.createdAt,
       input.updatedAt,
     );
@@ -345,6 +371,7 @@ export type SearchBuyersInput = {
   stallId: string;
   query?: string;
   active: BuyerActiveFilter;
+  classification?: PartyClassificationFilter;
   limit: number;
   offset: number;
 };
@@ -366,6 +393,10 @@ export function searchBuyers(executor: DbExecutor, input: SearchBuyersInput): Se
     conditions.push("is_active = 1");
   } else if (input.active === "inactive") {
     conditions.push("is_active = 0");
+  }
+  const classification = classificationSql(input.classification);
+  if (classification !== null) {
+    conditions.push(classification);
   }
 
   const trimmedQuery = input.query?.trim() ?? "";
@@ -479,4 +510,109 @@ export function setBuyerActiveWithExpectedRevision(
   }
 
   return update.expectedRevision + 1;
+}
+
+export function getFarmerByNormalizedCode(
+  executor: DbExecutor,
+  stallId: string,
+  normalizedCode: string,
+): FarmerRecord | null {
+  const row = executor.db
+    .prepare(
+      `SELECT ${FARMER_SELECT_COLUMNS}
+       FROM farmers
+       WHERE stall_id = ? AND normalized_code = ?`,
+    )
+    .get(stallId, normalizedCode) as Record<string, unknown> | undefined;
+  return row === undefined ? null : mapFarmerRow(row);
+}
+
+export function getBuyerByNormalizedCode(
+  executor: DbExecutor,
+  stallId: string,
+  normalizedCode: string,
+): BuyerRecord | null {
+  const row = executor.db
+    .prepare(
+      `SELECT ${BUYER_SELECT_COLUMNS}
+       FROM traders
+       WHERE stall_id = ? AND normalized_code = ?`,
+    )
+    .get(stallId, normalizedCode) as Record<string, unknown> | undefined;
+  return row === undefined ? null : mapBuyerRow(row);
+}
+
+function suggestionMatch(query: string): {
+  prefix: string;
+  normalized: string;
+  name: string;
+  exact: string;
+} {
+  const trimmed = query.trim();
+  const escaped = escapeLikePattern(trimmed);
+  const base = trimmed.endsWith(".") && !trimmed.endsWith("..") ? trimmed.slice(0, -1) : trimmed;
+  return {
+    prefix: `${escaped}%`,
+    normalized: `${escapeLikePattern(base.toUpperCase())}%`,
+    name: `%${escaped}%`,
+    exact: base.toUpperCase(),
+  };
+}
+
+export function suggestFarmers(
+  executor: DbExecutor,
+  input: { stallId: string; query: string; limit: number },
+): FarmerRecord[] {
+  const match = suggestionMatch(input.query);
+  const rows = executor.db
+    .prepare(
+      `SELECT ${FARMER_SELECT_COLUMNS}
+       FROM farmers
+       WHERE stall_id = ?
+         AND (
+           short_code LIKE ? ESCAPE '\\'
+           OR normalized_code LIKE ? ESCAPE '\\'
+           OR display_name LIKE ? ESCAPE '\\'
+         )
+       ORDER BY CASE WHEN normalized_code = ? THEN 0 ELSE 1 END, short_code ASC, id ASC
+       LIMIT ?`,
+    )
+    .all(
+      input.stallId,
+      match.prefix,
+      match.normalized,
+      match.name,
+      match.exact,
+      input.limit,
+    ) as Record<string, unknown>[];
+  return rows.map((row) => mapFarmerRow(row));
+}
+
+export function suggestBuyers(
+  executor: DbExecutor,
+  input: { stallId: string; query: string; limit: number },
+): BuyerRecord[] {
+  const match = suggestionMatch(input.query);
+  const rows = executor.db
+    .prepare(
+      `SELECT ${BUYER_SELECT_COLUMNS}
+       FROM traders
+       WHERE stall_id = ?
+         AND (
+           short_code LIKE ? ESCAPE '\\'
+           OR normalized_code LIKE ? ESCAPE '\\'
+           OR display_name LIKE ? ESCAPE '\\'
+         )
+       ORDER BY CASE WHEN normalized_code = ? THEN 0 ELSE 1 END, short_code ASC, id ASC
+       LIMIT ?`,
+    )
+    .all(
+      input.stallId,
+      match.prefix,
+      match.normalized,
+      match.name,
+      match.exact,
+      input.limit,
+    ) as Record<string, unknown>[];
+  return rows.map((row) => mapBuyerRow(row));
 }

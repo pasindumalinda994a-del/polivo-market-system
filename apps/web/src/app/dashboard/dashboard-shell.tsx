@@ -145,12 +145,18 @@ export function DashboardShell({
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
-                  <Link
-                    className="text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    href={`/tenants/${encodeURIComponent(membership.tenantId)}/setup`}
-                  >
-                    Continue setup
-                  </Link>
+                  {membership.accessRole === "owner" ? (
+                    <Link
+                      className="text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      href={`/tenants/${encodeURIComponent(membership.tenantId)}/setup`}
+                    >
+                      Continue setup
+                    </Link>
+                  ) : (
+                    <span className="text-sm text-muted-foreground">
+                      Staff sign-in is on Desktop after the owner activates your local login
+                    </span>
+                  )}
                   <Link
                     className="text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     href={`/tenants/${encodeURIComponent(membership.tenantId)}`}

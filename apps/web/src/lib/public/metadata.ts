@@ -16,6 +16,7 @@ export function buildPublicMetadata(input: {
   const origin = getPublicSiteOrigin();
   const fullTitle =
     input.title === DEFAULT_TITLE ? DEFAULT_TITLE : `${input.title} · ${DEFAULT_TITLE}`;
+  const brandImage = absolutePublicUrl("/brand/polivo-mark.png");
 
   return {
     title: fullTitle,
@@ -28,11 +29,13 @@ export function buildPublicMetadata(input: {
       title: fullTitle,
       description: input.description,
       url: canonical ?? undefined,
+      images: brandImage ? [{ url: brandImage, alt: DEFAULT_TITLE }] : undefined,
     },
     twitter: {
       card: "summary",
       title: fullTitle,
       description: input.description,
+      images: brandImage ? [brandImage] : undefined,
     },
     metadataBase: origin ? new URL(origin) : undefined,
   };

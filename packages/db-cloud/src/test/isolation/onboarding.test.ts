@@ -295,4 +295,62 @@ describe("cloud tenant onboarding and roles (policy tests)", () => {
     await rollback(admin);
     expect(failed).toBe(true);
   });
+
+  it("publishes access config including the new membership after invitation accept", async () => {
+    const { hash } = tokenPair();
+
+    // Publications are not directly readable by authenticated; sample revision as admin first.
+    const before = await admin.query<{ max_revision: string | null }>(
+      `SELECT max(revision)::text AS max_revision
+       FROM public.cloud_config_publications
+       WHERE tenant_id = $1 AND domain = 'access'`,
+      [FIXTURES.tenantA],
+    );
+    const beforeRevision = Number(before.rows[0]?.max_revision ?? "0");
+
+    await beginAs(admin, { kind: "authenticated", sub: FIXTURES.userA });
+    await admin.query(
+      `SELECT invitation_id FROM public.create_tenant_invitation(
+        $1, $2, 'billing_staff', '["bills.create"]'::jsonb, $3, now() + interval '7 days'
+      )`,
+      [FIXTURES.tenantA, "publish-on-accept@example.com", hash],
+    );
+    await admin.query("COMMIT");
+
+    await beginAs(admin, {
+      kind: "authenticated",
+      sub: "user_invite_publish",
+      email: "publish-on-accept@example.com",
+      emailVerified: true,
+    });
+    const accepted = await admin.query<{ membership_id: string }>(
+      `SELECT membership_id FROM public.accept_tenant_invitation($1)`,
+      [hash],
+    );
+    const membershipId = accepted.rows[0]?.membership_id;
+    expect(membershipId).toMatch(/^mem_/);
+    await admin.query("COMMIT");
+
+    // Publications are not directly readable by authenticated; admin connection verifies publish.
+    const published = await admin.query<{
+      revision: string;
+      payload: { memberships?: Array<{ membershipId?: string; accessRole?: string }> };
+    }>(
+      `SELECT revision::text AS revision, payload
+       FROM public.cloud_config_publications
+       WHERE tenant_id = $1 AND domain = 'access'
+       ORDER BY revision DESC
+       LIMIT 1`,
+      [FIXTURES.tenantA],
+    );
+
+    expect(Number(published.rows[0]?.revision ?? "0")).toBeGreaterThan(beforeRevision);
+    const memberships = published.rows[0]?.payload?.memberships ?? [];
+    expect(memberships.some((row) => row.membershipId === membershipId)).toBe(true);
+    expect(
+      memberships.some(
+        (row) => row.membershipId === membershipId && row.accessRole === "billing_staff",
+      ),
+    ).toBe(true);
+  });
 });

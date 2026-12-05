@@ -1,0 +1,11 @@
+{
+  "id": "S-MIXED-SOAK",
+  "version": 1,
+  "datasetId": "typical-stall",
+  "description": "Bounded mixed billing + search + report + monitoring; idle then resume. Duration shortened under POLIVO_PHASE43_SMOKE=1.",
+  "soakDurationMs": 45000,
+  "smokeDurationMs": 8000,
+  "idleMs": 2000,
+  "arrivalsPerSecond": 1.5,
+  "maxOutstanding": 6
+}

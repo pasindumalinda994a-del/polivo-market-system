@@ -38,10 +38,57 @@ export const localStaffSessionResponseSchema = z.strictObject({
   displayName: z.string().min(1).max(200),
   deviceId: deviceIdSchema,
   capabilities: z.array(capabilityIdSchema),
+  /** True when this local staff row is the first local owner. */
+  isLocalOwner: z.boolean(),
+  /**
+   * Cloud membership role when the applied access snapshot identifies this staff
+   * member. Null when the snapshot does not resolve a role. Not a capability grant.
+   */
+  accessRole: z.enum(["owner", "billing_staff", "cashier"]).nullable(),
   authorityVerifiedAt: absoluteTimestampSchema,
   issuedAt: absoluteTimestampSchema,
   absoluteExpiresAt: absoluteTimestampSchema,
   lastActivityAt: absoluteTimestampSchema,
+});
+
+export const localStaffActivateRequestSchema = z.strictObject({
+  staffCode: staffCodeSchema,
+  secret: z.string().min(4).max(256),
+  cloudMembershipId: opaqueIdSchema,
+  displayName: z.string().min(1).max(200).optional(),
+  /**
+   * Optional when the host already holds an applied access snapshot for this membership.
+   * Prefer snapshot capabilities; body values are a fallback for freshly accepted invitees.
+   */
+  capabilities: z.array(capabilityIdSchema).optional(),
+  sourceRevision: z.number().int().positive().optional(),
+});
+
+export const localStaffActivateResponseSchema = z.strictObject({
+  staffId: opaqueIdSchema,
+  staffCode: staffCodeSchema,
+  alreadyActive: z.boolean(),
+});
+
+export const localStaffActivationCandidateSchema = z.strictObject({
+  membershipId: opaqueIdSchema,
+  accessRole: z.enum(["owner", "billing_staff", "cashier"]),
+  status: z.enum(["active", "inactive", "suspended"]),
+  capabilities: z.array(capabilityIdSchema),
+  capabilitiesRevision: z.number().int().positive(),
+  localStaffCode: staffCodeSchema.nullable(),
+});
+
+export const localStaffActivationCandidatesResponseSchema = z.strictObject({
+  items: z.array(localStaffActivationCandidateSchema),
+  accessRevision: z.number().int().positive().nullable(),
+});
+
+export const localStaffSetupStatusResponseSchema = z.strictObject({
+  hostActivated: z.boolean(),
+  localOwnerPresent: z.boolean(),
+  localOwnerStaffCode: staffCodeSchema.nullable(),
+  stallDisplayName: z.string().min(1).max(200).nullable(),
 });
 
 export const localStaffSignOutRequestSchema = z.strictObject({
@@ -117,3 +164,10 @@ export type LocalStaffSignOutRequest = z.infer<typeof localStaffSignOutRequestSc
 export type LocalStaffSignOutResponse = z.infer<typeof localStaffSignOutResponseSchema>;
 export type LocalStaffSetupOwnerRequest = z.infer<typeof localStaffSetupOwnerRequestSchema>;
 export type LocalStaffSetupOwnerResponse = z.infer<typeof localStaffSetupOwnerResponseSchema>;
+export type LocalStaffActivateRequest = z.infer<typeof localStaffActivateRequestSchema>;
+export type LocalStaffActivateResponse = z.infer<typeof localStaffActivateResponseSchema>;
+export type LocalStaffActivationCandidate = z.infer<typeof localStaffActivationCandidateSchema>;
+export type LocalStaffActivationCandidatesResponse = z.infer<
+  typeof localStaffActivationCandidatesResponseSchema
+>;
+export type LocalStaffSetupStatusResponse = z.infer<typeof localStaffSetupStatusResponseSchema>;

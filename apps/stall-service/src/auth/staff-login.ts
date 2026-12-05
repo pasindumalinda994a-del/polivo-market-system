@@ -24,6 +24,7 @@ import {
 } from "../errors/app-error.js";
 import type { SecureStorageAdapter } from "../security/secure-storage.js";
 import { verifyDeviceProof, type DeviceProof, type VerifiedDevice } from "./device-proof.js";
+import { resolveStaffAccessRole, type LocalAccessRole } from "./staff-activation-from-snapshot.js";
 import type { OfflineAccessPolicy } from "./offline-access-policy.js";
 import {
   generateSessionSecret,
@@ -69,6 +70,8 @@ export type CurrentSessionResult = {
   displayName: string;
   deviceId: string;
   capabilities: string[];
+  isLocalOwner: boolean;
+  accessRole: LocalAccessRole | null;
   authorityVerifiedAt: string;
   issuedAt: string;
   absoluteExpiresAt: string;
@@ -322,6 +325,11 @@ export function lookupCurrentSession(
     displayName: staff.displayName,
     deviceId: device.deviceId,
     capabilities,
+    isLocalOwner: staff.isLocalOwner,
+    accessRole: resolveStaffAccessRole(deps.database, {
+      cloudMembershipId: staff.cloudMembershipId,
+      isLocalOwner: staff.isLocalOwner,
+    }),
     authorityVerifiedAt: snapshot.authorityVerifiedAt,
     issuedAt: session.issuedAt,
     absoluteExpiresAt: session.absoluteExpiresAt,

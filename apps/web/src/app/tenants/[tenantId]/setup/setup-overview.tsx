@@ -208,9 +208,9 @@ export function SetupOverview({ membership, readiness, isOwner }: SetupOverviewP
         <section className="mb-8 space-y-3 rounded-md border border-border bg-bg-surface p-4">
           <h2 className="text-lg font-semibold text-foreground">Local owner setup grant</h2>
           <p className="text-sm leading-6 text-muted-foreground">
-            Web sign-in is not a desktop staff account. After the host is activated, issue a
-            short-lived setup grant and redeem it on the host. Issuing a grant does not mark owner
-            setup complete.
+            Web sign-in is not a desktop staff account. After the host is activated in Desktop, issue
+            a short-lived setup grant and paste it into Desktop <strong>Create local owner</strong>{" "}
+            on the host PC. Issuing a grant does not mark owner setup complete.
           </p>
           <Button type="button" disabled={pending} onClick={issueSetupGrant}>
             Issue local owner setup grant

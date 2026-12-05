@@ -828,6 +828,103 @@ export type Database = {
         Args: Record<string, unknown>;
         Returns: number;
       };
+      host_authorize_backup_upload: {
+        Args: {
+          p_tenant_id: string;
+          p_device_id: string;
+          p_installation_id: string;
+          p_credential_version: number;
+          p_backup_id: string;
+          p_stall_id: string;
+          p_ciphertext_sha256: string;
+          p_ciphertext_byte_length: number;
+          p_external_header_json: unknown;
+          p_recovery_key_id: string;
+          p_upload_session_id: string;
+          p_object_path: string;
+          p_expires_at: string;
+        };
+        Returns: {
+          upload_session_id: string;
+          object_path: string;
+          expires_at: string;
+          already_existed: boolean;
+        }[];
+      };
+      host_finalize_backup_upload: {
+        Args: {
+          p_tenant_id: string;
+          p_device_id: string;
+          p_installation_id: string;
+          p_credential_version: number;
+          p_backup_id: string;
+          p_upload_session_id: string;
+          p_ciphertext_sha256: string;
+          p_ciphertext_byte_length: number;
+          p_receipt_id: string;
+        };
+        Returns: {
+          receipt_id: string;
+          backup_id: string;
+          object_path: string;
+          verified_at: string;
+        }[];
+      };
+      host_authorize_backup_download: {
+        Args: {
+          p_tenant_id: string;
+          p_stall_id: string;
+          p_device_id: string;
+          p_installation_id: string;
+          p_backup_id: string;
+          p_recovery_job_id: string;
+          p_download_session_id: string;
+          p_expires_at: string;
+        };
+        Returns: {
+          download_session_id: string;
+          object_path: string;
+          ciphertext_sha256: string;
+          ciphertext_byte_length: number;
+          external_header_json: unknown;
+        }[];
+      };
+      host_replace_authority: {
+        Args: {
+          p_tenant_id: string;
+          p_stall_id: string;
+          p_recovery_job_id: string;
+          p_previous_host_device_id: string;
+          p_expected_authority_revision: number;
+          p_new_host_device_id: string;
+          p_new_installation_id: string;
+          p_new_public_key: string;
+          p_old_host_isolation_attested: boolean;
+        };
+        Returns: {
+          success: boolean;
+          new_authority_revision: number | null;
+          previous_host_fenced: boolean;
+          stream_generation: number | null;
+          error_code: string | null;
+          error_message: string | null;
+        }[];
+      };
+      owner_create_recovery_job: {
+        Args: {
+          p_tenant_id: string;
+          p_stall_id: string;
+          p_recovery_job_id: string;
+          p_backup_id: string;
+          p_backup_checksum_sha256: string;
+          p_scenario: string;
+          p_expected_authority_revision: number;
+        };
+        Returns: {
+          recovery_job_id: string;
+          state: string;
+        }[];
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;

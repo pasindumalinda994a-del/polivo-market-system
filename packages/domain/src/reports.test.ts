@@ -6,7 +6,9 @@ import {
   buildReportCsv,
   buildVegetablePriceDay,
   createReportSnapshotPayload,
+  decodeReportPageCursor,
   decodeReportSnapshotToken,
+  encodeReportPageCursor,
   encodeReportSnapshotToken,
   fingerprintReportFilters,
   neutralizeCsvFormulaCell,
@@ -53,6 +55,21 @@ describe("report filters and snapshots", () => {
     });
     const token = encodeReportSnapshotToken(payload);
     expect(decodeReportSnapshotToken(token)).toEqual(payload);
+  });
+
+  it("round-trips compact page cursors for large snapshot tokens", () => {
+    const largeToken = `tok.${"a".repeat(800)}`;
+    const cursor = encodeReportPageCursor({ snapshotToken: largeToken, offset: 40 });
+    expect(cursor.length).toBeGreaterThan(512);
+    expect(decodeReportPageCursor(cursor)).toEqual({ snapshotToken: largeToken, offset: 40 });
+  });
+
+  it("still decodes legacy nested base64url page cursors", () => {
+    const legacy = Buffer.from(
+      JSON.stringify({ snapshotToken: "snap-1", offset: 20 }),
+      "utf8",
+    ).toString("base64url");
+    expect(decodeReportPageCursor(legacy)).toEqual({ snapshotToken: "snap-1", offset: 20 });
   });
 
   it("enforces date range limit", () => {

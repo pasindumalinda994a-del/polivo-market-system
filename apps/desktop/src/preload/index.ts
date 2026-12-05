@@ -27,7 +27,38 @@ export type DesktopConnectionStatus = {
   lastErrorMessage: string | null;
   staffDisplayName: string | null;
   staffCode: string | null;
+  isLocalOwner: boolean;
+  accessRole: "owner" | "billing_staff" | "cashier" | null;
   capabilities: string[];
+  billingStaffWorkspaceEnabled: boolean;
+};
+
+export type HostSetupStatus = {
+  databasePath: string;
+  databaseExists: boolean;
+  lastActivation: {
+    tenantId: string;
+    stallId: string;
+    deviceId: string;
+    activationState: string;
+    resumed: boolean;
+    at: string;
+  } | null;
+  lastOwnerSetup: {
+    staffId: string;
+    staffCode: string;
+    at: string;
+  } | null;
+  suggestedNextStep: "activate_host" | "create_owner" | "pair_terminal" | "sign_in";
+};
+
+export type StaffActivationCandidate = {
+  membershipId: string;
+  accessRole: "owner" | "billing_staff" | "cashier";
+  status: "active" | "inactive" | "suspended";
+  capabilities: string[];
+  capabilitiesRevision: number;
+  localStaffCode: string | null;
 };
 
 export type ConfigureHostResult = {
@@ -68,6 +99,43 @@ contextBridge.exposeInMainWorld("polivoConnection", {
   switchStaff: (): Promise<DesktopConnectionStatus> => ipcRenderer.invoke("connection:switchStaff"),
 });
 
+contextBridge.exposeInMainWorld("polivoHostSetup", {
+  getStatus: (): Promise<HostSetupStatus> => ipcRenderer.invoke("hostSetup:getStatus"),
+  getDefaultDatabasePath: (): Promise<string> =>
+    ipcRenderer.invoke("hostSetup:getDefaultDatabasePath"),
+  setDatabasePath: (databasePath: string): Promise<HostSetupStatus> =>
+    ipcRenderer.invoke("hostSetup:setDatabasePath", databasePath),
+  activateHost: (input: {
+    enrollmentSecret: string;
+    enrollmentBaseUrl?: string;
+    deploymentEnvironment?: "development" | "staging" | "production";
+  }): Promise<HostSetupStatus> => ipcRenderer.invoke("hostSetup:activateHost", input),
+  setupOwner: (input: {
+    staffCode: string;
+    secret: string;
+    setupGrantSecret: string;
+    enrollmentBaseUrl?: string;
+  }): Promise<HostSetupStatus> => ipcRenderer.invoke("hostSetup:setupOwner", input),
+});
+
+contextBridge.exposeInMainWorld("polivoStaffAdmin", {
+  listActivationCandidates: (): Promise<
+    | { ok: true; items: StaffActivationCandidate[]; accessRevision: number | null }
+    | { ok: false; code: string; message: string }
+  > => ipcRenderer.invoke("staffAdmin:listActivationCandidates"),
+  activateStaff: (input: {
+    staffCode: string;
+    secret: string;
+    cloudMembershipId: string;
+    displayName?: string;
+    capabilities?: string[];
+    sourceRevision?: number;
+  }): Promise<
+    | { ok: true; staffId: string; staffCode: string; alreadyActive: boolean }
+    | { ok: false; code: string; message: string }
+  > => ipcRenderer.invoke("staffAdmin:activateStaff", input),
+});
+
 export type FarmerRecord = {
   id: string;
   shortCode: string;
@@ -76,6 +144,8 @@ export type FarmerRecord = {
   locality: string | null;
   isActive: boolean;
   revision: number;
+  registrationClassification?: "permanent" | "temporary";
+  normalizedCode?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -92,6 +162,7 @@ contextBridge.exposeInMainWorld("polivoFarmers", {
   list: (input: {
     q?: string;
     active?: "active" | "inactive" | "all";
+    classification?: "permanent" | "temporary" | "all";
     limit?: number;
     cursor?: string;
   }): Promise<FarmerListResult> => ipcRenderer.invoke("farmers:list", input),
@@ -119,10 +190,19 @@ contextBridge.exposeInMainWorld("polivoFarmers", {
     ipcRenderer.invoke("farmers:update", farmerId, input, idempotencyKey),
   changeStatus: (
     farmerId: string,
-    input: { expectedRevision: number; status: "active" | "inactive" },
+    input: { expectedRevision: number; status: "active" | "inactive"; reason?: string },
     idempotencyKey?: string,
   ): Promise<FarmerMutationResult> =>
     ipcRenderer.invoke("farmers:changeStatus", farmerId, input, idempotencyKey),
+  suggest: (query: string): Promise<FarmerListResult> =>
+    ipcRenderer.invoke("farmers:suggest", query),
+  resolve: (code: string): Promise<FarmerMutationResult> =>
+    ipcRenderer.invoke("farmers:resolve", code),
+  createTemporary: (
+    input: { shortCode: string; displayName?: string },
+    idempotencyKey?: string,
+  ): Promise<FarmerMutationResult> =>
+    ipcRenderer.invoke("farmers:createTemporary", input, idempotencyKey),
 });
 
 export type BuyerRecord = {
@@ -133,6 +213,8 @@ export type BuyerRecord = {
   locality: string | null;
   isActive: boolean;
   revision: number;
+  registrationClassification?: "permanent" | "temporary";
+  normalizedCode?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -149,6 +231,7 @@ contextBridge.exposeInMainWorld("polivoBuyers", {
   list: (input: {
     q?: string;
     active?: "active" | "inactive" | "all";
+    classification?: "permanent" | "temporary" | "all";
     limit?: number;
     cursor?: string;
   }): Promise<BuyerListResult> => ipcRenderer.invoke("buyers:list", input),
@@ -175,10 +258,18 @@ contextBridge.exposeInMainWorld("polivoBuyers", {
     ipcRenderer.invoke("buyers:update", buyerId, input, idempotencyKey),
   changeStatus: (
     buyerId: string,
-    input: { expectedRevision: number; status: "active" | "inactive" },
+    input: { expectedRevision: number; status: "active" | "inactive"; reason?: string },
     idempotencyKey?: string,
   ): Promise<BuyerMutationResult> =>
     ipcRenderer.invoke("buyers:changeStatus", buyerId, input, idempotencyKey),
+  suggest: (query: string): Promise<BuyerListResult> => ipcRenderer.invoke("buyers:suggest", query),
+  resolve: (code: string): Promise<BuyerMutationResult> =>
+    ipcRenderer.invoke("buyers:resolve", code),
+  createTemporary: (
+    input: { shortCode: string; displayName?: string },
+    idempotencyKey?: string,
+  ): Promise<BuyerMutationResult> =>
+    ipcRenderer.invoke("buyers:createTemporary", input, idempotencyKey),
 });
 
 export type CatalogRecord = {
@@ -251,6 +342,99 @@ contextBridge.exposeInMainWorld("polivoPackageTypes", {
     idempotencyKey?: string,
   ): Promise<CatalogMutationResult> =>
     ipcRenderer.invoke("packageTypes:changeStatus", packageTypeId, input, idempotencyKey),
+});
+
+export type PackageRuleRecord = {
+  id: string;
+  vegetableId: string;
+  packageTypeId: string;
+  deductionWeightHundredths: number;
+  rentPerPackageMinor: number;
+  isActive: boolean;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PackageRuleListResult =
+  | { ok: true; data: { items: PackageRuleRecord[] } }
+  | { ok: false; code: string; message: string; conflict?: boolean };
+
+export type PackageRuleMutationResult =
+  | { ok: true; data: PackageRuleRecord }
+  | { ok: false; code: string; message: string; conflict?: boolean };
+
+export type CatalogPreviewResult =
+  | {
+      ok: true;
+      data: {
+        grossWeightHundredths: number;
+        packageQuantity: number;
+        deductionPerPackageHundredths: number;
+        totalWeightDeductionHundredths: number;
+        netBillingWeightHundredths: number;
+        pricePerKgMinor: number;
+        vegetableValueMinor: number;
+        rentPerPackageMinor: number;
+        totalPackagingRentMinor: number;
+        buyerLineTotalMinor: number;
+        unroundedBuyerTotalMinor: number;
+        nearestRupeeTotalMinor: number;
+        roundingDifferenceMinor: number;
+        roundingAuthoritative: false;
+        postingEnabled: false;
+        zeroNetWeight: boolean;
+        zeroNetPostable: false;
+        ruleId: string;
+        ruleRevision: number;
+        commissionAvailability: "included" | "not_authorized" | "no_active_policy";
+        commission: {
+          policyId: string;
+          versionId: string;
+          bandId: string;
+          appliedRatePerKgMinor: number;
+          commissionMinor: number;
+          farmerEntitlementMinor: number;
+        } | null;
+      };
+    }
+  | { ok: false; code: string; message: string; conflict?: boolean };
+
+contextBridge.exposeInMainWorld("polivoPackageRules", {
+  list: (vegetableId: string): Promise<PackageRuleListResult> =>
+    ipcRenderer.invoke("packageRules:list", vegetableId),
+  save: (
+    vegetableId: string,
+    packageTypeId: string,
+    input: {
+      expectedRevision: number | null;
+      deductionWeightHundredths: number;
+      rentPerPackageMinor: number;
+    },
+    idempotencyKey?: string,
+  ): Promise<PackageRuleMutationResult> =>
+    ipcRenderer.invoke("packageRules:save", vegetableId, packageTypeId, input, idempotencyKey),
+  changeStatus: (
+    vegetableId: string,
+    packageTypeId: string,
+    input: { expectedRevision: number; status: "active" | "inactive" },
+    idempotencyKey?: string,
+  ): Promise<PackageRuleMutationResult> =>
+    ipcRenderer.invoke(
+      "packageRules:changeStatus",
+      vegetableId,
+      packageTypeId,
+      input,
+      idempotencyKey,
+    ),
+  preview: (input: {
+    vegetableId: string;
+    packageTypeId: string;
+    grossWeightHundredths: number;
+    packageQuantity: number;
+    pricePerKgMinor: number;
+    expectedRuleRevision: number;
+  }): Promise<CatalogPreviewResult> => ipcRenderer.invoke("catalog:previewCalculation", input),
 });
 
 export type CommissionBandDto = {
@@ -514,6 +698,17 @@ export type SalesBillingApiResult<T> =
   | { ok: true; data: T; stale?: boolean }
   | { ok: false; code: string; message: string; conflict?: boolean };
 
+contextBridge.exposeInMainWorld("polivoBillingStaff", {
+  getDashboard: (
+    input: unknown,
+  ): Promise<
+    { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+  > => ipcRenderer.invoke("billingStaff:getDashboard", input),
+  getReadiness: (): Promise<
+    { ok: true; status: "ready" | "not_ready"; reasonCode: string } | { ok: false; message: string }
+  > => ipcRenderer.invoke("billingStaff:getReadiness"),
+});
+
 contextBridge.exposeInMainWorld("polivoSalesBilling", {
   createDraft: (input: unknown, idempotencyKey?: string): Promise<SalesBillingApiResult<unknown>> =>
     ipcRenderer.invoke("salesBilling:createDraft", input, idempotencyKey),
@@ -684,6 +879,43 @@ export type PaymentCommitRecovery = {
   payload: Record<string, unknown>;
 };
 
+export type ReturnsApiResult<T> =
+  | { ok: true; data: T; stale?: boolean }
+  | { ok: false; code: string; message: string; conflict?: boolean; commitBlockers?: string[] };
+
+contextBridge.exposeInMainWorld("polivoReturns", {
+  searchSources: (input?: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:searchSources", input),
+  getSource: (saleLineId: string): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:getSource", saleLineId),
+  getReturnable: (saleLineId: string): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:getReturnable", saleLineId),
+  listHistory: (input?: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:listHistory", input),
+  getLot: (returnLotId: string): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:getLot", returnLotId),
+  listLots: (input?: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:listLots", input),
+  listCredits: (input?: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:listCredits", input),
+  preview: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:preview", input),
+  commit: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:commit", input),
+  previewRefund: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:previewRefund", input),
+  commitRefund: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:commitRefund", input),
+  previewResale: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:previewResale", input),
+  finalizeResale: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:finalizeResale", input),
+  previewDisposal: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:previewDisposal", input),
+  commitDisposal: (input: unknown): Promise<ReturnsApiResult<unknown>> =>
+    ipcRenderer.invoke("returns:commitDisposal", input),
+});
+
 contextBridge.exposeInMainWorld("polivoPayments", {
   listObligations: (input: {
     partyKind: "trader" | "farmer";
@@ -765,6 +997,15 @@ contextBridge.exposeInMainWorld("polivoReports", {
   }): Promise<ReportsApiResult<unknown>> => ipcRenderer.invoke("reports:saveExport", input),
 });
 
+contextBridge.exposeInMainWorld("polivoExpenses", {
+  preview: (input: unknown): Promise<ReportsApiResult<unknown>> =>
+    ipcRenderer.invoke("expenses:preview", input),
+  commit: (input: unknown): Promise<ReportsApiResult<unknown>> =>
+    ipcRenderer.invoke("expenses:commit", input),
+  resolve: (operationId: string): Promise<ReportsApiResult<unknown>> =>
+    ipcRenderer.invoke("expenses:resolve", operationId),
+});
+
 export type SyncApiResult<T> =
   { ok: true; data: T; stale?: boolean } | { ok: false; code: string; message: string };
 
@@ -801,4 +1042,75 @@ contextBridge.exposeInMainWorld("polivoConfigSync", {
   getStatus: (): Promise<ConfigSyncApiResult<unknown>> =>
     ipcRenderer.invoke("configSync:getStatus"),
   refresh: (): Promise<ConfigSyncApiResult<unknown>> => ipcRenderer.invoke("configSync:refresh"),
+});
+
+export type BackupApiResult<T> =
+  { ok: true; data: T; stale?: boolean } | { ok: false; code: string; message: string };
+
+contextBridge.exposeInMainWorld("polivoBackup", {
+  getWorkspace: (): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("backup:getWorkspace"),
+  create: (input: {
+    requestId: string;
+    includeCloudUpload: boolean;
+  }): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("backup:create", input),
+  retryUpload: (input: {
+    requestId: string;
+    backupId: string;
+  }): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("backup:retryUpload", input),
+  verify: (input: {
+    requestId: string;
+    backupId: string;
+    targetLevel: string;
+  }): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("backup:verify", input),
+  prune: (input: {
+    requestId: string;
+    dryRun: boolean;
+    maxDeletes: number;
+  }): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("backup:prune", input),
+  pin: (input: {
+    requestId: string;
+    backupId: string;
+    pinned: boolean;
+  }): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("backup:pin", input),
+  putPolicy: (input: { requestId: string; policy: unknown }): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("backup:putPolicy", input),
+});
+
+contextBridge.exposeInMainWorld("polivoRecovery", {
+  getWorkspace: (): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:getWorkspace"),
+  start: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:start", input),
+  prepare: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:prepare", input),
+  assess: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:assess", input),
+  confirmPlan: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:confirmPlan", input),
+  cutover: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:cutover", input),
+  activate: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:activate", input),
+  cancel: (input: unknown): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("recovery:cancel", input),
+});
+
+contextBridge.exposeInMainWorld("polivoMonitoring", {
+  getStatus: (): Promise<BackupApiResult<unknown>> => ipcRenderer.invoke("monitoring:getStatus"),
+  listAlerts: (input?: { includeResolved?: boolean }): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("monitoring:listAlerts", input),
+  acknowledgeAlert: (input: { incidentId: string }): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("monitoring:acknowledgeAlert", input),
+  previewDiagnostics: (input: {
+    categories: string[];
+    fromObservedAt?: string;
+    toObservedAt?: string;
+  }): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("monitoring:previewDiagnostics", input),
+  exportDiagnostics: (input: {
+    categories: string[];
+    fromObservedAt?: string;
+    toObservedAt?: string;
+  }): Promise<BackupApiResult<unknown>> =>
+    ipcRenderer.invoke("monitoring:exportDiagnostics", input),
 });

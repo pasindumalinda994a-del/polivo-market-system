@@ -83,6 +83,23 @@ export function isProtectedPath(pathname: string): boolean {
   if (pathname.startsWith("/api/config/")) {
     return false;
   }
+  // Host backup upload/download authorize uses activated-host Ed25519 possession proofs, not Clerk.
+  // Keep owner-facing backup routes (if added later) behind Clerk by listing only host paths.
+  if (
+    pathname.startsWith("/api/backup/upload/") ||
+    pathname === "/api/backup/download/authorize" ||
+    pathname.startsWith("/api/backup/download/authorize/")
+  ) {
+    return false;
+  }
+  // Host recovery numbering boundary uses activated-host Ed25519 possession proofs, not Clerk.
+  // Owner host-replace (`/api/recovery/host-replace`) remains Clerk-protected.
+  if (
+    pathname === "/api/recovery/numbering-boundary" ||
+    pathname.startsWith("/api/recovery/numbering-boundary/")
+  ) {
+    return false;
+  }
   // Public trusted download redirects resolve destinations from the release catalog only.
   if (pathname.startsWith("/api/downloads/")) {
     return false;

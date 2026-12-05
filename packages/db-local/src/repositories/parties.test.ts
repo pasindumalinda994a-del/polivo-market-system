@@ -487,4 +487,56 @@ describe("buyer repositories", () => {
       isActive: false,
     });
   });
+
+  it("reserves one normalized code for a permanent buyer and a temporary buyer", () => {
+    const local = createBoundDb();
+    insertBuyer(local, {
+      id: "buyer-ka",
+      stallId: "stall-1",
+      shortCode: "ka",
+      displayName: "Kamal",
+      contactNumber: null,
+      locality: null,
+      isActive: true,
+      createdAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    });
+    expect(getBuyerById(local, "stall-1", "buyer-ka")).toMatchObject({
+      shortCode: "ka",
+      normalizedCode: "KA",
+      registrationClassification: "permanent",
+    });
+    expect(() =>
+      insertBuyer(local, {
+        id: "buyer-temp",
+        stallId: "stall-1",
+        shortCode: "KA.",
+        displayName: "KA.",
+        contactNumber: null,
+        locality: null,
+        isActive: true,
+        createdAt: "2026-12-02T00:00:00.000Z",
+        updatedAt: "2026-12-02T00:00:00.000Z",
+      }),
+    ).toThrow(/unique/i);
+    const listed = searchBuyers(local, {
+      stallId: "stall-1",
+      active: "all",
+      limit: 20,
+      offset: 0,
+    });
+    expect(listed.items.map((item) => item.id)).toEqual(["buyer-ka"]);
+    insertFarmer(local, {
+      id: "farmer-ka",
+      stallId: "stall-1",
+      shortCode: "KA",
+      displayName: "Farmer KA",
+      contactNumber: null,
+      locality: null,
+      isActive: true,
+      createdAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    });
+    expect(getFarmerById(local, "stall-1", "farmer-ka")?.normalizedCode).toBe("KA");
+  });
 });

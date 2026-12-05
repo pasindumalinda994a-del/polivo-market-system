@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { groupSaleRows, sumSaleMetrics } from "./load-report";
+import { groupSaleRows, loadReport, sumSaleMetrics } from "./load-report";
 import type { ReportSaleLineRow } from "@polivo/db-cloud";
 
 function line(
@@ -52,5 +52,32 @@ describe("sale aggregation helpers", () => {
     );
     expect(rows).toHaveLength(2);
     expect(rows[0]?.metrics.gross_sale_minor).toBe(100000);
+  });
+});
+
+describe("Phase 43L cloud reports", () => {
+  it("returns data_unavailable and does not query sales", async () => {
+    const client = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("cloud report client was queried");
+        },
+      },
+    );
+    const response = await loadReport(
+      client as never,
+      "tenant-1",
+      {
+        reportType: "return_register",
+        filters: { fromBusinessDate: "2026-12-04", toBusinessDate: "2026-12-04" },
+        limit: 50,
+      },
+      "2026-12-04T12:00:00.000Z",
+    );
+    expect(response.emptyReason).toBe("data_unavailable");
+    expect(response.rows).toEqual([]);
+    expect(response.rowCountEstimate).toBe(0);
+    expect(response.limitations.join(" ")).toMatch(/does not substitute sales totals/);
   });
 });

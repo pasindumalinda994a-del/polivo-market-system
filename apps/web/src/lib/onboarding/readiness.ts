@@ -275,8 +275,8 @@ export function deriveOnboardingReadiness(input: OnboardingReadinessInput): Onbo
     title: "First local owner setup",
     status: activatedHostForLater ? "unknown" : isOwner ? "action_required" : "unknown",
     summary: activatedHostForLater
-      ? "Cloud records do not prove local owner setup. Issue a setup grant here, redeem it on the host, then verify by signing in locally."
-      : "Authorize and activate the host before issuing a local owner setup grant.",
+      ? "Cloud records do not prove local owner setup. Issue a setup grant here, then create the local owner in Desktop on the host PC (not PowerShell)."
+      : "Authorize a host on Devices, then activate it in Desktop before issuing a local owner setup grant.",
     evidenceSource: "local host evidence (not projected to cloud for owners)",
     lastConfirmedAt: null,
     nextActionLabel:
@@ -289,11 +289,11 @@ export function deriveOnboardingReadiness(input: OnboardingReadinessInput): Onbo
     title: "Host connection verified",
     status: "unknown",
     summary:
-      "This website does not probe private LAN addresses. Verify host reachability and trust pins in the desktop application.",
+      "This website does not probe private LAN addresses. In Desktop, verify the stall display name after pairing. Staff sign-in means the host connection is ready for billing.",
     evidenceSource: "desktop connection identity (local)",
     lastConfirmedAt: null,
-    nextActionLabel: "Open setup guide",
-    nextActionHref: "/setup",
+    nextActionLabel: isOwner ? "Open setup overview" : "Open setup guide",
+    nextActionHref: isOwner ? setupHref : "/setup",
   });
 
   if (input.deliveryError || !input.delivery) {

@@ -65,3 +65,25 @@ export function buildSyncManifestSummaryPossessionMessage(input: {
     input.signedAt,
   ].join("\n");
 }
+
+/** Host recovery assess: read cloud document numbering maxima for the stall. */
+export function buildNumberingBoundaryPossessionMessage(input: {
+  tenantId: string;
+  deviceId: string;
+  installationId: string;
+  credentialVersion: number;
+  requestId: string;
+  bodySha256: string;
+  signedAt: string;
+}): string {
+  return [
+    "polivo-recovery-numbering-boundary-v1",
+    input.tenantId,
+    input.deviceId,
+    input.installationId,
+    String(input.credentialVersion),
+    input.requestId,
+    input.bodySha256,
+    input.signedAt,
+  ].join("\n");
+}

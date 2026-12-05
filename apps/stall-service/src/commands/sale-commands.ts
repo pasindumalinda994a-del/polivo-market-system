@@ -46,7 +46,6 @@ import {
   insertFinalizedTraderBill,
   insertSaleDraft,
   listCommissionBandsForSet,
-  postLedgerEntries,
   replaceSaleDraftWithExpectedRevision,
   type InsertSaleDraftLineInput,
   type SaleLineRecord,
@@ -72,6 +71,8 @@ import {
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
+import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -221,6 +222,7 @@ function assertActiveBuyer(tx: TxHandle, stallId: string, traderId: string) {
   if (!buyer.isActive) {
     throw conflictError("Buyer is inactive and cannot be used on a sale.");
   }
+  rejectTemporaryForFinancialWrite(buyer, "Buyer");
   return buyer;
 }
 
@@ -232,6 +234,7 @@ function assertActiveFarmer(tx: TxHandle, stallId: string, farmerId: string) {
   if (!farmer.isActive) {
     throw conflictError("Farmer is inactive and cannot be used on a sale.");
   }
+  rejectTemporaryForFinancialWrite(farmer, "Farmer");
   return farmer;
 }
 

@@ -1,6 +1,8 @@
 import type {
   ConfigureHostResult,
   DesktopConnectionStatus,
+  HostSetupStatus,
+  StaffActivationCandidate,
   BuyerListResult,
   BuyerMutationResult,
   BuyerRecord,
@@ -43,10 +45,44 @@ declare global {
       retry: () => Promise<DesktopConnectionStatus>;
       switchStaff: () => Promise<DesktopConnectionStatus>;
     };
+    polivoHostSetup?: {
+      getStatus: () => Promise<HostSetupStatus>;
+      getDefaultDatabasePath: () => Promise<string>;
+      setDatabasePath: (databasePath: string) => Promise<HostSetupStatus>;
+      activateHost: (input: {
+        enrollmentSecret: string;
+        enrollmentBaseUrl?: string;
+        deploymentEnvironment?: "development" | "staging" | "production";
+      }) => Promise<HostSetupStatus>;
+      setupOwner: (input: {
+        staffCode: string;
+        secret: string;
+        setupGrantSecret: string;
+        enrollmentBaseUrl?: string;
+      }) => Promise<HostSetupStatus>;
+    };
+    polivoStaffAdmin?: {
+      listActivationCandidates: () => Promise<
+        | { ok: true; items: StaffActivationCandidate[]; accessRevision: number | null }
+        | { ok: false; code: string; message: string }
+      >;
+      activateStaff: (input: {
+        staffCode: string;
+        secret: string;
+        cloudMembershipId: string;
+        displayName?: string;
+        capabilities?: string[];
+        sourceRevision?: number;
+      }) => Promise<
+        | { ok: true; staffId: string; staffCode: string; alreadyActive: boolean }
+        | { ok: false; code: string; message: string }
+      >;
+    };
     polivoFarmers?: {
       list: (input: {
         q?: string;
         active?: "active" | "inactive" | "all";
+        classification?: "permanent" | "temporary" | "all";
         limit?: number;
         cursor?: string;
       }) => Promise<FarmerListResult>;
@@ -72,7 +108,13 @@ declare global {
       ) => Promise<FarmerMutationResult>;
       changeStatus: (
         farmerId: string,
-        input: { expectedRevision: number; status: "active" | "inactive" },
+        input: { expectedRevision: number; status: "active" | "inactive"; reason?: string },
+        idempotencyKey?: string,
+      ) => Promise<FarmerMutationResult>;
+      suggest: (query: string) => Promise<FarmerListResult>;
+      resolve: (code: string) => Promise<FarmerMutationResult>;
+      createTemporary: (
+        input: { shortCode: string; displayName?: string },
         idempotencyKey?: string,
       ) => Promise<FarmerMutationResult>;
     };
@@ -80,6 +122,7 @@ declare global {
       list: (input: {
         q?: string;
         active?: "active" | "inactive" | "all";
+        classification?: "permanent" | "temporary" | "all";
         limit?: number;
         cursor?: string;
       }) => Promise<BuyerListResult>;
@@ -105,7 +148,13 @@ declare global {
       ) => Promise<BuyerMutationResult>;
       changeStatus: (
         buyerId: string,
-        input: { expectedRevision: number; status: "active" | "inactive" },
+        input: { expectedRevision: number; status: "active" | "inactive"; reason?: string },
+        idempotencyKey?: string,
+      ) => Promise<BuyerMutationResult>;
+      suggest: (query: string) => Promise<BuyerListResult>;
+      resolve: (code: string) => Promise<BuyerMutationResult>;
+      createTemporary: (
+        input: { shortCode: string; displayName?: string },
         idempotencyKey?: string,
       ) => Promise<BuyerMutationResult>;
     };
@@ -153,6 +202,33 @@ declare global {
         input: { expectedRevision: number; status: "active" | "inactive" },
         idempotencyKey?: string,
       ) => Promise<CatalogMutationResult>;
+    };
+    polivoPackageRules?: {
+      list: (vegetableId: string) => Promise<import("../../preload/index").PackageRuleListResult>;
+      save: (
+        vegetableId: string,
+        packageTypeId: string,
+        input: {
+          expectedRevision: number | null;
+          deductionWeightHundredths: number;
+          rentPerPackageMinor: number;
+        },
+        idempotencyKey?: string,
+      ) => Promise<import("../../preload/index").PackageRuleMutationResult>;
+      changeStatus: (
+        vegetableId: string,
+        packageTypeId: string,
+        input: { expectedRevision: number; status: "active" | "inactive" },
+        idempotencyKey?: string,
+      ) => Promise<import("../../preload/index").PackageRuleMutationResult>;
+      preview: (input: {
+        vegetableId: string;
+        packageTypeId: string;
+        grossWeightHundredths: number;
+        packageQuantity: number;
+        pricePerKgMinor: number;
+        expectedRuleRevision: number;
+      }) => Promise<import("../../preload/index").CatalogPreviewResult>;
     };
     polivoAccounts?: {
       getBalance: (input: {
@@ -301,6 +377,17 @@ declare global {
             stale?: boolean;
           }
         | { ok: false; code: string; message: string; conflict?: boolean }
+      >;
+    };
+    polivoBillingStaff?: {
+      getDashboard: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      getReadiness: () => Promise<
+        | { ok: true; status: "ready" | "not_ready"; reasonCode: string }
+        | { ok: false; message: string }
       >;
     };
     polivoSalesBilling?: {
@@ -490,6 +577,158 @@ declare global {
         | { ok: false; code: string; message: string; conflict?: boolean }
       >;
     };
+    polivoReturns?: {
+      searchSources: (input?: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      getSource: (saleLineId: string) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      getReturnable: (saleLineId: string) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      listHistory: (input?: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      getLot: (returnLotId: string) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      listLots: (input?: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      listCredits: (input?: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      preview: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      commit: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      previewRefund: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      commitRefund: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      previewResale: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      finalizeResale: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      previewDisposal: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      commitDisposal: (input: unknown) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+    };
     polivoBillCorrections?: {
       listHistory: (
         input?: unknown,
@@ -677,6 +916,38 @@ declare global {
         | { ok: false; code: string; message: string; conflict?: boolean; cancelled?: boolean }
       >;
     };
+    polivoExpenses?: {
+      preview: (
+        input: unknown,
+      ) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      commit: (
+        input: unknown,
+      ) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | {
+            ok: false;
+            code: string;
+            message: string;
+            conflict?: boolean;
+            commitBlockers?: string[];
+          }
+      >;
+      resolve: (
+        operationId: string,
+      ) => Promise<
+        | { ok: true; data: unknown; stale?: boolean }
+        | { ok: false; code: string; message: string; conflict?: boolean }
+      >;
+    };
     polivoCommissionPolicy?: {
       getActive: () => Promise<
         | { ok: true; data: import("../../preload/index").CommissionActivePolicy; stale?: boolean }
@@ -770,6 +1041,119 @@ declare global {
         { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
       >;
       refresh: () => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+    };
+    polivoBackup?: {
+      getWorkspace: () => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      create: (input: {
+        requestId: string;
+        includeCloudUpload: boolean;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      retryUpload: (input: {
+        requestId: string;
+        backupId: string;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      verify: (input: {
+        requestId: string;
+        backupId: string;
+        targetLevel: string;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      prune: (input: {
+        requestId: string;
+        dryRun: boolean;
+        maxDeletes: number;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      pin: (input: {
+        requestId: string;
+        backupId: string;
+        pinned: boolean;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      putPolicy: (input: {
+        requestId: string;
+        policy: unknown;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+    };
+    polivoRecovery?: {
+      getWorkspace: () => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      start: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      prepare: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      assess: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      confirmPlan: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      cutover: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      activate: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      cancel: (
+        input: unknown,
+      ) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+    };
+    polivoMonitoring?: {
+      getStatus: () => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      listAlerts: (input?: {
+        includeResolved?: boolean;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      acknowledgeAlert: (input: {
+        incidentId: string;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      previewDiagnostics: (input: {
+        categories: string[];
+        fromObservedAt?: string;
+        toObservedAt?: string;
+      }) => Promise<
+        { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
+      >;
+      exportDiagnostics: (input: {
+        categories: string[];
+        fromObservedAt?: string;
+        toObservedAt?: string;
+      }) => Promise<
         { ok: true; data: unknown; stale?: boolean } | { ok: false; code: string; message: string }
       >;
     };

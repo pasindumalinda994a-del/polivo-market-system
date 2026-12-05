@@ -35,7 +35,6 @@ import {
   listLedgerEntriesForPosting,
   markOpeningDraftPosted,
   markPartyAccountOpeningComplete,
-  postLedgerEntries,
   sumAccountBalanceMinor,
   updateOpeningDraftWithExpectedRevision,
   type LedgerPartyKind,
@@ -56,6 +55,8 @@ import {
 } from "@polivo/domain";
 
 import { conflictError, notFoundError, validationError } from "../errors/app-error.js";
+import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -84,14 +85,18 @@ function requireParty(
   partyId: string,
 ): void {
   if (partyKind === "farmer") {
-    if (getFarmerById(tx, stallId, partyId) === null) {
+    const farmer = getFarmerById(tx, stallId, partyId);
+    if (farmer === null) {
       throw notFoundError("Farmer not found for this stall.");
     }
+    rejectTemporaryForFinancialWrite(farmer, "Farmer");
     return;
   }
-  if (getBuyerById(tx, stallId, partyId) === null) {
+  const buyer = getBuyerById(tx, stallId, partyId);
+  if (buyer === null) {
     throw notFoundError("Buyer not found for this stall.");
   }
+  rejectTemporaryForFinancialWrite(buyer, "Buyer");
 }
 
 function assertOpeningEligible(

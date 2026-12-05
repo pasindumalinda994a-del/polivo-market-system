@@ -37,6 +37,7 @@ import {
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
+import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -228,6 +229,7 @@ export function buildFarmerBillPreview(
   if (farmer === null) {
     throw notFoundError("Farmer not found.");
   }
+  rejectTemporaryForFinancialWrite(farmer, "Farmer");
 
   const businessDate = body.businessDate ?? utcCalendarDate(nowIso);
   const rows = resolveSelection(database, stallId, body.farmerId, body.sourceLineIds);
@@ -250,6 +252,7 @@ function executeIssueFarmerBill(
   if (farmer === null) {
     throw notFoundError("Farmer not found.");
   }
+  rejectTemporaryForFinancialWrite(farmer, "Farmer");
 
   const businessDate = input.businessDate ?? utcCalendarDate(deps.now());
   const rows = resolveSelection(tx, context.stallId, input.farmerId, input.sourceLineIds);

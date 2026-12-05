@@ -1,0 +1,12 @@
+{
+  "id": "S-LAN-MULTI-TERM",
+  "version": 1,
+  "datasetId": "typical-stall",
+  "description": "Concurrent terminal-like injectors against one authoritative SQLite (not two-PC LAN proof).",
+  "terminalCount": 4,
+  "opsPerTerminal": 5,
+  "maxDurationMs": 180000,
+  "provisionalBudgetsMs": {
+    "finalize": 500
+  }
+}

@@ -19,7 +19,9 @@ import {
   type SecureStorageAdapter,
 } from "./security/secure-storage.js";
 import { loadOrCreateTlsMaterial, type TlsMaterial } from "./security/tls-material.js";
+import type { BackupWorkerHandle } from "./backup/worker.js";
 import type { ConfigWorkerHandle } from "./config-sync/worker.js";
+import type { MonitoringWorkerHandle } from "./monitoring/worker.js";
 import type { SyncWorkerHandle } from "./sync/worker.js";
 
 export type Clock = () => string;
@@ -36,6 +38,10 @@ export type ServiceDependencies = {
   tlsMaterial: TlsMaterial;
   syncWorker?: SyncWorkerHandle | null;
   configWorker?: ConfigWorkerHandle | null;
+  backupWorker?: BackupWorkerHandle | null;
+  monitoringWorker?: MonitoringWorkerHandle | null;
+  /** TEST-ONLY — never set by production server composition. */
+  failureInjection?: CommandDeps["failureInjection"];
 };
 
 export type BuildDependenciesOptions = {
@@ -47,8 +53,14 @@ export type BuildDependenciesOptions = {
   createId?: IdGenerator;
   credentialRoot?: string;
   tlsMaterial?: TlsMaterial;
+  /** When true, refuse simulated secure storage (production/staging). */
+  requireWindowsDpapi?: boolean;
   syncWorker?: SyncWorkerHandle | null;
   configWorker?: ConfigWorkerHandle | null;
+  backupWorker?: BackupWorkerHandle | null;
+  monitoringWorker?: MonitoringWorkerHandle | null;
+  /** TEST-ONLY — never set by production server composition. */
+  failureInjection?: CommandDeps["failureInjection"];
 };
 
 export function createServiceDependencies(
@@ -58,7 +70,11 @@ export function createServiceDependencies(
   const createId = options.createId ?? (() => randomUUID());
   const offlinePolicy = options.offlinePolicy ?? createProductionOfflineAccessPolicy();
   const credentialRoot = options.credentialRoot ?? join(homedir(), ".polivo", "host-credentials");
-  const secureStorage = options.secureStorage ?? createDefaultHostSecureStorage(credentialRoot);
+  const secureStorage =
+    options.secureStorage ??
+    createDefaultHostSecureStorage(credentialRoot, {
+      requireWindowsDpapi: options.requireWindowsDpapi === true,
+    });
   const tlsMaterial = options.tlsMaterial ?? loadOrCreateTlsMaterial(credentialRoot);
 
   let authorization = options.authorization;
@@ -86,6 +102,9 @@ export function createServiceDependencies(
     tlsMaterial,
     syncWorker: options.syncWorker ?? null,
     configWorker: options.configWorker ?? null,
+    backupWorker: options.backupWorker ?? null,
+    monitoringWorker: options.monitoringWorker ?? null,
+    failureInjection: options.failureInjection,
   };
 }
 
@@ -98,6 +117,9 @@ export function requireCommandDeps(deps: ServiceDependencies): CommandDeps {
     authorization: deps.authorization,
     now: deps.now,
     createId: deps.createId,
+    credentialRoot: deps.credentialRoot,
+    recoveryRootEnv: process.env.POLIVO_RECOVERY_ROOT,
+    failureInjection: deps.failureInjection,
   };
 }
 

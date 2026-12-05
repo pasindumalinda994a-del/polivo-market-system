@@ -1,11 +1,14 @@
 import {
   changeFarmerStatusRequestSchema,
   createFarmerRequestSchema,
+  createTemporaryPartyRequestSchema,
   farmerRecordSchema,
+  identityResolveQuerySchema,
   listFarmersResponseSchema,
   updateFarmerRequestSchema,
   type ChangeFarmerStatusRequest,
   type CreateFarmerRequest,
+  type CreateTemporaryPartyRequest,
   type FarmerRecordDto,
   type ListFarmersResponse,
   type UpdateFarmerRequest,
@@ -55,6 +58,7 @@ function parseError(status: number, bodyText: string, fallback: string): FarmerA
 export async function listFarmers(input: {
   q?: string;
   active?: "active" | "inactive" | "all";
+  classification?: "permanent" | "temporary" | "all";
   limit?: number;
   cursor?: string;
 }): Promise<FarmerApiResult<ListFarmersResponse>> {
@@ -69,6 +73,7 @@ export async function listFarmers(input: {
       query: {
         q: input.q,
         active: input.active,
+        classification: input.classification,
         limit: input.limit !== undefined ? String(input.limit) : undefined,
         cursor: input.cursor,
       },
@@ -190,6 +195,87 @@ export async function changeFarmerStatus(
     });
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to change farmer status.");
+    }
+    return { ok: true, data: farmerRecordSchema.parse(JSON.parse(response.bodyText)) };
+  } catch (error) {
+    return {
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+      message: error instanceof Error ? error.message : "Stall host unavailable",
+    };
+  }
+}
+
+export async function suggestFarmerIdentities(
+  query: string,
+): Promise<FarmerApiResult<ListFarmersResponse>> {
+  if (!isStaffSignedIn()) {
+    return { ok: false, code: "UNAUTHENTICATED", message: "Staff session required." };
+  }
+  try {
+    const response = await authenticatedHostRequest({
+      method: "GET",
+      path: "/farmers/identity-suggestions",
+      query: { q: query },
+    });
+    if (response.status < 200 || response.status >= 300) {
+      return parseError(response.status, response.bodyText, "Unable to suggest farmers.");
+    }
+    const body = JSON.parse(response.bodyText) as { items?: unknown };
+    return {
+      ok: true,
+      data: { items: farmerRecordSchema.array().parse(body.items), nextCursor: null },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+      message: error instanceof Error ? error.message : "Stall host unavailable",
+    };
+  }
+}
+
+export async function resolveFarmerIdentity(code: string): Promise<FarmerApiResult<FarmerRecordDto>> {
+  if (!isStaffSignedIn()) {
+    return { ok: false, code: "UNAUTHENTICATED", message: "Staff session required." };
+  }
+  const parsed = identityResolveQuerySchema.parse({ code });
+  try {
+    const response = await authenticatedHostRequest({
+      method: "GET",
+      path: "/farmers/identity-resolve",
+      query: { code: parsed.code },
+    });
+    if (response.status < 200 || response.status >= 300) {
+      return parseError(response.status, response.bodyText, "Unable to resolve farmer.");
+    }
+    return { ok: true, data: farmerRecordSchema.parse(JSON.parse(response.bodyText)) };
+  } catch (error) {
+    return {
+      ok: false,
+      code: "SERVICE_UNAVAILABLE",
+      message: error instanceof Error ? error.message : "Stall host unavailable",
+    };
+  }
+}
+
+export async function createTemporaryFarmer(
+  input: CreateTemporaryPartyRequest,
+  idempotencyKey?: string,
+): Promise<FarmerApiResult<FarmerRecordDto>> {
+  if (!isStaffSignedIn()) {
+    return { ok: false, code: "UNAUTHENTICATED", message: "Staff session required." };
+  }
+  const body = createTemporaryPartyRequestSchema.parse(input);
+  try {
+    const response = await authenticatedHostRequest({
+      method: "POST",
+      path: "/farmers/temporary",
+      body,
+      idempotencyKey: idempotencyKey ?? randomUUID(),
+    });
+    if (response.status < 200 || response.status >= 300) {
+      return parseError(response.status, response.bodyText, "Unable to prepare temporary farmer.");
     }
     return { ok: true, data: farmerRecordSchema.parse(JSON.parse(response.bodyText)) };
   } catch (error) {

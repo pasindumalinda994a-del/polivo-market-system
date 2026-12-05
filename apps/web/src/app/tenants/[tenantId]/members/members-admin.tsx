@@ -289,10 +289,16 @@ export function MembersAdmin({
 
       <section className="mb-8 space-y-3">
         <h2 className="text-lg font-semibold">Active and inactive members</h2>
+        <p className="text-sm text-muted-foreground">
+          After an invite is accepted, copy the membership ID and activate the local staff login on
+          the <strong>host Desktop</strong> (signed in as local owner). Do not use PowerShell JSON
+          capabilities unless recovering an older workflow.
+        </p>
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Subject</TableHead>
+              <TableHead>Person</TableHead>
+              <TableHead>Membership ID</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Actions</TableHead>
@@ -301,7 +307,38 @@ export function MembersAdmin({
           <TableBody>
             {members.map((member) => (
               <TableRow key={member.membershipId}>
-                <TableCell className="font-mono text-xs">{member.externalSubject}</TableCell>
+                <TableCell>
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">{member.personLabel}</p>
+                    <p className="font-mono text-xs text-muted-foreground">
+                      {member.externalSubject}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {member.capabilities.length} permission(s) · rev {member.capabilitiesRevision}
+                    </p>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-col gap-2">
+                    <code className="break-all text-xs">{member.membershipId}</code>
+                    {member.accessRole !== "owner" && member.status === "active" ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={pending}
+                        onClick={() => {
+                          void navigator.clipboard.writeText(member.membershipId);
+                          setMessage(
+                            `Copied membership ID for ${member.personLabel}. Activate on host Desktop.`,
+                          );
+                        }}
+                      >
+                        Copy membership ID
+                      </Button>
+                    ) : null}
+                  </div>
+                </TableCell>
                 <TableCell>{member.accessRole.replaceAll("_", " ")}</TableCell>
                 <TableCell>{member.status}</TableCell>
                 <TableCell>

@@ -12,14 +12,17 @@ export type TenantMemberSummary = {
   status: "active" | "inactive" | "suspended";
   accessRole: "owner" | "billing_staff" | "cashier";
   capabilities: string[];
+  capabilitiesRevision: number;
   updatedAt: string;
+  /** Best-effort person label (Clerk subject truncated when email is unknown). */
+  personLabel: string;
 };
 
 export async function listTenantMembers(tenantId: string): Promise<TenantMemberSummary[]> {
   const client = createRequestUserSupabaseClient();
   const { data, error } = await client
     .from("tenant_memberships")
-    .select("id, external_subject, status, access_role, capabilities, updated_at")
+    .select("id, external_subject, status, access_role, capabilities, capabilities_revision, updated_at")
     .eq("tenant_id", tenantId)
     .order("created_at", { ascending: true });
 
@@ -27,14 +30,23 @@ export async function listTenantMembers(tenantId: string): Promise<TenantMemberS
     throw mapTenantRpcError(error);
   }
 
-  return (data ?? []).map((row) => ({
-    membershipId: row.id as string,
-    externalSubject: row.external_subject as string,
-    status: row.status as TenantMemberSummary["status"],
-    accessRole: row.access_role as TenantMemberSummary["accessRole"],
-    capabilities: Array.isArray(row.capabilities) ? (row.capabilities as string[]) : [],
-    updatedAt: row.updated_at as string,
-  }));
+  return (data ?? []).map((row) => {
+    const externalSubject = row.external_subject as string;
+    const shortSubject =
+      externalSubject.length > 18
+        ? `${externalSubject.slice(0, 10)}…${externalSubject.slice(-6)}`
+        : externalSubject;
+    return {
+      membershipId: row.id as string,
+      externalSubject,
+      status: row.status as TenantMemberSummary["status"],
+      accessRole: row.access_role as TenantMemberSummary["accessRole"],
+      capabilities: Array.isArray(row.capabilities) ? (row.capabilities as string[]) : [],
+      capabilitiesRevision: Number(row.capabilities_revision ?? 1),
+      updatedAt: row.updated_at as string,
+      personLabel: shortSubject,
+    };
+  });
 }
 
 export async function updateTenantMembership(

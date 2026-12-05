@@ -4,6 +4,8 @@ import {
   changeFarmerStatusRequestSchema,
   createFarmerRequestSchema,
   farmerRecordSchema,
+  identityResolveQuerySchema,
+  identitySuggestionQuerySchema,
   listFarmersQuerySchema,
   partyShortCodeSchema,
   updateFarmerRequestSchema,
@@ -87,6 +89,27 @@ describe("listFarmersQuerySchema", () => {
 
   it("rejects excessive pagination limits", () => {
     expect(listFarmersQuerySchema.safeParse({ limit: 101 }).success).toBe(false);
+  });
+});
+
+describe("identity query schemas", () => {
+  it("keeps an old party snapshot parseable and rejects a one-character suggestion", () => {
+    const parsed = farmerRecordSchema.parse({
+      id: "farmer-1",
+      shortCode: "F1",
+      displayName: "Test Farmer A",
+      contactNumber: null,
+      locality: null,
+      isActive: true,
+      revision: 1,
+      createdAt: "2026-11-09T08:00:00.000Z",
+      updatedAt: "2026-11-09T08:00:00.000Z",
+    });
+    expect(parsed.registrationClassification).toBe("permanent");
+    expect(parsed.normalizedCode).toBeUndefined();
+    expect(identitySuggestionQuerySchema.safeParse({ q: "K" }).success).toBe(false);
+    expect(identitySuggestionQuerySchema.parse({ q: "KA" }).q).toBe("KA");
+    expect(identityResolveQuerySchema.parse({ code: "ka." }).code).toBe("ka.");
   });
 });
 

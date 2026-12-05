@@ -1,0 +1,13 @@
+{
+  "id": "S-OVERLOAD",
+  "version": 1,
+  "datasetId": "typical-stall",
+  "description": "Staged arrival rates beyond provisional target; stop on queue/resource ceilings.",
+  "stages": [
+    { "arrivalsPerSecond": 2, "totalOffers": 10 },
+    { "arrivalsPerSecond": 8, "totalOffers": 20 },
+    { "arrivalsPerSecond": 20, "totalOffers": 40 }
+  ],
+  "maxOutstanding": 16,
+  "maxDurationMs": 180000
+}
