@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { EligibleObligationItemDto } from "@polivo/contracts";
-import { Input } from "@polivo/ui";
+import { Input, cn } from "@polivo/ui";
 
 import { formatRs, obligationKey, obligationKindLabel } from "./payment-format";
 
@@ -13,6 +13,7 @@ type ObligationAllocationTableProps = {
   disabled?: boolean;
   onToggle: (item: EligibleObligationItemDto) => void;
   onAmountChange: (item: EligibleObligationItemDto, text: string) => void;
+  className?: string;
 };
 
 /**
@@ -27,13 +28,14 @@ export function ObligationAllocationTable({
   disabled = false,
   onToggle,
   onAmountChange,
+  className,
 }: ObligationAllocationTableProps) {
   const [focusIndex, setFocusIndex] = useState(0);
   const activeIndex = Math.min(focusIndex, Math.max(0, obligations.length - 1));
 
   return (
     <div
-      className="overflow-auto rounded-md border"
+      className={cn("overflow-auto rounded-md border", className)}
       tabIndex={0}
       role="group"
       aria-label="Eligible obligations"

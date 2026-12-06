@@ -8,11 +8,12 @@ import { usePartyLayers, type PartyExtraLayer } from "./party-layer-context";
 type PartyRecord = FarmerRecord | BuyerRecord;
 
 type IdentityClient = {
-  suggest: (query: string) => Promise<
-    | { ok: true; data: { items: PartyRecord[] } }
-    | { ok: false; message: string }
-  >;
-  resolve: (code: string) => Promise<{ ok: true; data: PartyRecord } | { ok: false; code: string; message: string }>;
+  suggest: (
+    query: string,
+  ) => Promise<{ ok: true; data: { items: PartyRecord[] } } | { ok: false; message: string }>;
+  resolve: (
+    code: string,
+  ) => Promise<{ ok: true; data: PartyRecord } | { ok: false; code: string; message: string }>;
   create: (
     input: { shortCode: string; displayName: string },
     idempotencyKey: string,
@@ -35,7 +36,12 @@ function isTemporaryCode(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]*\.$/.test(trimmed);
 }
 
-export function PartyIdentitySelector({ kind, client, disabled, onCommit }: PartyIdentitySelectorProps) {
+export function PartyIdentitySelector({
+  kind,
+  client,
+  disabled,
+  onCommit,
+}: PartyIdentitySelectorProps) {
   const labelId = useId();
   const listId = useId();
   const layers = usePartyLayers();
@@ -196,7 +202,7 @@ export function PartyIdentitySelector({ kind, client, disabled, onCommit }: Part
   }
 
   return (
-    <div className="space-y-2 rounded-md border border-border p-3">
+    <div className="space-y-2 rounded-lg border border-border p-3">
       <Label id={labelId} htmlFor={`${labelId}-input`}>
         {kind === "buyer" ? "Buyer" : "Farmer"} short code
       </Label>
@@ -225,7 +231,12 @@ export function PartyIdentitySelector({ kind, client, disabled, onCommit }: Part
         }}
       />
       {open ? (
-        <ul id={listId} role="listbox" aria-label="Identity suggestions" className="max-h-40 overflow-auto rounded-md border border-border">
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label="Identity suggestions"
+          className="max-h-40 overflow-auto rounded-md border border-border"
+        >
           {items.length === 0 ? <li className="px-3 py-2 text-sm">No matching identity</li> : null}
           {items.map((item, itemIndex) => (
             <li key={item.id}>
@@ -243,14 +254,16 @@ export function PartyIdentitySelector({ kind, client, disabled, onCommit }: Part
                 <span>
                   {item.shortCode} — {item.displayName}
                 </span>
-                <span>{item.registrationClassification === "temporary" ? "Temporary" : "Registered"}</span>
+                <span>
+                  {item.registrationClassification === "temporary" ? "Temporary" : "Registered"}
+                </span>
               </button>
             </li>
           ))}
         </ul>
       ) : null}
       {inline ? (
-        <div className="space-y-2 rounded-md border border-border p-3" aria-label="Party not found">
+        <div className="space-y-2 rounded-lg border border-border p-3" aria-label="Party not found">
           <p className="text-sm font-medium">Party not found</p>
           <p className="text-sm">Short code: {query.trim()}</p>
           <Label htmlFor={`${labelId}-name`}>Name</Label>
@@ -270,7 +283,7 @@ export function PartyIdentitySelector({ kind, client, disabled, onCommit }: Part
             <Button type="button" disabled={busy} onClick={() => void saveInline()}>
               Save
             </Button>
-            <span className="self-center text-sm text-text-secondary">Temporary / Esc</span>
+            <span className="self-center text-sm text-muted-foreground">Temporary / Esc</span>
           </div>
         </div>
       ) : null}

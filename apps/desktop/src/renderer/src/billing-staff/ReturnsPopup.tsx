@@ -19,10 +19,12 @@ import {
   Input,
   Label,
   LoadingState,
+  ScrollPanel,
   Textarea,
 } from "@polivo/ui";
 
 import { newClientId } from "../billing/billing-format";
+import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import {
   DEFERRED_REFUND_COMMIT_BLOCKED_UI_MESSAGE,
   DISPOSAL_COMMIT_BLOCKED_UI_MESSAGE,
@@ -576,10 +578,10 @@ export function ReturnsPopup({
     layoutMode === "buyer_return" || layoutMode === "farmer_return" || layoutMode === "history";
 
   return (
-    <div className="flex max-h-[85vh] flex-col gap-4 overflow-auto p-1">
+    <div className={POPUP_VIEW}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Returns &amp; Resale</h2>
+          <h2 className="type-section">Returns &amp; Resale</h2>
           <p className="text-sm text-muted-foreground">
             Source-linked returns, deferred refunds, returned lots, resale, and disposal. Commits
             stay gated until Decisions 01/04/06/07.
@@ -617,8 +619,8 @@ export function ReturnsPopup({
         </Alert>
       ) : null}
 
-      <div className="grid gap-3 md:grid-cols-3">
-        <div className="space-y-1 md:col-span-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_14rem_auto] items-end gap-3">
+        <div className="space-y-1">
           <Label htmlFor={`${formId}-search`}>Search</Label>
           <Input
             id={`${formId}-search`}
@@ -637,7 +639,7 @@ export function ReturnsPopup({
           <Label htmlFor={`${formId}-mode`}>Mode</Label>
           <select
             id={`${formId}-mode`}
-            className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
             value={layoutMode}
             onChange={(event) => {
               const next = event.target.value as ReturnsLayoutMode;
@@ -667,221 +669,257 @@ export function ReturnsPopup({
             ))}
           </select>
         </div>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" onClick={() => void refreshForMode(layoutMode)} disabled={busy}>
-          Search
-        </Button>
-        <Button type="button" variant="outline" onClick={onRequestClose}>
-          Back
-        </Button>
+        <div className="flex gap-2">
+          <Button type="button" onClick={() => void refreshForMode(layoutMode)} disabled={busy}>
+            Search
+          </Button>
+          <Button type="button" variant="outline" onClick={onRequestClose}>
+            Back
+          </Button>
+        </div>
       </div>
 
       {busy ? <LoadingState label="Loading…" /> : null}
 
       {showReturnModes ? (
         <>
-          <div className="overflow-auto rounded-md border">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-muted/40">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Source Line</th>
-                  <th className="px-3 py-2 font-medium">Sold</th>
-                  <th className="px-3 py-2 font-medium">Returned</th>
-                  <th className="px-3 py-2 font-medium">Available</th>
-                  <th className="px-3 py-2 font-medium">Price</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sources.map((line) => {
-                  const selectedRow = selected?.saleLineId === line.saleLineId;
-                  return (
-                    <tr
-                      key={line.saleLineId}
-                      className={selectedRow ? "bg-accent/40" : "hover:bg-muted/30"}
-                      onClick={() => void selectLine(line)}
-                    >
-                      <td className="px-3 py-2">
-                        <button
-                          type="button"
-                          className="text-left underline-offset-2 hover:underline"
-                        >
-                          {sourceLineLabel(line)}
-                        </button>
-                        <div className="text-xs text-muted-foreground">
-                          {line.eligibilityMessage}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2">{formatReturnKg(line.soldWeightHundredths)}</td>
-                      <td className="px-3 py-2">
-                        {formatReturnKg(line.previouslyReturnedHundredths)}
-                      </td>
-                      <td className="px-3 py-2">
-                        {formatReturnKg(line.remainingReturnableHundredths)}
-                      </td>
-                      <td className="px-3 py-2">
-                        {formatReturnMoney(line.originalUnitPricePerKgMinor)}/kg
-                      </td>
+          <div
+            className={`${POPUP_COLUMNS} ${layoutMode === "history" ? "grid-cols-1" : "grid-cols-2"}`}
+          >
+            <div className={POPUP_COLUMN}>
+              <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-bg-surface">
+                <table className="min-w-full text-left text-sm">
+                  <thead className="sticky top-0 z-10 bg-state-neutral-bg">
+                    <tr>
+                      <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">
+                        Source Line
+                      </th>
+                      <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                        Sold
+                      </th>
+                      <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                        Returned
+                      </th>
+                      <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                        Available
+                      </th>
+                      <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                        Price
+                      </th>
                     </tr>
-                  );
-                })}
-                {sources.length === 0 ? (
-                  <tr>
-                    <td className="px-3 py-4 text-muted-foreground" colSpan={5}>
-                      No sources loaded.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
-
-          {layoutMode !== "history" && selected ? (
-            <div className="grid gap-4 md:grid-cols-2">
-              <section className="space-y-3 rounded-md border p-3">
-                <h3 className="font-medium">Return entry</h3>
-                <p className="text-sm text-muted-foreground">
-                  Vegetable: {selected.vegetableDisplayName ?? selected.vegetableCode ?? "—"}
-                </p>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-qty`}>Return kg</Label>
-                  <Input
-                    id={`${formId}-qty`}
-                    value={returnKg}
-                    onChange={(event) => {
-                      setReturnKg(event.target.value);
-                      setPreview(null);
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-reason`}>Return reason</Label>
-                  <Textarea
-                    id={`${formId}-reason`}
-                    value={reason}
-                    onChange={(event) => {
-                      setReason(event.target.value);
-                      setPreview(null);
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-loss`}>Stall loss reason (if applicable)</Label>
-                  <Textarea
-                    id={`${formId}-loss`}
-                    value={lossReason}
-                    onChange={(event) => {
-                      setLossReason(event.target.value);
-                      setPreview(null);
-                    }}
-                  />
-                </div>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={physicalReceived}
-                    onChange={(event) => {
-                      setPhysicalReceived(event.target.checked);
-                      setPreview(null);
-                    }}
-                  />
-                  Physical goods received
-                </label>
-                <fieldset className="space-y-2">
-                  <legend className="text-sm font-medium">Excess treatment</legend>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="radio"
-                      name={`${formId}-excess`}
-                      checked={excessChoice === "refund_now"}
-                      onChange={() => {
-                        setExcessChoice("refund_now");
-                        setPreview(null);
-                      }}
-                    />
-                    Refund Now
-                  </label>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="radio"
-                      name={`${formId}-excess`}
-                      checked={excessChoice === "retain_credit"}
-                      onChange={() => {
-                        setExcessChoice("retain_credit");
-                        setPreview(null);
-                      }}
-                    />
-                    Keep as Buyer Credit
-                  </label>
-                </fieldset>
-              </section>
-
-              <section className="space-y-3 rounded-md border p-3">
-                <h3 className="font-medium">Impact preview</h3>
-                {preview ? (
-                  <>
-                    <div className="grid grid-cols-2 gap-2 text-sm">
-                      <div>
-                        <div className="font-medium">Buyer impact</div>
-                        <p>
-                          Return value: {formatReturnMoney(preview.impact.grossReturnValueMinor)}
-                        </p>
-                        <p>
-                          Debt reduction: {formatReturnMoney(preview.impact.debtReductionMinor)}
-                        </p>
-                        <p>
-                          Remaining outstanding:{" "}
-                          {formatReturnMoney(preview.impact.remainingOutstandingMinor)}
-                        </p>
-                        <p>Excess: {formatReturnMoney(preview.impact.excessMinor)}</p>
-                        <p>Packaging rent refunded: {formatReturnMoney(0)}</p>
-                        <p>Excess choice: {excessChoiceLabel(preview.excessSettlementChoice)}</p>
+                  </thead>
+                  <tbody>
+                    {sources.map((line) => {
+                      const selectedRow = selected?.saleLineId === line.saleLineId;
+                      return (
+                        <tr
+                          key={line.saleLineId}
+                          className={selectedRow ? "bg-bg-selected" : "hover:bg-bg-selected/60"}
+                          onClick={() => void selectLine(line)}
+                        >
+                          <td className="px-3 py-1.5">
+                            <button
+                              type="button"
+                              className="text-left font-semibold underline-offset-2 hover:text-accent-primary hover:underline"
+                            >
+                              {sourceLineLabel(line)}
+                            </button>
+                            <div className="text-xs text-muted-foreground">
+                              {line.eligibilityMessage}
+                            </div>
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums">
+                            {formatReturnKg(line.soldWeightHundredths)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums">
+                            {formatReturnKg(line.previouslyReturnedHundredths)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums">
+                            {formatReturnKg(line.remainingReturnableHundredths)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums">
+                            {formatReturnMoney(line.originalUnitPricePerKgMinor)}/kg
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {sources.length === 0 ? (
+                      <tr>
+                        <td className="px-3 py-4 text-muted-foreground" colSpan={5}>
+                          No sources loaded.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+              {history.length > 0 ? (
+                <section className="space-y-2 rounded-lg border border-border p-3">
+                  <h3 className="type-card-title">Return history for source</h3>
+                  <ul className="max-h-28 space-y-1 overflow-y-auto text-sm">
+                    {history.map((item) => (
+                      <li key={item.returnId}>
+                        {item.businessDate}: {formatReturnKg(item.returnedWeightHundredths)} —{" "}
+                        {formatReturnMoney(item.grossReturnValueMinor)} ({item.reason})
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </div>
+            {layoutMode !== "history" ? (
+              <ScrollPanel framed={false} className="pr-1">
+                {selected ? (
+                  <div className="space-y-3">
+                    <section className="space-y-3 rounded-lg border border-border p-3">
+                      <h3 className="type-card-title">Return entry</h3>
+                      <p className="text-sm text-muted-foreground">
+                        Vegetable: {selected.vegetableDisplayName ?? selected.vegetableCode ?? "—"}
+                      </p>
+                      <div className="space-y-1">
+                        <Label htmlFor={`${formId}-qty`}>Return kg</Label>
+                        <Input
+                          id={`${formId}-qty`}
+                          fieldSize="entry"
+                          value={returnKg}
+                          onChange={(event) => {
+                            setReturnKg(event.target.value);
+                            setPreview(null);
+                          }}
+                        />
                       </div>
-                      <div>
-                        <div className="font-medium">Farmer impact</div>
-                        <p>
-                          Commission reduction:{" "}
-                          {formatReturnMoney(preview.impact.commissionReductionMinor)}
-                        </p>
-                        <p>
-                          Entitlement portion:{" "}
-                          {formatReturnMoney(preview.impact.farmerEntitlementPortionMinor)}
-                        </p>
-                        <p className="text-muted-foreground">
-                          Existing payouts stay preserved. Stall-loss posting stays blocked.
-                        </p>
+                      <div className="space-y-1">
+                        <Label htmlFor={`${formId}-reason`}>Return reason</Label>
+                        <Textarea
+                          id={`${formId}-reason`}
+                          value={reason}
+                          onChange={(event) => {
+                            setReason(event.target.value);
+                            setPreview(null);
+                          }}
+                        />
                       </div>
-                    </div>
-                    <p className="text-sm text-muted-foreground">
-                      {RETURN_RESALE_DEFERRED_MESSAGE}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      Commit blockers: {preview.commitBlockers.join(", ")}
-                    </p>
-                  </>
+                      <div className="space-y-1">
+                        <Label htmlFor={`${formId}-loss`}>Stall loss reason (if applicable)</Label>
+                        <Textarea
+                          id={`${formId}-loss`}
+                          value={lossReason}
+                          onChange={(event) => {
+                            setLossReason(event.target.value);
+                            setPreview(null);
+                          }}
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={physicalReceived}
+                          onChange={(event) => {
+                            setPhysicalReceived(event.target.checked);
+                            setPreview(null);
+                          }}
+                        />
+                        Physical goods received
+                      </label>
+                      <fieldset className="space-y-2">
+                        <legend className="text-sm font-medium">Excess treatment</legend>
+                        <label className="flex items-center gap-2 text-sm">
+                          <input
+                            type="radio"
+                            name={`${formId}-excess`}
+                            checked={excessChoice === "refund_now"}
+                            onChange={() => {
+                              setExcessChoice("refund_now");
+                              setPreview(null);
+                            }}
+                          />
+                          Refund Now
+                        </label>
+                        <label className="flex items-center gap-2 text-sm">
+                          <input
+                            type="radio"
+                            name={`${formId}-excess`}
+                            checked={excessChoice === "retain_credit"}
+                            onChange={() => {
+                              setExcessChoice("retain_credit");
+                              setPreview(null);
+                            }}
+                          />
+                          Keep as Buyer Credit
+                        </label>
+                      </fieldset>
+                    </section>
+
+                    <section className="space-y-3 rounded-lg border border-border p-3">
+                      <h3 className="type-card-title">Impact preview</h3>
+                      {preview ? (
+                        <>
+                          <div className="grid grid-cols-2 gap-2 text-sm">
+                            <div>
+                              <div className="type-card-title">Buyer impact</div>
+                              <p>
+                                Return value:{" "}
+                                {formatReturnMoney(preview.impact.grossReturnValueMinor)}
+                              </p>
+                              <p>
+                                Debt reduction:{" "}
+                                {formatReturnMoney(preview.impact.debtReductionMinor)}
+                              </p>
+                              <p>
+                                Remaining outstanding:{" "}
+                                {formatReturnMoney(preview.impact.remainingOutstandingMinor)}
+                              </p>
+                              <p>
+                                <span className="type-label">Excess:</span>{" "}
+                                <span className="type-figure">
+                                  {formatReturnMoney(preview.impact.excessMinor)}
+                                </span>
+                              </p>
+                              <p>
+                                <span className="type-label">Packaging rent refunded:</span>{" "}
+                                <span className="type-figure">{formatReturnMoney(0)}</span>
+                              </p>
+                              <p>
+                                Excess choice: {excessChoiceLabel(preview.excessSettlementChoice)}
+                              </p>
+                            </div>
+                            <div>
+                              <div className="type-card-title">Farmer impact</div>
+                              <p>
+                                Commission reduction:{" "}
+                                {formatReturnMoney(preview.impact.commissionReductionMinor)}
+                              </p>
+                              <p>
+                                Entitlement portion:{" "}
+                                {formatReturnMoney(preview.impact.farmerEntitlementPortionMinor)}
+                              </p>
+                              <p className="text-muted-foreground">
+                                Existing payouts stay preserved. Stall-loss posting stays blocked.
+                              </p>
+                            </div>
+                          </div>
+                          <p className="text-sm text-muted-foreground">
+                            {RETURN_RESALE_DEFERRED_MESSAGE}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            Commit blockers: {preview.commitBlockers.join(", ")}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="text-sm text-muted-foreground">
+                          Run Preview Impact for authoritative buyer/farmer figures.
+                        </p>
+                      )}
+                    </section>
+                  </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Run Preview Impact for authoritative buyer/farmer figures.
+                  <p className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
+                    Select a source line to enter a return.
                   </p>
                 )}
-              </section>
-            </div>
-          ) : null}
-
-          {history.length > 0 ? (
-            <section className="space-y-2 rounded-md border p-3">
-              <h3 className="font-medium">Return history for source</h3>
-              <ul className="space-y-1 text-sm">
-                {history.map((item) => (
-                  <li key={item.returnId}>
-                    {item.businessDate}: {formatReturnKg(item.returnedWeightHundredths)} —{" "}
-                    {formatReturnMoney(item.grossReturnValueMinor)} ({item.reason})
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+              </ScrollPanel>
+            ) : null}
+          </div>
 
           {layoutMode !== "history" ? (
             <div className="flex flex-wrap gap-2">
@@ -906,100 +944,124 @@ export function ReturnsPopup({
 
       {layoutMode === "deferred_refund" ? (
         <>
-          <div className="overflow-auto rounded-md border">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-muted/40">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Buyer</th>
-                  <th className="px-3 py-2 font-medium">Original Bill</th>
-                  <th className="px-3 py-2 font-medium">Credit</th>
-                  <th className="px-3 py-2 font-medium">Used</th>
-                  <th className="px-3 py-2 font-medium">Available</th>
-                </tr>
-              </thead>
-              <tbody>
-                {credits.map((credit) => {
-                  const selectedRow = selectedCredit?.creditId === credit.creditId;
-                  return (
-                    <tr
-                      key={credit.creditId}
-                      className={selectedRow ? "bg-accent/40" : "hover:bg-muted/30"}
-                      onClick={() => {
-                        setSelectedCredit(credit);
-                        setRefundPreview(null);
-                      }}
-                    >
-                      <td className="px-3 py-2">{creditLabel(credit)}</td>
-                      <td className="px-3 py-2">{credit.traderBillNumber ?? "—"}</td>
-                      <td className="px-3 py-2">{formatReturnMoney(credit.originalCreditMinor)}</td>
-                      <td className="px-3 py-2">
-                        {formatReturnMoney(credit.appliedMinor + credit.refundedMinor)}
-                      </td>
-                      <td className="px-3 py-2">
-                        {formatReturnMoney(credit.availableCreditMinor)}
+          <div className={`${POPUP_COLUMNS} grid-cols-2`}>
+            <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-bg-surface">
+              <table className="min-w-full text-left text-sm">
+                <thead className="sticky top-0 z-10 bg-state-neutral-bg">
+                  <tr>
+                    <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Buyer</th>
+                    <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">
+                      Original Bill
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Credit
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Used
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Available
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {credits.map((credit) => {
+                    const selectedRow = selectedCredit?.creditId === credit.creditId;
+                    return (
+                      <tr
+                        key={credit.creditId}
+                        className={selectedRow ? "bg-bg-selected" : "hover:bg-bg-selected/60"}
+                        onClick={() => {
+                          setSelectedCredit(credit);
+                          setRefundPreview(null);
+                        }}
+                      >
+                        <td className="px-3 py-1.5">{creditLabel(credit)}</td>
+                        <td className="px-3 py-1.5">{credit.traderBillNumber ?? "—"}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnMoney(credit.originalCreditMinor)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnMoney(credit.appliedMinor + credit.refundedMinor)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnMoney(credit.availableCreditMinor)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {credits.length === 0 ? (
+                    <tr>
+                      <td className="px-3 py-4 text-muted-foreground" colSpan={5}>
+                        No available return credits.
                       </td>
                     </tr>
-                  );
-                })}
-                {credits.length === 0 ? (
-                  <tr>
-                    <td className="px-3 py-4 text-muted-foreground" colSpan={5}>
-                      No available return credits.
-                    </td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+            <ScrollPanel framed={false} className="pr-1">
+              {selectedCredit ? (
+                <section className="grid gap-3 rounded-lg border border-border p-3">
+                  <div className="space-y-3">
+                    <h3 className="type-card-title">Deferred refund (cash)</h3>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-refund-amt`}>Refund amount (Rs.)</Label>
+                      <Input
+                        id={`${formId}-refund-amt`}
+                        fieldSize="entry"
+                        value={refundAmount}
+                        onChange={(event) => {
+                          setRefundAmount(event.target.value);
+                          setRefundPreview(null);
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-refund-reason`}>Reason</Label>
+                      <Textarea
+                        id={`${formId}-refund-reason`}
+                        value={reason}
+                        onChange={(event) => {
+                          setReason(event.target.value);
+                          setRefundPreview(null);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-2 text-sm">
+                    <h3 className="type-card-title">Refund preview</h3>
+                    {refundPreview ? (
+                      <>
+                        <p>
+                          <span className="type-label">Refund:</span>{" "}
+                          <span className="type-figure">
+                            {formatReturnMoney(refundPreview.impact.refundAmountMinor)}
+                          </span>
+                        </p>
+                        <p>
+                          Remaining credit:{" "}
+                          {formatReturnMoney(refundPreview.impact.remainingCreditMinor)}
+                        </p>
+                        <p>Method: cash</p>
+                        <p className="text-xs text-muted-foreground">
+                          Blockers: {refundPreview.commitBlockers.join(", ")}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        Run Preview Refund for authoritative remaining credit.
+                      </p>
+                    )}
+                  </div>
+                </section>
+              ) : (
+                <p className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
+                  Select a return credit to prepare a refund.
+                </p>
+              )}
+            </ScrollPanel>
           </div>
-          {selectedCredit ? (
-            <section className="grid gap-3 rounded-md border p-3 md:grid-cols-2">
-              <div className="space-y-3">
-                <h3 className="font-medium">Deferred refund (cash)</h3>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-refund-amt`}>Refund amount (Rs.)</Label>
-                  <Input
-                    id={`${formId}-refund-amt`}
-                    value={refundAmount}
-                    onChange={(event) => {
-                      setRefundAmount(event.target.value);
-                      setRefundPreview(null);
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-refund-reason`}>Reason</Label>
-                  <Textarea
-                    id={`${formId}-refund-reason`}
-                    value={reason}
-                    onChange={(event) => {
-                      setReason(event.target.value);
-                      setRefundPreview(null);
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="space-y-2 text-sm">
-                <h3 className="font-medium">Refund preview</h3>
-                {refundPreview ? (
-                  <>
-                    <p>Refund: {formatReturnMoney(refundPreview.impact.refundAmountMinor)}</p>
-                    <p>
-                      Remaining credit:{" "}
-                      {formatReturnMoney(refundPreview.impact.remainingCreditMinor)}
-                    </p>
-                    <p>Method: cash</p>
-                    <p className="text-xs text-muted-foreground">
-                      Blockers: {refundPreview.commitBlockers.join(", ")}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-muted-foreground">
-                    Run Preview Refund for authoritative remaining credit.
-                  </p>
-                )}
-              </div>
-            </section>
-          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -1025,175 +1087,213 @@ export function ReturnsPopup({
 
       {layoutMode === "returned_lots" || layoutMode === "resale" || layoutMode === "disposal" ? (
         <>
-          <div className="overflow-auto rounded-md border">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-muted/40">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Lot</th>
-                  <th className="px-3 py-2 font-medium">Vegetable</th>
-                  <th className="px-3 py-2 font-medium">Received</th>
-                  <th className="px-3 py-2 font-medium">Sold</th>
-                  <th className="px-3 py-2 font-medium">Disposed</th>
-                  <th className="px-3 py-2 font-medium">Remaining</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lots.map((lot) => {
-                  const selectedRow = selectedLot?.returnLotId === lot.returnLotId;
-                  return (
-                    <tr
-                      key={lot.returnLotId}
-                      className={selectedRow ? "bg-accent/40" : "hover:bg-muted/30"}
-                      onClick={() => {
-                        setSelectedLot(lot);
-                        setResalePreview(null);
-                        setDisposalPreview(null);
-                      }}
-                    >
-                      <td className="px-3 py-2">{lotLabel(lot)}</td>
-                      <td className="px-3 py-2">
-                        {lot.vegetableDisplayName ?? lot.vegetableCode ?? "—"}
-                      </td>
-                      <td className="px-3 py-2">{formatReturnKg(lot.receivedWeightHundredths)}</td>
-                      <td className="px-3 py-2">{formatReturnKg(lot.resoldWeightHundredths)}</td>
-                      <td className="px-3 py-2">{formatReturnKg(lot.disposedWeightHundredths)}</td>
-                      <td className="px-3 py-2">{formatReturnKg(lot.availableWeightHundredths)}</td>
-                    </tr>
-                  );
-                })}
-                {lots.length === 0 ? (
+          <div className={`${POPUP_COLUMNS} grid-cols-2`}>
+            <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-bg-surface">
+              <table className="min-w-full text-left text-sm">
+                <thead className="sticky top-0 z-10 bg-state-neutral-bg">
                   <tr>
-                    <td className="px-3 py-4 text-muted-foreground" colSpan={6}>
-                      No returned lots.
-                    </td>
+                    <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Lot</th>
+                    <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">
+                      Vegetable
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Received
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Sold
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Disposed
+                    </th>
+                    <th className="px-3 py-2 text-right text-xs font-semibold text-muted-foreground">
+                      Remaining
+                    </th>
                   </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {lots.map((lot) => {
+                    const selectedRow = selectedLot?.returnLotId === lot.returnLotId;
+                    return (
+                      <tr
+                        key={lot.returnLotId}
+                        className={selectedRow ? "bg-bg-selected" : "hover:bg-bg-selected/60"}
+                        onClick={() => {
+                          setSelectedLot(lot);
+                          setResalePreview(null);
+                          setDisposalPreview(null);
+                        }}
+                      >
+                        <td className="px-3 py-1.5">{lotLabel(lot)}</td>
+                        <td className="px-3 py-1.5">
+                          {lot.vegetableDisplayName ?? lot.vegetableCode ?? "—"}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnKg(lot.receivedWeightHundredths)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnKg(lot.resoldWeightHundredths)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnKg(lot.disposedWeightHundredths)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">
+                          {formatReturnKg(lot.availableWeightHundredths)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {lots.length === 0 ? (
+                    <tr>
+                      <td className="px-3 py-4 text-muted-foreground" colSpan={6}>
+                        No returned lots.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+            <ScrollPanel framed={false} className="space-y-3 pr-1">
+              {selectedLot ? (
+                <section className="rounded-lg border border-border p-3 text-sm">
+                  <h3 className="type-card-title">Selected lot</h3>
+                  <p>Original sale line: {selectedLot.sourceSaleLineId}</p>
+                  <p>Cost basis: {costBasisLabel(selectedLot.costBasisStatus)}</p>
+                  <p>Profit / Loss: Not Yet Determined</p>
+                  <p>Status: {selectedLot.presentationStatus}</p>
+                </section>
+              ) : null}
 
-          {selectedLot ? (
-            <section className="rounded-md border p-3 text-sm">
-              <h3 className="font-medium">Selected lot</h3>
-              <p>Original sale line: {selectedLot.sourceSaleLineId}</p>
-              <p>Cost basis: {costBasisLabel(selectedLot.costBasisStatus)}</p>
-              <p>Profit / Loss: Not Yet Determined</p>
-              <p>Status: {selectedLot.presentationStatus}</p>
-            </section>
-          ) : null}
+              {layoutMode === "resale" && selectedLot ? (
+                <section className="grid gap-3 rounded-lg border border-border p-3">
+                  <div className="space-y-3">
+                    <h3 className="type-card-title">Resale Buyer Bill (Layout B mode)</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Sale type: returned_stock_resale. Farmer entitlement is always zero.
+                    </p>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-buyer`}>New buyer id</Label>
+                      <Input
+                        id={`${formId}-buyer`}
+                        value={resaleBuyerId}
+                        onChange={(event) => {
+                          setResaleBuyerId(event.target.value);
+                          setResalePreview(null);
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-resale-kg`}>Resale kg</Label>
+                      <Input
+                        id={`${formId}-resale-kg`}
+                        fieldSize="entry"
+                        value={resaleKg}
+                        onChange={(event) => {
+                          setResaleKg(event.target.value);
+                          setResalePreview(null);
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-resale-price`}>Price per kg (Rs.)</Label>
+                      <Input
+                        id={`${formId}-resale-price`}
+                        fieldSize="entry"
+                        value={resalePrice}
+                        onChange={(event) => {
+                          setResalePrice(event.target.value);
+                          setResalePreview(null);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-2 text-sm">
+                    <h3 className="type-card-title">Resale preview</h3>
+                    {resalePreview ? (
+                      <>
+                        <p>
+                          <span className="type-label">Proceeds:</span>{" "}
+                          <span className="type-figure">
+                            {formatReturnMoney(resalePreview.impact.resaleProceedsMinor)}
+                          </span>
+                        </p>
+                        <p>
+                          Remaining lot:{" "}
+                          {formatReturnKg(resalePreview.impact.remainingLotAfterHundredths)}
+                        </p>
+                        <p>
+                          <span className="type-label">Farmer entitlement:</span>{" "}
+                          <span className="type-figure">{formatReturnMoney(0)}</span>
+                        </p>
+                        <p>P/L: Not Yet Determined</p>
+                        <p className="text-xs text-muted-foreground">
+                          Blockers: {resalePreview.commitBlockers.join(", ")}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-muted-foreground">Run Preview Resale before Finish.</p>
+                    )}
+                  </div>
+                </section>
+              ) : null}
 
-          {layoutMode === "resale" && selectedLot ? (
-            <section className="grid gap-3 rounded-md border p-3 md:grid-cols-2">
-              <div className="space-y-3">
-                <h3 className="font-medium">Resale Buyer Bill (Layout B mode)</h3>
-                <p className="text-xs text-muted-foreground">
-                  Sale type: returned_stock_resale. Farmer entitlement is always zero.
+              {layoutMode === "disposal" && selectedLot ? (
+                <section className="grid gap-3 rounded-lg border border-border p-3">
+                  <div className="space-y-3">
+                    <h3 className="type-card-title">Disposal</h3>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-disposal-kg`}>Disposal kg</Label>
+                      <Input
+                        id={`${formId}-disposal-kg`}
+                        fieldSize="entry"
+                        value={disposalKg}
+                        onChange={(event) => {
+                          setDisposalKg(event.target.value);
+                          setDisposalPreview(null);
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={`${formId}-disposal-reason`}>Disposal reason</Label>
+                      <Textarea
+                        id={`${formId}-disposal-reason`}
+                        value={disposalReason}
+                        onChange={(event) => {
+                          setDisposalReason(event.target.value);
+                          setDisposalPreview(null);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-2 text-sm">
+                    <h3 className="type-card-title">Disposal preview</h3>
+                    {disposalPreview ? (
+                      <>
+                        <p>
+                          Dispose:{" "}
+                          {formatReturnKg(disposalPreview.impact.disposalQuantityHundredths)}
+                        </p>
+                        <p>
+                          Remaining:{" "}
+                          {formatReturnKg(disposalPreview.impact.remainingLotAfterHundredths)}
+                        </p>
+                        <p>Cost / loss posting: blocked until Decision 06</p>
+                        <p className="text-xs text-muted-foreground">
+                          Blockers: {disposalPreview.commitBlockers.join(", ")}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-muted-foreground">Run Preview Disposal before Confirm.</p>
+                    )}
+                  </div>
+                </section>
+              ) : null}
+              {!selectedLot ? (
+                <p className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
+                  Select a returned lot to see its details.
                 </p>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-buyer`}>New buyer id</Label>
-                  <Input
-                    id={`${formId}-buyer`}
-                    value={resaleBuyerId}
-                    onChange={(event) => {
-                      setResaleBuyerId(event.target.value);
-                      setResalePreview(null);
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-resale-kg`}>Resale kg</Label>
-                  <Input
-                    id={`${formId}-resale-kg`}
-                    value={resaleKg}
-                    onChange={(event) => {
-                      setResaleKg(event.target.value);
-                      setResalePreview(null);
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-resale-price`}>Price per kg (Rs.)</Label>
-                  <Input
-                    id={`${formId}-resale-price`}
-                    value={resalePrice}
-                    onChange={(event) => {
-                      setResalePrice(event.target.value);
-                      setResalePreview(null);
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="space-y-2 text-sm">
-                <h3 className="font-medium">Resale preview</h3>
-                {resalePreview ? (
-                  <>
-                    <p>Proceeds: {formatReturnMoney(resalePreview.impact.resaleProceedsMinor)}</p>
-                    <p>
-                      Remaining lot:{" "}
-                      {formatReturnKg(resalePreview.impact.remainingLotAfterHundredths)}
-                    </p>
-                    <p>Farmer entitlement: {formatReturnMoney(0)}</p>
-                    <p>P/L: Not Yet Determined</p>
-                    <p className="text-xs text-muted-foreground">
-                      Blockers: {resalePreview.commitBlockers.join(", ")}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-muted-foreground">Run Preview Resale before Finish.</p>
-                )}
-              </div>
-            </section>
-          ) : null}
-
-          {layoutMode === "disposal" && selectedLot ? (
-            <section className="grid gap-3 rounded-md border p-3 md:grid-cols-2">
-              <div className="space-y-3">
-                <h3 className="font-medium">Disposal</h3>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-disposal-kg`}>Disposal kg</Label>
-                  <Input
-                    id={`${formId}-disposal-kg`}
-                    value={disposalKg}
-                    onChange={(event) => {
-                      setDisposalKg(event.target.value);
-                      setDisposalPreview(null);
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-disposal-reason`}>Disposal reason</Label>
-                  <Textarea
-                    id={`${formId}-disposal-reason`}
-                    value={disposalReason}
-                    onChange={(event) => {
-                      setDisposalReason(event.target.value);
-                      setDisposalPreview(null);
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="space-y-2 text-sm">
-                <h3 className="font-medium">Disposal preview</h3>
-                {disposalPreview ? (
-                  <>
-                    <p>
-                      Dispose: {formatReturnKg(disposalPreview.impact.disposalQuantityHundredths)}
-                    </p>
-                    <p>
-                      Remaining:{" "}
-                      {formatReturnKg(disposalPreview.impact.remainingLotAfterHundredths)}
-                    </p>
-                    <p>Cost / loss posting: blocked until Decision 06</p>
-                    <p className="text-xs text-muted-foreground">
-                      Blockers: {disposalPreview.commitBlockers.join(", ")}
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-muted-foreground">Run Preview Disposal before Confirm.</p>
-                )}
-              </div>
-            </section>
-          ) : null}
+              ) : null}
+            </ScrollPanel>
+          </div>
 
           {layoutMode === "resale" ? (
             <div className="flex flex-wrap gap-2">

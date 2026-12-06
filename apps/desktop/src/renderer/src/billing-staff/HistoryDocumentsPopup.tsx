@@ -25,6 +25,8 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
+  ScrollPanel,
   TableHead,
   TableHeader,
   TableRow,
@@ -46,6 +48,7 @@ import {
   type HistoryListRow,
 } from "./history-documents";
 import type { PopupContext } from "./popup-controller";
+import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import { ReturnsPopup } from "./ReturnsPopup";
 import { historyReturnTarget } from "./returns";
 
@@ -334,6 +337,7 @@ export function HistoryDocumentsPopup({
   if (view.kind === "statement") {
     return (
       <AccountStatementPanel
+        fill
         partyKind={view.partyKind}
         partyId={view.partyId}
         partyLabel={view.partyLabel}
@@ -347,17 +351,17 @@ export function HistoryDocumentsPopup({
   }
 
   return (
-    <div className="flex flex-col gap-4" aria-label="History and documents">
+    <div className={POPUP_VIEW} aria-label="History and documents">
       <header>
-        <h3 className="text-base font-semibold">History &amp; Documents</h3>
+        <h3 className="type-section">History &amp; Documents</h3>
         <p className="text-sm text-muted-foreground">
           Search issued bills, receipts, payouts, and reversals. Corrections use Layout C; physical
           returns open Layout R with Confirm blocked until Decisions 01/04/06/07.
         </p>
       </header>
 
-      <section className="grid gap-3 md:grid-cols-5" aria-label="History filters">
-        <div className="space-y-1 md:col-span-2">
+      <section className="grid grid-cols-6 items-end gap-3" aria-label="History filters">
+        <div className="col-span-2 space-y-1">
           <Label htmlFor={`${formId}-search`}>Search</Label>
           <Input
             id={`${formId}-search`}
@@ -403,58 +407,65 @@ export function HistoryDocumentsPopup({
             </SelectContent>
           </Select>
         </div>
+        <div>
+          <Button type="button" onClick={() => void refreshList()} disabled={loading}>
+            Search
+          </Button>
+        </div>
       </section>
-      <div>
-        <Button type="button" onClick={() => void refreshList()} disabled={loading}>
-          Search
-        </Button>
-      </div>
 
       {error ? <ErrorState title="History error" description={error} /> : null}
       {loading ? <LoadingState label="Loading documents" /> : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section aria-label="Document list">
+      <div className={`${POPUP_COLUMNS} grid-cols-2`}>
+        <section className={POPUP_COLUMN} aria-label="Document list">
           {rows.length === 0 && !loading ? (
             <EmptyState
               title="No documents matched"
               description="Adjust filters or finalize a bill, then search again."
             />
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Number</TableHead>
-                  <TableHead>Party</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => (
-                  <TableRow key={`${row.kind}:${row.id}`}>
-                    <TableCell>
-                      <button
-                        type="button"
-                        className="text-left underline-offset-2 hover:underline"
-                        onClick={() => void openRow(row)}
-                      >
-                        {row.number}
-                      </button>
-                    </TableCell>
-                    <TableCell>
-                      {row.partyCode} · {row.partyDisplayName}
-                    </TableCell>
-                    <TableCell>{documentTypeLabel(row.documentType)}</TableCell>
-                    <TableCell>{row.status}</TableCell>
+            <TableContainer fill>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Number</TableHead>
+                    <TableHead>Party</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((row) => (
+                    <TableRow key={`${row.kind}:${row.id}`}>
+                      <TableCell>
+                        <button
+                          type="button"
+                          className="text-left font-semibold tabular-nums underline-offset-2 hover:text-accent-primary hover:underline"
+                          onClick={() => void openRow(row)}
+                        >
+                          {row.number}
+                        </button>
+                      </TableCell>
+                      <TableCell>
+                        {row.partyCode} · {row.partyDisplayName}
+                      </TableCell>
+                      <TableCell>{documentTypeLabel(row.documentType)}</TableCell>
+                      <TableCell className="text-muted-foreground">{row.status}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
           )}
         </section>
 
-        <section className="space-y-3" aria-label="Document preview">
+        <ScrollPanel
+          framed={false}
+          className="space-y-3 pr-1"
+          aria-label="Document preview"
+          role="region"
+        >
           {!selected ? (
             <EmptyState
               title="Select a document"
@@ -473,15 +484,15 @@ export function HistoryDocumentsPopup({
               </Alert>
 
               {detail ? (
-                <div className="space-y-2 text-sm">
+                <div className="space-y-2 rounded-lg border border-border p-3 text-sm tabular-nums">
                   <p>
                     Original amount {formatHistoryMoney(detail.originalAmountMinor)} · Document{" "}
                     {detail.documentStatus} · Correction {detail.correctionStatus}
                     {detail.paymentStatus ? ` · Payment ${detail.paymentStatus}` : ""}
                   </p>
                   <div>
-                    <h4 className="font-medium">Linked activity / audit</h4>
-                    <ul className="space-y-1">
+                    <h4 className="type-card-title">Linked activity / audit</h4>
+                    <ul className="space-y-1 text-muted-foreground">
                       {detail.activity.map((item) => (
                         <li key={`${item.kind}:${item.at}:${item.referenceId ?? ""}`}>
                           {item.at.slice(0, 19)} — {item.label}
@@ -497,7 +508,7 @@ export function HistoryDocumentsPopup({
               ) : null}
 
               {paymentDetail ? (
-                <div className="space-y-1 text-sm">
+                <div className="space-y-1 rounded-lg border border-border p-3 text-sm tabular-nums">
                   <p>
                     Amount {formatHistoryMoney(paymentDetail.amountMinor)} · Allocated{" "}
                     {formatHistoryMoney(paymentDetail.allocatedTotalMinor)} · Unapplied{" "}
@@ -508,7 +519,7 @@ export function HistoryDocumentsPopup({
                   ) : null}
                   {paymentDetail.allocations.length > 0 ? (
                     <div>
-                      <h4 className="font-medium">Allocations</h4>
+                      <h4 className="type-card-title">Allocations</h4>
                       <ul>
                         {paymentDetail.allocations.map((allocation) => (
                           <li key={allocation.allocationId}>
@@ -563,6 +574,7 @@ export function HistoryDocumentsPopup({
                 </Button>
                 <Button
                   type="button"
+                  variant="outline"
                   disabled={!actions.physicalReturn.enabled}
                   title={actions.physicalReturn.enabled ? undefined : actions.physicalReturn.reason}
                   onClick={() => setView({ kind: "returns" })}
@@ -571,6 +583,7 @@ export function HistoryDocumentsPopup({
                 </Button>
                 <Button
                   type="button"
+                  variant="outline"
                   disabled={!actions.correct.enabled}
                   title={actions.correct.reason ?? undefined}
                   onClick={() =>
@@ -585,6 +598,7 @@ export function HistoryDocumentsPopup({
                 </Button>
                 <Button
                   type="button"
+                  variant="outline"
                   disabled={!actions.cancel.enabled}
                   title={actions.cancel.reason ?? undefined}
                   onClick={() => openCorrection("bill_cancellation")}
@@ -593,6 +607,7 @@ export function HistoryDocumentsPopup({
                 </Button>
                 <Button
                   type="button"
+                  variant="outline"
                   disabled={!actions.reversePayment.enabled}
                   title={actions.reversePayment.reason ?? undefined}
                   onClick={() => openCorrection("payment_reversal")}
@@ -610,7 +625,7 @@ export function HistoryDocumentsPopup({
               </div>
             </>
           )}
-        </section>
+        </ScrollPanel>
       </div>
     </div>
   );

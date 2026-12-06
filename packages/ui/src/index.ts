@@ -1,5 +1,12 @@
 export { cn } from "./lib/utils.js";
 
+export {
+  DensityProvider,
+  useDensity,
+  type Density,
+  type DensityProviderProps,
+} from "./components/density.js";
+
 export { Button, buttonVariants, type ButtonProps } from "./components/button.js";
 export { Input, type InputProps } from "./components/input.js";
 export { Label } from "./components/label.js";
@@ -86,6 +93,7 @@ export { EmptyState, type EmptyStateProps } from "./components/empty-state.js";
 export { LoadingState, type LoadingStateProps } from "./components/loading-state.js";
 export { ErrorState, type ErrorStateProps } from "./components/error-state.js";
 export { TableContainer, type TableContainerProps } from "./components/table-container.js";
+export { ScrollPanel, type ScrollPanelProps } from "./components/scroll-panel.js";
 export { BrandMark, type BrandMarkProps } from "./components/brand-mark.js";
 export { SidebarNav, type SidebarNavItem, type SidebarNavProps } from "./components/sidebar-nav.js";
 export { AppHeader, type AppHeaderProps } from "./components/app-header.js";

@@ -17,9 +17,11 @@ import {
   Input,
   Label,
   LoadingState,
+  ScrollPanel,
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableHeader,
   TableRow,
@@ -28,17 +30,11 @@ import {
 import type { FarmerRecord } from "../../../preload/index";
 import { formatMoneyMinor, formatWeightHundredths, newClientId } from "../billing/billing-format";
 import { classifyFinalizeFailure, shouldResolveFinalizeOutcome } from "../billing/finalize-failure";
-import {
-  ReferenceCombobox,
-  type ReferenceOption,
-} from "../billing/ReferenceCombobox";
+import { ReferenceCombobox, type ReferenceOption } from "../billing/ReferenceCombobox";
 import { PrintActions } from "../printing/PrintActions";
 import { isTemporaryParty } from "./buyer-bill-draft";
 import { BillToBillAllocation } from "./BillToBillAllocation";
-import {
-  findObligationForBill,
-  type SettlementMode,
-} from "./bill-to-bill-settlement";
+import { findObligationForBill, type SettlementMode } from "./bill-to-bill-settlement";
 import {
   buildFarmerBillConfirmSummary,
   buildVegetableSummary,
@@ -58,6 +54,7 @@ import {
 import { MISSING_CORRECT_CAPABILITY_MESSAGE } from "./history-documents";
 import { PartyIdentitySelector } from "./PartyIdentitySelector";
 import type { PopupContext } from "./popup-controller";
+import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import { ReturnsPopup } from "./ReturnsPopup";
 
 export type FarmerBillPopupProps = {
@@ -158,10 +155,7 @@ export function FarmerBillPopup({
         ? workingDate
         : customSourceDate || null;
 
-  const selectedRows = useMemo(
-    () => selectedRowsFromIds(rows, selectedIds),
-    [rows, selectedIds],
-  );
+  const selectedRows = useMemo(() => selectedRowsFromIds(rows, selectedIds), [rows, selectedIds]);
   const selectedSummary = useMemo(() => summarizeSelectedLines(selectedRows), [selectedRows]);
   const vegetableSummary = useMemo(
     () =>
@@ -401,7 +395,9 @@ export function FarmerBillPopup({
     if (isTemporaryParty(next)) {
       setInfo(TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE);
     } else if (!next.isActive) {
-      setInfo("This farmer is inactive. Eligible lines may be visible, but issuance stays blocked.");
+      setInfo(
+        "This farmer is inactive. Eligible lines may be visible, but issuance stays blocked.",
+      );
     }
   }
 
@@ -624,7 +620,7 @@ export function FarmerBillPopup({
 
   if (!signedIn || !hostAvailable) {
     return (
-      <div className="space-y-3 p-2">
+      <div className="space-y-3">
         <Alert>
           <AlertTitle>Host session required</AlertTitle>
           <AlertDescription>Connect and sign in before using farmer billing.</AlertDescription>
@@ -635,7 +631,7 @@ export function FarmerBillPopup({
 
   if (!canRead) {
     return (
-      <div className="space-y-3 p-2">
+      <div className="space-y-3">
         <Alert variant="destructive">
           <AlertTitle>Not authorized</AlertTitle>
           <AlertDescription>
@@ -652,9 +648,9 @@ export function FarmerBillPopup({
 
   if (viewMode === "confirm" && confirmSummary && preview) {
     return (
-      <div className="space-y-4 p-2">
+      <div className="space-y-4">
         <header className="space-y-1">
-          <h2 className="text-lg font-semibold">Review farmer bill</h2>
+          <h2 className="type-section">Review farmer bill</h2>
           <p className="text-sm text-muted-foreground">
             Confirm Issue allocates an official F number. No payment is posted.
           </p>
@@ -665,23 +661,65 @@ export function FarmerBillPopup({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
-        <div className="grid gap-2 text-sm md:grid-cols-2">
+        <div className="grid gap-x-4 gap-y-2 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-2">
           <div>
             Farmer: <strong>{confirmSummary.farmerShortCode}</strong> —{" "}
             {confirmSummary.farmerDisplayName}
           </div>
-          <div>Issue date: {confirmSummary.businessDate}</div>
-          <div>Lines: {confirmSummary.lineCount}</div>
-          <div>Weight: {formatWeightHundredths(confirmSummary.totalNetWeightHundredths)}</div>
-          <div>Packages: {confirmSummary.totalPackageCount}</div>
-          <div>Gross: {formatMoneyMinor(confirmSummary.totalSaleAmountMinor)}</div>
-          <div>Commission: {formatMoneyMinor(confirmSummary.totalCommissionMinor)}</div>
           <div>
-            Farmer entitlement: {formatMoneyMinor(confirmSummary.totalFarmerReceivesMinor)}
+            <span className="type-label">Issue date:</span>{" "}
+            <span className="type-figure">{confirmSummary.businessDate}</span>
           </div>
-          <div>Applied advances: {formatMoneyMinor(confirmSummary.appliedAdvancesMinor)}</div>
-          <div>Other settlements: {formatMoneyMinor(confirmSummary.otherSettlementsMinor)}</div>
-          <div>Remaining payable: {formatMoneyMinor(confirmSummary.remainingPayableMinor)}</div>
+          <div>
+            <span className="type-label">Lines:</span>{" "}
+            <span className="type-figure">{confirmSummary.lineCount}</span>
+          </div>
+          <div>
+            <span className="type-label">Weight:</span>{" "}
+            <span className="type-figure">
+              {formatWeightHundredths(confirmSummary.totalNetWeightHundredths)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Packages:</span>{" "}
+            <span className="type-figure">{confirmSummary.totalPackageCount}</span>
+          </div>
+          <div>
+            <span className="type-label">Gross:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(confirmSummary.totalSaleAmountMinor)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Commission:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(confirmSummary.totalCommissionMinor)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Farmer entitlement:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(confirmSummary.totalFarmerReceivesMinor)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Applied advances:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(confirmSummary.appliedAdvancesMinor)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Other settlements:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(confirmSummary.otherSettlementsMinor)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Remaining payable:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(confirmSummary.remainingPayableMinor)}
+            </span>
+          </div>
           <div className="md:col-span-2">
             Original buyer bills:{" "}
             {confirmSummary.traderBillNumbers.length > 0
@@ -714,7 +752,7 @@ export function FarmerBillPopup({
 
   if (viewMode === "pending") {
     return (
-      <div className="space-y-3 p-2">
+      <div className="space-y-3">
         <LoadingState label="Issuing farmer bill…" />
         <p className="text-sm text-muted-foreground">
           Do not start a second issue. Wait for the operation to settle.
@@ -725,7 +763,7 @@ export function FarmerBillPopup({
 
   if (viewMode === "outcome_unknown") {
     return (
-      <div className="space-y-3 p-2">
+      <div className="space-y-3">
         <Alert variant="destructive">
           <AlertTitle>Issuance outcome unknown</AlertTitle>
           <AlertDescription>
@@ -747,7 +785,7 @@ export function FarmerBillPopup({
 
   if (viewMode === "issued" && issuedBill && settlementMode) {
     return (
-      <div className="p-2">
+      <div className={POPUP_VIEW}>
         <BillToBillAllocation
           mode={settlementMode}
           partyKind="farmer"
@@ -774,7 +812,7 @@ export function FarmerBillPopup({
 
   if (viewMode === "issued" && issuedBill && returnsOpen) {
     return (
-      <div className="space-y-4 p-2">
+      <div className={POPUP_VIEW}>
         <ReturnsPopup
           entry={{
             returnMode: "farmer",
@@ -797,9 +835,7 @@ export function FarmerBillPopup({
     const remaining =
       obligationRemainingMinor !== null ? obligationRemainingMinor : remainingFromStatus;
     const settled =
-      remaining !== null
-        ? issuedBill.totalFarmerReceivesMinor - remaining
-        : settledFromStatus;
+      remaining !== null ? issuedBill.totalFarmerReceivesMinor - remaining : settledFromStatus;
     const settlementDisabledReason = !canPay
       ? "Missing payments.pay_farmer (Decision 01 unresolved)."
       : issuedBill.paymentStatus === "fully_paid"
@@ -808,31 +844,51 @@ export function FarmerBillPopup({
           ? TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE
           : null;
     return (
-      <div className="space-y-4 p-2">
-        <header className="grid gap-2 text-sm md:grid-cols-2 lg:grid-cols-4">
+      <div className={POPUP_VIEW}>
+        <header className="grid grid-cols-4 gap-x-4 gap-y-1 rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm">
           <div>
             Farmer: <strong>{issuedBill.farmerShortCode}</strong> — {issuedBill.farmerDisplayName}
           </div>
           <div>
             Farmer Bill No: <strong>{issuedBill.billNumber}</strong>
           </div>
-          <div>Issue date: {issuedBill.businessDate}</div>
+          <div>
+            <span className="type-label">Issue date:</span>{" "}
+            <span className="type-figure">{issuedBill.businessDate}</span>
+          </div>
           <div>
             Covered: {issuedBill.coveredBusinessDateFrom} → {issuedBill.coveredBusinessDateTo}
           </div>
+          <div>Settlement: {settlementLabelFromPaymentStatus(issuedBill.paymentStatus)}</div>
           <div>
-            Settlement: {settlementLabelFromPaymentStatus(issuedBill.paymentStatus)}
-          </div>
-          <div>Gross: {formatMoneyMinor(issuedBill.totalSaleAmountMinor)}</div>
-          <div>Commission: {formatMoneyMinor(issuedBill.totalCommissionMinor)}</div>
-          <div>Entitlement: {formatMoneyMinor(issuedBill.totalFarmerReceivesMinor)}</div>
-          <div>Available advance: {formatMoneyMinor(availableAdvanceMinor)}</div>
-          <div>
-            Settled: {settled === null ? "—" : formatMoneyMinor(settled)}
+            <span className="type-label">Gross:</span>{" "}
+            <span className="type-figure">{formatMoneyMinor(issuedBill.totalSaleAmountMinor)}</span>
           </div>
           <div>
-            Remaining payable:{" "}
-            {remaining === null ? "—" : formatMoneyMinor(remaining)}
+            <span className="type-label">Commission:</span>{" "}
+            <span className="type-figure">{formatMoneyMinor(issuedBill.totalCommissionMinor)}</span>
+          </div>
+          <div>
+            <span className="type-label">Entitlement:</span>{" "}
+            <span className="type-figure">
+              {formatMoneyMinor(issuedBill.totalFarmerReceivesMinor)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Available advance:</span>{" "}
+            <span className="type-figure">{formatMoneyMinor(availableAdvanceMinor)}</span>
+          </div>
+          <div>
+            <span className="type-label">Settled:</span>{" "}
+            <span className="type-figure">
+              {settled === null ? "—" : formatMoneyMinor(settled)}
+            </span>
+          </div>
+          <div>
+            <span className="type-label">Remaining payable:</span>{" "}
+            <span className="type-figure">
+              {remaining === null ? "—" : formatMoneyMinor(remaining)}
+            </span>
           </div>
         </header>
 
@@ -849,167 +905,215 @@ export function FarmerBillPopup({
           </Alert>
         ) : null}
 
-        <div className="overflow-x-auto rounded-md border border-border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Buyer bill</TableHead>
-                <TableHead>Veg</TableHead>
-                <TableHead>kg</TableHead>
-                <TableHead>Price</TableHead>
-                <TableHead>Net price</TableHead>
-                <TableHead>Gross</TableHead>
-                <TableHead>Bags</TableHead>
-                <TableHead>Sale date</TableHead>
-                <TableHead>Commission</TableHead>
-                <TableHead>Net</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {issuedBill.lines.map((line) => (
-                <TableRow key={line.saleLineId}>
-                  <TableCell>{line.traderBillNumber ?? "—"}</TableCell>
-                  <TableCell>
-                    {line.vegetableCode} — {line.vegetableDisplayName}
-                  </TableCell>
-                  <TableCell>{formatWeightHundredths(line.netWeightHundredths)}</TableCell>
-                  <TableCell>{formatMoneyMinor(line.unitPricePerKgMinor)}</TableCell>
-                  <TableCell>{formatNetPrice(line)}</TableCell>
-                  <TableCell>{formatMoneyMinor(line.saleAmountMinor)}</TableCell>
-                  <TableCell>{line.packageCount}</TableCell>
-                  <TableCell>{line.businessDate}</TableCell>
-                  <TableCell>{formatMoneyMinor(line.commissionAmountMinor)}</TableCell>
-                  <TableCell>{formatMoneyMinor(line.farmerReceivesMinor)}</TableCell>
-                </TableRow>
+        <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_18rem]`}>
+          <div className={POPUP_COLUMN}>
+            <TableContainer fill>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Buyer bill</TableHead>
+                    <TableHead>Veg</TableHead>
+                    <TableHead className="text-right">kg</TableHead>
+                    <TableHead className="text-right">Price</TableHead>
+                    <TableHead className="text-right">Net price</TableHead>
+                    <TableHead className="text-right">Gross</TableHead>
+                    <TableHead className="text-right">Bags</TableHead>
+                    <TableHead>Sale date</TableHead>
+                    <TableHead className="text-right">Commission</TableHead>
+                    <TableHead className="text-right">Net</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {issuedBill.lines.map((line) => (
+                    <TableRow key={line.saleLineId}>
+                      <TableCell>{line.traderBillNumber ?? "—"}</TableCell>
+                      <TableCell>
+                        {line.vegetableCode} — {line.vegetableDisplayName}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatWeightHundredths(line.netWeightHundredths)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatMoneyMinor(line.unitPricePerKgMinor)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatNetPrice(line)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatMoneyMinor(line.saleAmountMinor)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{line.packageCount}</TableCell>
+                      <TableCell>{line.businessDate}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatMoneyMinor(line.commissionAmountMinor)}
+                      </TableCell>
+                      <TableCell className="type-figure text-right">
+                        {formatMoneyMinor(line.farmerReceivesMinor)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+
+            {settlementDisabledReason ? (
+              <p className="text-sm text-muted-foreground">{settlementDisabledReason}</p>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={onRequestClose}>
+                Back
+              </Button>
+              <Button
+                type="button"
+                disabled={settlementDisabledReason !== null}
+                onClick={() => setSettlementMode("farmer_payout")}
+              >
+                Pay farmer
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!canPay || Boolean(farmer && isTemporaryParty(farmer))}
+                onClick={() => setSettlementMode("farmer_advance")}
+              >
+                Record advance
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  !canPay ||
+                  availableAdvanceMinor <= 0 ||
+                  issuedBill.paymentStatus === "fully_paid" ||
+                  Boolean(farmer && isTemporaryParty(farmer))
+                }
+                onClick={() => setSettlementMode("farmer_advance_apply")}
+              >
+                Apply advance
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  !canPay ||
+                  !canCheque ||
+                  issuedBill.paymentStatus === "fully_paid" ||
+                  Boolean(farmer && isTemporaryParty(farmer))
+                }
+                onClick={() => setSettlementMode("farmer_cheque")}
+              >
+                Cheque handover
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!canCorrect}
+                title={
+                  canCorrect
+                    ? "Open History (F8), select the linked buyer bill, then Correct for line-level farmer assignment."
+                    : MISSING_CORRECT_CAPABILITY_MESSAGE
+                }
+                onClick={() =>
+                  setError(
+                    canCorrect
+                      ? "Farmer-line correction uses the buyer sale path. Open History (F8), select the linked T bill, then Correct."
+                      : MISSING_CORRECT_CAPABILITY_MESSAGE,
+                  )
+                }
+              >
+                Correction
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setReturnsOpen(true)}>
+                Return
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={verifiedWithFarmer}
+                  onChange={(event) => setVerifiedWithFarmer(event.target.checked)}
+                />
+                Vegetables and quantities verified with the farmer
+              </label>
+              {canPrint && verifiedWithFarmer ? (
+                <PrintActions documentKind="farmer_bill" documentId={issuedBill.id} />
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {canPrint
+                    ? "Confirm farmer verification before the first print."
+                    : "Print capability is required to print this bill."}
+                </p>
+              )}
+            </div>
+          </div>
+          <ScrollPanel framed={false} className="space-y-3">
+            <section
+              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
+              aria-label="Vegetable summary"
+            >
+              <h3 className="type-card-title">Vegetable summary</h3>
+              {vegetableSummary.map((row) => (
+                <p key={row.vegetableCode}>
+                  {row.vegetableDisplayName}: {formatWeightHundredths(row.totalNetWeightHundredths)}{" "}
+                  · Bags {row.totalPackageCount}
+                </p>
               ))}
-            </TableBody>
-          </Table>
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          <section className="space-y-1 text-sm" aria-label="Vegetable summary">
-            <h3 className="font-semibold">Vegetable summary</h3>
-            {vegetableSummary.map((row) => (
-              <p key={row.vegetableCode}>
-                {row.vegetableDisplayName}: {formatWeightHundredths(row.totalNetWeightHundredths)}{" "}
-                · Bags {row.totalPackageCount}
+            </section>
+            <section
+              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
+              aria-label="Farmer financial summary"
+            >
+              <h3 className="type-card-title">Farmer financial summary</h3>
+              <p>
+                <span className="type-label">Gross vegetable value:</span>{" "}
+                <span className="type-figure">
+                  {formatMoneyMinor(issuedBill.totalSaleAmountMinor)}
+                </span>
               </p>
-            ))}
-          </section>
-          <section className="space-y-1 text-sm" aria-label="Farmer financial summary">
-            <h3 className="font-semibold">Farmer financial summary</h3>
-            <p>Gross vegetable value: {formatMoneyMinor(issuedBill.totalSaleAmountMinor)}</p>
-            <p>Commission: {formatMoneyMinor(issuedBill.totalCommissionMinor)}</p>
-            <p>Farmer entitlement: {formatMoneyMinor(issuedBill.totalFarmerReceivesMinor)}</p>
-            <p>Available advance: {formatMoneyMinor(availableAdvanceMinor)}</p>
-            <p>Other settlements: {settled === null ? "—" : formatMoneyMinor(settled)}</p>
-            <p>
-              Remaining payable: {remaining === null ? "—" : formatMoneyMinor(remaining)}
-            </p>
-          </section>
-        </div>
-
-        {settlementDisabledReason ? (
-          <p className="text-sm text-muted-foreground">{settlementDisabledReason}</p>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            disabled={settlementDisabledReason !== null}
-            onClick={() => setSettlementMode("farmer_payout")}
-          >
-            Pay farmer
-          </Button>
-          <Button
-            type="button"
-            disabled={!canPay || Boolean(farmer && isTemporaryParty(farmer))}
-            onClick={() => setSettlementMode("farmer_advance")}
-          >
-            Record advance
-          </Button>
-          <Button
-            type="button"
-            disabled={
-              !canPay ||
-              availableAdvanceMinor <= 0 ||
-              issuedBill.paymentStatus === "fully_paid" ||
-              Boolean(farmer && isTemporaryParty(farmer))
-            }
-            onClick={() => setSettlementMode("farmer_advance_apply")}
-          >
-            Apply advance
-          </Button>
-          <Button
-            type="button"
-            disabled={
-              !canPay ||
-              !canCheque ||
-              issuedBill.paymentStatus === "fully_paid" ||
-              Boolean(farmer && isTemporaryParty(farmer))
-            }
-            onClick={() => setSettlementMode("farmer_cheque")}
-          >
-            Cheque handover
-          </Button>
-          <Button
-            type="button"
-            disabled={!canCorrect}
-            title={
-              canCorrect
-                ? "Open History (F8), select the linked buyer bill, then Correct for line-level farmer assignment."
-                : MISSING_CORRECT_CAPABILITY_MESSAGE
-            }
-            onClick={() =>
-              setError(
-                canCorrect
-                  ? "Farmer-line correction uses the buyer sale path. Open History (F8), select the linked T bill, then Correct."
-                  : MISSING_CORRECT_CAPABILITY_MESSAGE,
-              )
-            }
-          >
-            Correction
-          </Button>
-          <Button type="button" onClick={() => setReturnsOpen(true)}>
-            Return
-          </Button>
-        </div>
-
-        <div className="space-y-2">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={verifiedWithFarmer}
-              onChange={(event) => setVerifiedWithFarmer(event.target.checked)}
-            />
-            Vegetables and quantities verified with the farmer
-          </label>
-          {canPrint && verifiedWithFarmer ? (
-            <PrintActions documentKind="farmer_bill" documentId={issuedBill.id} />
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {canPrint
-                ? "Confirm farmer verification before the first print."
-                : "Print capability is required to print this bill."}
-            </p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" onClick={onRequestClose}>
-            Back
-          </Button>
+              <p>
+                <span className="type-label">Commission:</span>{" "}
+                <span className="type-figure">
+                  {formatMoneyMinor(issuedBill.totalCommissionMinor)}
+                </span>
+              </p>
+              <p>
+                <span className="type-label">Farmer entitlement:</span>{" "}
+                <span className="type-figure">
+                  {formatMoneyMinor(issuedBill.totalFarmerReceivesMinor)}
+                </span>
+              </p>
+              <p>
+                <span className="type-label">Available advance:</span>{" "}
+                <span className="type-figure">{formatMoneyMinor(availableAdvanceMinor)}</span>
+              </p>
+              <p>
+                <span className="type-label">Other settlements:</span>{" "}
+                <span className="type-figure">
+                  {settled === null ? "—" : formatMoneyMinor(settled)}
+                </span>
+              </p>
+              <p className="border-t border-border pt-1.5">
+                <span className="type-label">Remaining payable:</span>{" "}
+                <span className="type-total">
+                  {remaining === null ? "—" : formatMoneyMinor(remaining)}
+                </span>
+              </p>
+            </section>
+          </ScrollPanel>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4 p-2" onKeyDown={onTableKeyDown}>
+    <div className={POPUP_VIEW} onKeyDown={onTableKeyDown}>
       <header className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-2 md:col-span-2">
           <Label htmlFor={`${baseId}-farmer`}>Farmer</Label>
           {farmer ? (
-            <div className="rounded-md border border-border px-3 py-2 text-sm">
+            <div className="rounded-md border border-accent-primary/30 bg-bg-selected px-3 py-2 text-sm">
               <strong>{farmer.shortCode}</strong> — {farmer.displayName}
               {isTemporaryParty(farmer) ? " (Temporary)" : null}
               {!farmer.isActive ? " (Inactive)" : null}
@@ -1060,7 +1164,7 @@ export function FarmerBillPopup({
           <Label htmlFor={`${baseId}-source-date`}>Source date</Label>
           <select
             id={`${baseId}-source-date`}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+            className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
             disabled={mutationsBlocked || !farmer}
             value={dateFilterMode}
             onChange={(event) => {
@@ -1088,11 +1192,11 @@ export function FarmerBillPopup({
             />
           ) : null}
         </div>
-        <div className="space-y-1 text-sm">
-          <p className="text-xs text-muted-foreground">Farmer Bill No</p>
-          <p className="font-medium">Not Issued — Locked</p>
-          <p className="text-xs text-muted-foreground">Total weight</p>
-          <p className="font-medium">
+        <div className="grid grid-cols-2 gap-x-3 text-sm">
+          <p className="type-label">Farmer Bill No</p>
+          <p className="type-label">Total weight</p>
+          <p className="type-value">Not Issued — Locked</p>
+          <p className="type-figure">
             {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)}
           </p>
         </div>
@@ -1111,178 +1215,223 @@ export function FarmerBillPopup({
         </Alert>
       ) : null}
 
-      <div
-        className="overflow-x-auto rounded-md border border-border"
-        tabIndex={0}
-        role="grid"
-        aria-label="Eligible farmer source lines"
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Select</TableHead>
-              <TableHead>Buyer</TableHead>
-              <TableHead>Veg</TableHead>
-              <TableHead>kg</TableHead>
-              <TableHead>Price</TableHead>
-              <TableHead>Net price</TableHead>
-              <TableHead>Gross</TableHead>
-              <TableHead>Bags</TableHead>
-              <TableHead>Original buyer bill</TableHead>
-              <TableHead>Sale date</TableHead>
-              <TableHead>Commission</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={11} className="text-sm text-muted-foreground">
-                  {farmer
-                    ? "No eligible unbilled source lines for this filter."
-                    : "Select a farmer to load eligible source lines."}
-                </TableCell>
-              </TableRow>
-            ) : (
-              rows.map((row, index) => {
-                const checked = selectedIds.has(row.saleLineId);
-                const focused = index === focusIndex;
-                return (
-                  <TableRow
-                    key={row.saleLineId}
-                    data-focused={focused ? "true" : undefined}
-                    className={focused ? "bg-muted/40" : undefined}
-                    onClick={() => setFocusIndex(index)}
-                  >
-                    <TableCell>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={mutationsBlocked || row.inclusionStatus !== "unbilled"}
-                        onChange={() => toggleRow(row.saleLineId)}
-                        aria-label={`Select source ${row.saleLineId}`}
-                      />
+      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_18rem]`}>
+        <div className={POPUP_COLUMN}>
+          <div
+            className="flex min-h-0 flex-1 flex-col overflow-auto rounded-lg border border-border bg-bg-surface"
+            tabIndex={0}
+            role="grid"
+            aria-label="Eligible farmer source lines"
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Select</TableHead>
+                  <TableHead>Buyer</TableHead>
+                  <TableHead>Veg</TableHead>
+                  <TableHead className="text-right">kg</TableHead>
+                  <TableHead className="text-right">Price</TableHead>
+                  <TableHead className="text-right">Net price</TableHead>
+                  <TableHead className="text-right">Gross</TableHead>
+                  <TableHead className="text-right">Bags</TableHead>
+                  <TableHead>Original buyer bill</TableHead>
+                  <TableHead>Sale date</TableHead>
+                  <TableHead className="text-right">Commission</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={11} className="text-sm text-muted-foreground">
+                      {farmer
+                        ? "No eligible unbilled source lines for this filter."
+                        : "Select a farmer to load eligible source lines."}
                     </TableCell>
-                    <TableCell>{row.traderDisplayName}</TableCell>
-                    <TableCell>
-                      {row.vegetableCode} — {row.vegetableDisplayName}
-                    </TableCell>
-                    <TableCell>{formatWeightHundredths(row.netWeightHundredths)}</TableCell>
-                    <TableCell>{formatMoneyMinor(row.unitPricePerKgMinor)}</TableCell>
-                    <TableCell>{formatNetPrice(row)}</TableCell>
-                    <TableCell>{formatMoneyMinor(row.saleAmountMinor)}</TableCell>
-                    <TableCell>{row.packageCount}</TableCell>
-                    <TableCell>{row.traderBillNumber ?? "—"}</TableCell>
-                    <TableCell>{row.businessDate}</TableCell>
-                    <TableCell>{formatMoneyMinor(row.commissionAmountMinor)}</TableCell>
                   </TableRow>
-                );
-              })
-            )}
-          </TableBody>
-        </Table>
-      </div>
+                ) : (
+                  rows.map((row, index) => {
+                    const checked = selectedIds.has(row.saleLineId);
+                    const focused = index === focusIndex;
+                    return (
+                      <TableRow
+                        key={row.saleLineId}
+                        data-focused={focused ? "true" : undefined}
+                        className={focused ? "bg-bg-selected" : undefined}
+                        onClick={() => setFocusIndex(index)}
+                      >
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={mutationsBlocked || row.inclusionStatus !== "unbilled"}
+                            onChange={() => toggleRow(row.saleLineId)}
+                            aria-label={`Select source ${row.saleLineId}`}
+                          />
+                        </TableCell>
+                        <TableCell>{row.traderDisplayName}</TableCell>
+                        <TableCell>
+                          {row.vegetableCode} — {row.vegetableDisplayName}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatWeightHundredths(row.netWeightHundredths)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatMoneyMinor(row.unitPricePerKgMinor)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatNetPrice(row)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatMoneyMinor(row.saleAmountMinor)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {row.packageCount}
+                        </TableCell>
+                        <TableCell>{row.traderBillNumber ?? "—"}</TableCell>
+                        <TableCell>{row.businessDate}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatMoneyMinor(row.commissionAmountMinor)}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
 
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={mutationsBlocked || rows.length === 0}
-          onClick={selectAllUnbilled}
-        >
-          Select all unbilled
-        </Button>
-        <span className="self-center text-sm text-muted-foreground">
-          Selected {selectedSummary.lineCount} ·{" "}
-          {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)} · Entitlement{" "}
-          {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
-        </span>
-      </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={mutationsBlocked || rows.length === 0}
+              onClick={selectAllUnbilled}
+            >
+              Select all unbilled
+            </Button>
+            <span className="self-center text-sm text-muted-foreground">
+              Selected {selectedSummary.lineCount} ·{" "}
+              {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)} · Entitlement{" "}
+              {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
+            </span>
+          </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <section className="space-y-1 text-sm" aria-label="Vegetable summary">
-          <h3 className="font-semibold">Vegetable summary</h3>
-          {vegetableSummary.length === 0 ? (
-            <p className="text-muted-foreground">No selected lines.</p>
-          ) : (
-            vegetableSummary.map((row) => (
-              <p key={row.vegetableCode}>
-                {row.vegetableDisplayName}: {formatWeightHundredths(row.totalNetWeightHundredths)}{" "}
-                · Bags {row.totalPackageCount}
+          {reviewSourceOpen ? (
+            <Alert>
+              <AlertTitle>Selected source references</AlertTitle>
+              <AlertDescription>
+                {selectedRows.length === 0
+                  ? "No lines selected."
+                  : selectedRows
+                      .map(
+                        (row) =>
+                          `${row.traderBillNumber ?? "—"} · ${row.vegetableCode} · ${row.businessDate} · ${formatMoneyMinor(row.farmerReceivesMinor)}`,
+                      )
+                      .join(" | ")}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={onRequestClose}>
+              Back
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={mutationsBlocked || selectedIds.size === 0}
+              onClick={clearSelection}
+            >
+              Remove Selection
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={selectedIds.size === 0}
+              onClick={() => setReviewSourceOpen((open) => !open)}
+            >
+              Review Source
+            </Button>
+            <Button
+              type="button"
+              disabled={mutationsBlocked || !canIssue || selectedIds.size === 0}
+              onClick={() => void beginReview()}
+            >
+              Issue Bill
+            </Button>
+            <Button type="button" variant="outline" disabled title="Issue the bill before printing">
+              Print
+            </Button>
+          </div>
+        </div>
+        <ScrollPanel framed={false}>
+          <div className="space-y-3">
+            <section
+              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
+              aria-label="Vegetable summary"
+            >
+              <h3 className="type-card-title">Vegetable summary</h3>
+              {vegetableSummary.length === 0 ? (
+                <p className="text-muted-foreground">No selected lines.</p>
+              ) : (
+                vegetableSummary.map((row) => (
+                  <p key={row.vegetableCode}>
+                    {row.vegetableDisplayName}:{" "}
+                    {formatWeightHundredths(row.totalNetWeightHundredths)} · Bags{" "}
+                    {row.totalPackageCount}
+                  </p>
+                ))
+              )}
+              <p>
+                Total bags: {vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0)}
               </p>
-            ))
-          )}
-          <p>
-            Total bags:{" "}
-            {vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0)}
-          </p>
-        </section>
-        <section className="space-y-1 text-sm" aria-label="Farmer financial summary">
-          <h3 className="font-semibold">Farmer financial summary</h3>
-          <p>Gross vegetable value: {formatMoneyMinor(selectedSummary.totalSaleAmountMinor)}</p>
-          <p>Commission: {formatMoneyMinor(selectedSummary.totalCommissionMinor)}</p>
-          <p>
-            Farmer entitlement: {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
-          </p>
-          <p>Applied advances: {formatMoneyMinor(0)}</p>
-          <p>Other settlements: {formatMoneyMinor(0)}</p>
-          <p>
-            Remaining payable: {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
-          </p>
-        </section>
-      </div>
+            </section>
+            <section
+              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
+              aria-label="Farmer financial summary"
+            >
+              <h3 className="type-card-title">Farmer financial summary</h3>
+              <p>
+                <span className="type-label">Gross vegetable value:</span>{" "}
+                <span className="type-figure">
+                  {formatMoneyMinor(selectedSummary.totalSaleAmountMinor)}
+                </span>
+              </p>
+              <p>
+                <span className="type-label">Commission:</span>{" "}
+                <span className="type-figure">
+                  {formatMoneyMinor(selectedSummary.totalCommissionMinor)}
+                </span>
+              </p>
+              <p>
+                <span className="type-label">Farmer entitlement:</span>{" "}
+                <span className="type-figure">
+                  {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
+                </span>
+              </p>
+              <p>
+                <span className="type-label">Applied advances:</span>{" "}
+                <span className="type-figure">{formatMoneyMinor(0)}</span>
+              </p>
+              <p>
+                <span className="type-label">Other settlements:</span>{" "}
+                <span className="type-figure">{formatMoneyMinor(0)}</span>
+              </p>
+              <p className="border-t border-border pt-1.5">
+                <span className="type-label">Remaining payable:</span>{" "}
+                <span className="type-total">
+                  {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
+                </span>
+              </p>
+            </section>
+          </div>
 
-      <div className="space-y-2 rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
-        <p>Today&apos;s Payment: Deferred until Phase 43H</p>
-        <p>Payment Method: Deferred until Phase 43H</p>
-        <p>Post-Payment Balance: Deferred until Phase 43H</p>
-      </div>
-
-      {reviewSourceOpen ? (
-        <Alert>
-          <AlertTitle>Selected source references</AlertTitle>
-          <AlertDescription>
-            {selectedRows.length === 0
-              ? "No lines selected."
-              : selectedRows
-                  .map(
-                    (row) =>
-                      `${row.traderBillNumber ?? "—"} · ${row.vegetableCode} · ${row.businessDate} · ${formatMoneyMinor(row.farmerReceivesMinor)}`,
-                  )
-                  .join(" | ")}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" onClick={onRequestClose}>
-          Back
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={mutationsBlocked || selectedIds.size === 0}
-          onClick={clearSelection}
-        >
-          Remove Selection
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={selectedIds.size === 0}
-          onClick={() => setReviewSourceOpen((open) => !open)}
-        >
-          Review Source
-        </Button>
-        <Button
-          type="button"
-          disabled={mutationsBlocked || !canIssue || selectedIds.size === 0}
-          onClick={() => void beginReview()}
-        >
-          Issue Bill
-        </Button>
-        <Button type="button" variant="outline" disabled title="Issue the bill before printing">
-          Print
-        </Button>
+          <div className="space-y-2 rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
+            <p>Today&apos;s Payment: Deferred until Phase 43H</p>
+            <p>Payment Method: Deferred until Phase 43H</p>
+            <p>Post-Payment Balance: Deferred until Phase 43H</p>
+          </div>
+        </ScrollPanel>
       </div>
     </div>
   );

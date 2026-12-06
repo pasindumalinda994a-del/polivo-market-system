@@ -137,6 +137,76 @@
   --shadow-lg: var(--shadow-lg);
 }
 
+/* Typography roles for dense desktop surfaces (ui-context type scale, one step down). */
+@utility type-section {
+  font-size: 1.125rem;
+  line-height: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+@utility type-card-title {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+@utility type-label {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+@utility type-meta {
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+@utility type-value {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+@utility type-figure {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+@utility type-total {
+  font-size: 1.375rem;
+  line-height: 1.875rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+@utility type-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.75rem;
+  height: 1.125rem;
+  padding-inline: 0.25rem;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--state-neutral-bg);
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 @layer base {
   *,
   *::before,
@@ -163,6 +233,13 @@
   :focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
+  }
+
+  select:focus-visible,
+  textarea:focus-visible,
+  input:not([type="checkbox"], [type="radio"]):focus-visible {
+    outline-width: 1.5px;
+    outline-offset: 1px;
   }
 
   .font-sinhala {

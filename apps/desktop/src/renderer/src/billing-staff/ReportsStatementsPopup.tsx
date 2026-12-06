@@ -18,12 +18,18 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableHeader,
   TableRow,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@polivo/ui";
 
 import { AccountStatementPanel } from "../AccountStatementPanel";
+import { POPUP_VIEW } from "./popup-layout";
 import {
   expenseConfirmAllowed,
   filtersMatch,
@@ -80,6 +86,8 @@ function metricText(metrics: Record<string, number | null>): string {
     .join(", ");
 }
 
+type ReportsTab = "report" | "statement" | "expense";
+
 export function ReportsStatementsPopup({
   canViewReports,
   canExport,
@@ -108,6 +116,10 @@ export function ReportsStatementsPopup({
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseMethod, setExpenseMethod] = useState<"cash" | "bank_transfer">("cash");
   const [expenseMessage, setExpenseMessage] = useState<string | null>(null);
+  const statementAvailable = Boolean(canViewAccounts && partyId && statementPartyKind);
+  const [tab, setTab] = useState<ReportsTab>(() =>
+    !canViewReports && statementAvailable ? "statement" : "report",
+  );
 
   useEffect(() => {
     if (!canViewReports || !hostAvailable || !signedIn) return;
@@ -236,280 +248,313 @@ export function ReportsStatementsPopup({
   const supports = new Set(selected?.supportedFilters ?? []);
 
   return (
-    <div className="flex max-h-[85vh] flex-col gap-4 overflow-auto p-1">
+    <Tabs value={tab} onValueChange={(value) => setTab(value as ReportsTab)} className={POPUP_VIEW}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Reports and statements</h2>
+          <h2 className="type-section">Reports and statements</h2>
           <p className="text-sm text-muted-foreground">
             Local stall service. The dashboard stays open behind this popup.
           </p>
         </div>
-        <Button type="button" variant="outline" onClick={onRequestClose}>
-          Close
-        </Button>
+        <div className="flex items-center gap-3">
+          <TabsList>
+            <TabsTrigger value="report">Report</TabsTrigger>
+            {statementAvailable ? <TabsTrigger value="statement">Statement</TabsTrigger> : null}
+            <TabsTrigger value="expense">Daily expense</TabsTrigger>
+          </TabsList>
+          <Button type="button" variant="outline" onClick={onRequestClose}>
+            Close
+          </Button>
+        </div>
       </div>
 
-      {!canViewReports ? (
-        <EmptyState
-          title="No authorized reports"
-          description="This session can open statements when account viewing is allowed. Financial report totals stay hidden without reports.view_financial."
-        />
-      ) : (
-        <>
-          <div className="grid gap-3 md:grid-cols-2">
-            <div>
-              <Label htmlFor="layout-q-report">Report</Label>
-              <Select
-                value={draft.reportType}
-                onValueChange={(value) => patch({ reportType: value })}
+      <TabsContent
+        value="report"
+        forceMount
+        className={`${POPUP_VIEW} mt-0 data-[state=inactive]:hidden`}
+      >
+        {!canViewReports ? (
+          <EmptyState
+            title="No authorized reports"
+            description="This session can open statements when account viewing is allowed. Financial report totals stay hidden without reports.view_financial."
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-4 gap-3">
+              <div className="col-span-2">
+                <Label htmlFor="layout-q-report">Report</Label>
+                <Select
+                  value={draft.reportType}
+                  onValueChange={(value) => patch({ reportType: value })}
+                >
+                  <SelectTrigger id="layout-q-report">
+                    <SelectValue placeholder="Select a report" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {catalog.map((item) => (
+                      <SelectItem key={item.reportType} value={item.reportType}>
+                        {reportGroupLabel(item.reportType)} — {item.title}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {selected?.dateModel === "outstanding_as_of" ? (
+                <div>
+                  <Label htmlFor="layout-q-asof">As of</Label>
+                  <Input
+                    id="layout-q-asof"
+                    type="date"
+                    value={draft.asOfBusinessDate}
+                    onChange={(event) => patch({ asOfBusinessDate: event.target.value })}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <Label htmlFor="layout-q-from">From</Label>
+                    <Input
+                      id="layout-q-from"
+                      type="date"
+                      value={draft.fromBusinessDate}
+                      onChange={(event) => patch({ fromBusinessDate: event.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="layout-q-to">To</Label>
+                    <Input
+                      id="layout-q-to"
+                      type="date"
+                      value={draft.toBusinessDate}
+                      onChange={(event) => patch({ toBusinessDate: event.target.value })}
+                    />
+                  </div>
+                </>
+              )}
+              {supports.has("buyerId") ? (
+                <div>
+                  <Label htmlFor="layout-q-buyer">Buyer</Label>
+                  <Input
+                    id="layout-q-buyer"
+                    value={draft.buyerId}
+                    onChange={(event) => patch({ buyerId: event.target.value })}
+                  />
+                </div>
+              ) : null}
+              {supports.has("farmerId") ? (
+                <div>
+                  <Label htmlFor="layout-q-farmer">Farmer</Label>
+                  <Input
+                    id="layout-q-farmer"
+                    value={draft.farmerId}
+                    onChange={(event) => patch({ farmerId: event.target.value })}
+                  />
+                </div>
+              ) : null}
+              {supports.has("vegetableId") ? (
+                <div>
+                  <Label htmlFor="layout-q-vegetable">Vegetable</Label>
+                  <Input
+                    id="layout-q-vegetable"
+                    value={draft.vegetableId}
+                    onChange={(event) => patch({ vegetableId: event.target.value })}
+                  />
+                </div>
+              ) : null}
+            </div>
+            <p className="type-meta">
+              Source: Local stall service. Cutoff:{" "}
+              {report?.snapshot.recordingCutoffAt ?? "Not applied"}. Result: {status}.
+            </p>
+            {selected?.description ? (
+              <p className="text-sm text-muted-foreground">{selected.description}</p>
+            ) : null}
+            {report?.limitations.map((line) => (
+              <p key={line} className="text-sm text-muted-foreground">
+                {line}
+              </p>
+            ))}
+            {loading ? <LoadingState label="Loading report" /> : null}
+            {failed && error ? (
+              <ErrorState title="Report query failed" description={error} />
+            ) : null}
+            {report && !failed && report.rows.length === 0 ? (
+              <EmptyState
+                title={
+                  report.emptyReason === "no_activity"
+                    ? "No matching committed records"
+                    : "Report unavailable"
+                }
+                description={report.limitations[0] ?? "No rows were returned."}
+              />
+            ) : null}
+            {report && report.rows.length > 0 ? (
+              <TableContainer fill>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Description</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead>Values</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {report.rows.map((row) => (
+                      <TableRow key={row.rowId}>
+                        <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
+                          {row.businessDate ?? ""}
+                        </TableCell>
+                        <TableCell className="font-medium">{row.label}</TableCell>
+                        <TableCell>
+                          {row.sourceRef ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setSelectedRef(row.sourceRef)}
+                            >
+                              {row.sourceRef}
+                            </Button>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="tabular-nums">
+                          {metricText(row.metrics)}
+                          {row.notes ? ` ${row.notes}` : ""}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            ) : null}
+            {selectedRef ? <p className="text-sm">Selected source: {selectedRef}</p> : null}
+            {report ? (
+              <p className="rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm font-medium tabular-nums">
+                Summary: {metricText(report.summary) || "No numeric summary"}. Rows:{" "}
+                {report.rowCountEstimate ?? report.rows.length}.
+              </p>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={resetFilters}>
+                Reset
+              </Button>
+              <Button type="button" onClick={() => void applyReport()} disabled={loading}>
+                Apply
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!exportAllowed}
+                onClick={() => void exportReport("pdf")}
               >
-                <SelectTrigger id="layout-q-report">
-                  <SelectValue placeholder="Select a report" />
+                Print
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!exportAllowed}
+                onClick={() => void exportReport("csv")}
+              >
+                Export
+              </Button>
+            </div>
+          </>
+        )}
+      </TabsContent>
+
+      {canViewAccounts && partyId && statementPartyKind ? (
+        <TabsContent
+          value="statement"
+          forceMount
+          className={`${POPUP_VIEW} mt-0 data-[state=inactive]:hidden`}
+        >
+          <AccountStatementPanel
+            fill
+            partyKind={statementPartyKind}
+            partyId={partyId}
+            partyLabel={statementPartyKind === "farmer" ? "Farmer" : "Buyer"}
+            hostAvailable={hostAvailable}
+            signedIn={signedIn}
+            canView={canViewAccounts}
+            staffKey={staffKey}
+            onClose={onRequestClose}
+          />
+        </TabsContent>
+      ) : null}
+
+      <TabsContent
+        value="expense"
+        forceMount
+        className={`${POPUP_VIEW} mt-0 data-[state=inactive]:hidden`}
+      >
+        <section className="rounded-lg border border-border p-4">
+          <h3 className="type-card-title">Daily expense entry</h3>
+          <p className="text-sm text-muted-foreground">
+            Confirm and Save stays disabled. Report viewing does not grant expense posting.
+          </p>
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <div>
+              <Label htmlFor="expense-date">Date</Label>
+              <Input
+                id="expense-date"
+                type="date"
+                value={expenseDate}
+                onChange={(event) => setExpenseDate(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="expense-description">Description</Label>
+              <Input
+                id="expense-description"
+                value={expenseDescription}
+                onChange={(event) => setExpenseDescription(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="expense-amount">Amount (Rs.)</Label>
+              <Input
+                id="expense-amount"
+                value={expenseAmount}
+                onChange={(event) => setExpenseAmount(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="expense-method">Payment method</Label>
+              <Select
+                value={expenseMethod}
+                onValueChange={(value) => setExpenseMethod(value as "cash" | "bank_transfer")}
+              >
+                <SelectTrigger id="expense-method">
+                  <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {catalog.map((item) => (
-                    <SelectItem key={item.reportType} value={item.reportType}>
-                      {reportGroupLabel(item.reportType)} — {item.title}
-                    </SelectItem>
-                  ))}
+                  <SelectItem value="cash">Cash</SelectItem>
+                  <SelectItem value="bank_transfer">Bank transfer</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-            {selected?.dateModel === "outstanding_as_of" ? (
-              <div>
-                <Label htmlFor="layout-q-asof">As of</Label>
-                <Input
-                  id="layout-q-asof"
-                  type="date"
-                  value={draft.asOfBusinessDate}
-                  onChange={(event) => patch({ asOfBusinessDate: event.target.value })}
-                />
-              </div>
-            ) : (
-              <>
-                <div>
-                  <Label htmlFor="layout-q-from">From</Label>
-                  <Input
-                    id="layout-q-from"
-                    type="date"
-                    value={draft.fromBusinessDate}
-                    onChange={(event) => patch({ fromBusinessDate: event.target.value })}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="layout-q-to">To</Label>
-                  <Input
-                    id="layout-q-to"
-                    type="date"
-                    value={draft.toBusinessDate}
-                    onChange={(event) => patch({ toBusinessDate: event.target.value })}
-                  />
-                </div>
-              </>
-            )}
-            {supports.has("buyerId") ? (
-              <div>
-                <Label htmlFor="layout-q-buyer">Buyer</Label>
-                <Input
-                  id="layout-q-buyer"
-                  value={draft.buyerId}
-                  onChange={(event) => patch({ buyerId: event.target.value })}
-                />
-              </div>
-            ) : null}
-            {supports.has("farmerId") ? (
-              <div>
-                <Label htmlFor="layout-q-farmer">Farmer</Label>
-                <Input
-                  id="layout-q-farmer"
-                  value={draft.farmerId}
-                  onChange={(event) => patch({ farmerId: event.target.value })}
-                />
-              </div>
-            ) : null}
-            {supports.has("vegetableId") ? (
-              <div>
-                <Label htmlFor="layout-q-vegetable">Vegetable</Label>
-                <Input
-                  id="layout-q-vegetable"
-                  value={draft.vegetableId}
-                  onChange={(event) => patch({ vegetableId: event.target.value })}
-                />
-              </div>
-            ) : null}
           </div>
-          <p className="text-sm">
-            Source: Local stall service. Cutoff:{" "}
-            {report?.snapshot.recordingCutoffAt ?? "Not applied"}. Result: {status}.
-          </p>
-          {selected?.description ? (
-            <p className="text-sm text-muted-foreground">{selected.description}</p>
+          {expenseMessage ? (
+            <Alert className="mt-3">
+              <AlertTitle>Accounting status: Blocked</AlertTitle>
+              <AlertDescription>{expenseMessage}</AlertDescription>
+            </Alert>
           ) : null}
-          {report?.limitations.map((line) => (
-            <p key={line} className="text-sm">
-              {line}
-            </p>
-          ))}
-          {loading ? <LoadingState label="Loading report" /> : null}
-          {failed && error ? <ErrorState title="Report query failed" description={error} /> : null}
-          {report && !failed && report.rows.length === 0 ? (
-            <EmptyState
-              title={
-                report.emptyReason === "no_activity"
-                  ? "No matching committed records"
-                  : "Report unavailable"
-              }
-              description={report.limitations[0] ?? "No rows were returned."}
-            />
-          ) : null}
-          {report && report.rows.length > 0 ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Description</TableHead>
-                  <TableHead>Reference</TableHead>
-                  <TableHead>Values</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {report.rows.map((row) => (
-                  <TableRow key={row.rowId}>
-                    <TableCell>{row.businessDate ?? ""}</TableCell>
-                    <TableCell>{row.label}</TableCell>
-                    <TableCell>
-                      {row.sourceRef ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => setSelectedRef(row.sourceRef)}
-                        >
-                          {row.sourceRef}
-                        </Button>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>
-                      {metricText(row.metrics)}
-                      {row.notes ? ` ${row.notes}` : ""}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          ) : null}
-          {selectedRef ? <p className="text-sm">Selected source: {selectedRef}</p> : null}
-          {report ? (
-            <p className="text-sm">
-              Summary: {metricText(report.summary) || "No numeric summary"}. Rows:{" "}
-              {report.rowCountEstimate ?? report.rows.length}.
-            </p>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={resetFilters}>
-              Reset
-            </Button>
-            <Button type="button" onClick={() => void applyReport()} disabled={loading}>
-              Apply
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="outline" onClick={() => void previewExpense()}>
+              Preview
             </Button>
             <Button
               type="button"
-              variant="outline"
-              disabled={!exportAllowed}
-              onClick={() => void exportReport("pdf")}
+              disabled={expenseConfirmAllowed()}
+              title="Expense posting is blocked until Decisions 01 and 07 are approved."
             >
-              Print
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={!exportAllowed}
-              onClick={() => void exportReport("csv")}
-            >
-              Export
+              Confirm and Save
             </Button>
           </div>
-        </>
-      )}
-
-      {canViewAccounts && partyId && statementPartyKind ? (
-        <AccountStatementPanel
-          partyKind={statementPartyKind}
-          partyId={partyId}
-          partyLabel={statementPartyKind === "farmer" ? "Farmer" : "Buyer"}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canView={canViewAccounts}
-          staffKey={staffKey}
-          onClose={onRequestClose}
-        />
-      ) : null}
-
-      <section className="rounded-md border p-3">
-        <h3 className="font-semibold">Daily expense entry</h3>
-        <p className="text-sm text-muted-foreground">
-          Confirm and Save stays disabled. Report viewing does not grant expense posting.
-        </p>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
-          <div>
-            <Label htmlFor="expense-date">Date</Label>
-            <Input
-              id="expense-date"
-              type="date"
-              value={expenseDate}
-              onChange={(event) => setExpenseDate(event.target.value)}
-            />
-          </div>
-          <div>
-            <Label htmlFor="expense-description">Description</Label>
-            <Input
-              id="expense-description"
-              value={expenseDescription}
-              onChange={(event) => setExpenseDescription(event.target.value)}
-            />
-          </div>
-          <div>
-            <Label htmlFor="expense-amount">Amount (Rs.)</Label>
-            <Input
-              id="expense-amount"
-              value={expenseAmount}
-              onChange={(event) => setExpenseAmount(event.target.value)}
-            />
-          </div>
-          <div>
-            <Label htmlFor="expense-method">Payment method</Label>
-            <Select
-              value={expenseMethod}
-              onValueChange={(value) => setExpenseMethod(value as "cash" | "bank_transfer")}
-            >
-              <SelectTrigger id="expense-method">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="cash">Cash</SelectItem>
-                <SelectItem value="bank_transfer">Bank transfer</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        {expenseMessage ? (
-          <Alert className="mt-3">
-            <AlertTitle>Accounting status: Blocked</AlertTitle>
-            <AlertDescription>{expenseMessage}</AlertDescription>
-          </Alert>
-        ) : null}
-        <div className="mt-3 flex gap-2">
-          <Button type="button" variant="outline" onClick={() => void previewExpense()}>
-            Preview
-          </Button>
-          <Button
-            type="button"
-            disabled={expenseConfirmAllowed()}
-            title="Expense posting is blocked until Decisions 01 and 07 are approved."
-          >
-            Confirm and Save
-          </Button>
-        </div>
-      </section>
-    </div>
+        </section>
+      </TabsContent>
+    </Tabs>
   );
 }

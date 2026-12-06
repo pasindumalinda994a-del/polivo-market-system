@@ -17,6 +17,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  cn,
 } from "@polivo/ui";
 
 import { PrintActions } from "./printing/PrintActions";
@@ -101,6 +102,8 @@ type AccountStatementPanelProps = {
   canView: boolean;
   staffKey: string | null;
   onClose: () => void;
+  /** Fill a fixed-height popup body; tables scroll inside instead of the page. */
+  fill?: boolean;
 };
 
 function formatMoneyMinor(amount: number): string {
@@ -123,6 +126,7 @@ export function AccountStatementPanel({
   signedIn,
   canView,
   onClose,
+  fill = false,
 }: AccountStatementPanelProps) {
   const requestGen = useRef(0);
   const [fromDate, setFromDate] = useState("2020-01-01");
@@ -246,7 +250,12 @@ export function AccountStatementPanel({
   }
 
   return (
-    <div className="space-y-4 rounded-md border border-border p-4">
+    <div
+      className={cn(
+        "rounded-md border border-border",
+        fill ? "flex min-h-0 flex-1 flex-col gap-3 p-3" : "space-y-4 p-4",
+      )}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold">Account statement — {partyLabel}</h3>
@@ -266,7 +275,14 @@ export function AccountStatementPanel({
         </Alert>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div
+        className={cn(
+          "grid gap-3",
+          fill
+            ? "grid-cols-[repeat(4,minmax(0,1fr))_auto] items-end"
+            : "sm:grid-cols-2 lg:grid-cols-4",
+        )}
+      >
         <div className="space-y-1">
           <Label htmlFor="statement-from">From</Label>
           <Input
@@ -303,30 +319,29 @@ export function AccountStatementPanel({
             onChange={(event) => setAsOfDate(event.target.value)}
           />
         </div>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" disabled={loading} onClick={() => void applyFilters()}>
-          Apply
-        </Button>
-        <Button type="button" size="sm" variant="secondary" onClick={resetFilters}>
-          Reset
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={loading}
-          onClick={() => void refreshSnapshot()}
-        >
-          Refresh snapshot
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" disabled={loading} onClick={() => void applyFilters()}>
+            Apply
+          </Button>
+          <Button type="button" size="sm" variant="secondary" onClick={resetFilters}>
+            Reset
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading}
+            onClick={() => void refreshSnapshot()}
+          >
+            Refresh snapshot
+          </Button>
+        </div>
       </div>
 
       {loading ? <LoadingState label="Loading statement…" /> : null}
 
       {statement ? (
-        <div className="space-y-3">
+        <div className={fill ? "flex min-h-0 flex-1 flex-col gap-3" : "space-y-3"}>
           <PrintActions
             documentKind="account_statement"
             documentId={`stmt-${partyId.slice(0, 48)}-${statement.header.fromBusinessDate}-${statement.header.toBusinessDate}`}
@@ -361,26 +376,26 @@ export function AccountStatementPanel({
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-md border border-border p-3">
+            <div className={cn("rounded-md border border-border", fill ? "px-3 py-1.5" : "p-3")}>
               <div className="text-xs text-muted-foreground">Opening</div>
               <div className="font-semibold">
                 {formatMoneyMinor(statement.summary.openingBalanceMinor)}
               </div>
               <div className="text-xs">{statement.summary.openingDirectionLabel}</div>
             </div>
-            <div className="rounded-md border border-border p-3">
+            <div className={cn("rounded-md border border-border", fill ? "px-3 py-1.5" : "p-3")}>
               <div className="text-xs text-muted-foreground">Period increase</div>
               <div className="font-semibold">
                 {formatMoneyMinor(statement.summary.periodIncreaseMinor)}
               </div>
             </div>
-            <div className="rounded-md border border-border p-3">
+            <div className={cn("rounded-md border border-border", fill ? "px-3 py-1.5" : "p-3")}>
               <div className="text-xs text-muted-foreground">Period decrease</div>
               <div className="font-semibold">
                 {formatMoneyMinor(statement.summary.periodDecreaseMinor)}
               </div>
             </div>
-            <div className="rounded-md border border-border p-3">
+            <div className={cn("rounded-md border border-border", fill ? "px-3 py-1.5" : "p-3")}>
               <div className="text-xs text-muted-foreground">Closing</div>
               <div className="font-semibold">
                 {formatMoneyMinor(statement.summary.closingBalanceMinor)}
@@ -399,12 +414,18 @@ export function AccountStatementPanel({
             </Alert>
           ) : null}
 
-          <Tabs defaultValue="movements">
+          <Tabs
+            defaultValue="movements"
+            className={fill ? "flex min-h-0 flex-1 flex-col" : undefined}
+          >
             <TabsList>
               <TabsTrigger value="movements">Movements</TabsTrigger>
               <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
             </TabsList>
-            <TabsContent value="movements" className="space-y-2">
+            <TabsContent
+              value="movements"
+              className={fill ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}
+            >
               {statement.items.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   No movements in the selected period
@@ -413,7 +434,12 @@ export function AccountStatementPanel({
                     : "."}
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-md border border-border">
+                <div
+                  className={cn(
+                    "overflow-x-auto rounded-md border border-border",
+                    fill && "min-h-0 flex-1 overflow-y-auto",
+                  )}
+                >
                   <Table>
                     <TableHeader>
                       <TableRow>
@@ -465,7 +491,10 @@ export function AccountStatementPanel({
                 </Button>
               ) : null}
             </TabsContent>
-            <TabsContent value="outstanding" className="space-y-2">
+            <TabsContent
+              value="outstanding"
+              className={fill ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}
+            >
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -486,7 +515,7 @@ export function AccountStatementPanel({
                 </Button>
               </div>
               {outstanding ? (
-                <div className="space-y-2">
+                <div className={fill ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
                   <div className="grid gap-2 sm:grid-cols-3 text-sm">
                     <div>
                       Remaining obligations:{" "}
@@ -507,7 +536,12 @@ export function AccountStatementPanel({
                       <AlertDescription>{outstanding.reconciliationDiagnostic}</AlertDescription>
                     </Alert>
                   ) : null}
-                  <div className="overflow-x-auto rounded-md border border-border">
+                  <div
+                    className={cn(
+                      "overflow-x-auto rounded-md border border-border",
+                      fill && "min-h-0 flex-1 overflow-y-auto",
+                    )}
+                  >
                     <Table>
                       <TableHeader>
                         <TableRow>

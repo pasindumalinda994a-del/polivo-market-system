@@ -16,6 +16,7 @@ import {
   Input,
   Label,
   LoadingState,
+  ScrollPanel,
 } from "@polivo/ui";
 
 import type { PaymentCommitRecovery } from "../../../preload/index";
@@ -51,6 +52,7 @@ import {
   type SettlementMode,
   type SettlementViewStage,
 } from "./bill-to-bill-settlement";
+import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 
 export type BillToBillAllocationProps = {
   mode: SettlementMode;
@@ -144,7 +146,9 @@ export function BillToBillAllocation({
   const applyMode = isApplyExistingFundsMode(mode);
 
   useEffect(() => {
-    onUnsavedChange(stage === "entry" && (amountText.trim() !== "" || Object.keys(amounts).length > 0));
+    onUnsavedChange(
+      stage === "entry" && (amountText.trim() !== "" || Object.keys(amounts).length > 0),
+    );
     return () => onUnsavedChange(false);
   }, [stage, amountText, amounts, onUnsavedChange]);
 
@@ -384,7 +388,9 @@ export function BillToBillAllocation({
         ? {
             bankTransferReference: bankReference.trim(),
             bankTransferDate: bankDate,
-            ...(bankAccountLabel.trim() !== "" ? { bankAccountLabel: bankAccountLabel.trim() } : {}),
+            ...(bankAccountLabel.trim() !== ""
+              ? { bankAccountLabel: bankAccountLabel.trim() }
+              : {}),
           }
         : {}),
       ...(effectiveMethod === "cheque"
@@ -555,7 +561,9 @@ export function BillToBillAllocation({
     const stored = await window.polivoPayments.getRecovery();
     if (!stored.ok || !stored.data) {
       setBusy(false);
-      setError("No recoverable settlement operation was found. Check payment history before retrying.");
+      setError(
+        "No recoverable settlement operation was found. Check payment history before retrying.",
+      );
       setStage("entry");
       return;
     }
@@ -619,11 +627,20 @@ export function BillToBillAllocation({
           <AlertTitle>Settlement recorded</AlertTitle>
           <AlertDescription>{info}</AlertDescription>
         </Alert>
-        <div className="grid gap-2 text-sm md:grid-cols-2">
+        <div className="grid gap-x-4 gap-y-2 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-2">
           <div>Reference: {resultPayment.referenceNumber}</div>
-          <div>Amount: {formatRs(resultPayment.amountMinor)}</div>
-          <div>Allocated: {formatRs(resultPayment.allocatedTotalMinor)}</div>
-          <div>Unapplied: {formatRs(resultPayment.unappliedAmountMinor)}</div>
+          <div>
+            <span className="type-label">Amount:</span>{" "}
+            <span className="type-figure">{formatRs(resultPayment.amountMinor)}</span>
+          </div>
+          <div>
+            <span className="type-label">Allocated:</span>{" "}
+            <span className="type-figure">{formatRs(resultPayment.allocatedTotalMinor)}</span>
+          </div>
+          <div>
+            <span className="type-label">Unapplied:</span>{" "}
+            <span className="type-figure">{formatRs(resultPayment.unappliedAmountMinor)}</span>
+          </div>
         </div>
         {canPrint ? (
           <PrintActions documentKind="payment_receipt" documentId={resultPayment.paymentId} />
@@ -654,9 +671,9 @@ export function BillToBillAllocation({
     });
     const rows = preview?.allocations ?? allocatePreview?.allocations ?? [];
     return (
-      <div className="space-y-4" aria-label="Settlement confirmation">
+      <div className={POPUP_VIEW} aria-label="Settlement confirmation">
         <header>
-          <h3 className="text-base font-semibold">Confirm {settlementDirectionLabel(mode)}</h3>
+          <h3 className="type-section">Confirm {settlementDirectionLabel(mode)}</h3>
           <p className="text-sm text-muted-foreground">
             {partyShortCode} — {partyDisplayName}
           </p>
@@ -668,26 +685,48 @@ export function BillToBillAllocation({
           </Alert>
         ) : null}
         <p className="text-sm">{headline}</p>
-        <ul className="space-y-1 text-sm">
-          {rows.map((row) => (
-            <li key={`${row.obligationKind}:${row.targetId}`}>
-              {row.label}: {formatRs(row.appliedAmountMinor)} → remaining{" "}
-              {formatRs(row.remainingAfterMinor)}
-            </li>
-          ))}
-        </ul>
+        <ScrollPanel>
+          <ul className="divide-y divide-border text-sm [&>li]:px-3 [&>li]:py-1.5">
+            {rows.map((row) => (
+              <li key={`${row.obligationKind}:${row.targetId}`}>
+                {row.label}: {formatRs(row.appliedAmountMinor)} → remaining{" "}
+                {formatRs(row.remainingAfterMinor)}
+              </li>
+            ))}
+          </ul>
+        </ScrollPanel>
         {preview ? (
-          <div className="grid gap-2 text-sm md:grid-cols-2">
-            <div>New money: {formatRs(preview.amountMinor)}</div>
-            <div>Unapplied after: {formatRs(preview.unappliedAmountMinor)}</div>
-            <div>Account before: {formatRs(preview.accountBalanceBeforeMinor)}</div>
-            <div>Account after: {formatRs(preview.accountBalanceAfterMinor)}</div>
+          <div className="grid gap-x-4 gap-y-2 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-2">
+            <div>
+              <span className="type-label">New money:</span>{" "}
+              <span className="type-figure">{formatRs(preview.amountMinor)}</span>
+            </div>
+            <div>
+              <span className="type-label">Unapplied after:</span>{" "}
+              <span className="type-figure">{formatRs(preview.unappliedAmountMinor)}</span>
+            </div>
+            <div>
+              <span className="type-label">Account before:</span>{" "}
+              <span className="type-figure">{formatRs(preview.accountBalanceBeforeMinor)}</span>
+            </div>
+            <div>
+              <span className="type-label">Account after:</span>{" "}
+              <span className="type-figure">{formatRs(preview.accountBalanceAfterMinor)}</span>
+            </div>
           </div>
         ) : null}
         {allocatePreview ? (
-          <div className="grid gap-2 text-sm md:grid-cols-2">
-            <div>Available: {formatRs(allocatePreview.availableAmountMinor)}</div>
-            <div>Remaining unapplied: {formatRs(allocatePreview.remainingUnappliedMinor)}</div>
+          <div className="grid gap-x-4 gap-y-2 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-2">
+            <div>
+              <span className="type-label">Available:</span>{" "}
+              <span className="type-figure">{formatRs(allocatePreview.availableAmountMinor)}</span>
+            </div>
+            <div>
+              <span className="type-label">Remaining unapplied:</span>{" "}
+              <span className="type-figure">
+                {formatRs(allocatePreview.remainingUnappliedMinor)}
+              </span>
+            </div>
             <div>Account balance unchanged (no new cash).</div>
           </div>
         ) : null}
@@ -718,7 +757,7 @@ export function BillToBillAllocation({
   // Entry stage
   return (
     <div
-      className="space-y-4"
+      className={POPUP_VIEW}
       aria-label="Bill-to-bill allocation"
       onKeyDown={(event) => {
         if (event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement)) {
@@ -735,7 +774,7 @@ export function BillToBillAllocation({
       }}
     >
       <header>
-        <h3 className="text-base font-semibold">{settlementDirectionLabel(mode)}</h3>
+        <h3 className="type-section">{settlementDirectionLabel(mode)}</h3>
         <p className="text-sm text-muted-foreground">
           {partyShortCode} — {partyDisplayName}. Explicit bill selection only; unchecked bills stay
           unchanged.
@@ -755,210 +794,221 @@ export function BillToBillAllocation({
         </Alert>
       ) : null}
 
-      {applyMode ? (
-        <div className="space-y-2">
-          <Label htmlFor={`${baseId}-credit`}>Available {partyKind === "trader" ? "credit" : "advance"}</Label>
-          <select
-            id={`${baseId}-credit`}
-            className="h-10 w-full rounded-md border bg-background px-3 text-sm"
-            value={selectedCreditPaymentId ?? ""}
-            onChange={(event) => setSelectedCreditPaymentId(event.target.value || null)}
-          >
-            <option value="">Select…</option>
-            {unapplied.map((item) => (
-              <option key={item.paymentId} value={item.paymentId}>
-                {(item.referenceNumber ?? item.paymentId) +
-                  ` · ${formatRs(item.unappliedAmountMinor)}`}
-              </option>
-            ))}
-          </select>
-          {unapplied.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No unapplied {partyKind === "trader" ? "credit" : "advance"} available. Use fixtures or
-              a prior overpayment/advance; return-created credits belong to 43J–43K.
-            </p>
+      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,26rem)_minmax(0,1fr)]`}>
+        <ScrollPanel framed={false} className="space-y-3 pr-1">
+          {applyMode ? (
+            <div className="space-y-2">
+              <Label htmlFor={`${baseId}-credit`}>
+                Available {partyKind === "trader" ? "credit" : "advance"}
+              </Label>
+              <select
+                id={`${baseId}-credit`}
+                className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
+                value={selectedCreditPaymentId ?? ""}
+                onChange={(event) => setSelectedCreditPaymentId(event.target.value || null)}
+              >
+                <option value="">Select…</option>
+                {unapplied.map((item) => (
+                  <option key={item.paymentId} value={item.paymentId}>
+                    {(item.referenceNumber ?? item.paymentId) +
+                      ` · ${formatRs(item.unappliedAmountMinor)}`}
+                  </option>
+                ))}
+              </select>
+              {unapplied.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No unapplied {partyKind === "trader" ? "credit" : "advance"} available. Use
+                  fixtures or a prior overpayment/advance; return-created credits belong to 43J–43K.
+                </p>
+              ) : null}
+            </div>
           ) : null}
-        </div>
-      ) : null}
 
-      {isCashMovementMode(mode) && mode !== "farmer_cheque" ? (
-        <div className="grid gap-3 md:grid-cols-3">
-          <div className="space-y-2">
-            <Label htmlFor={`${baseId}-amount`}>
-              {mode === "farmer_advance" ? "Advance amount (Rs.)" : "Amount (Rs.)"}
-            </Label>
-            <Input
-              ref={amountInputRef}
-              id={`${baseId}-amount`}
-              value={amountText}
-              onChange={(event) => setAmountText(event.target.value)}
-              inputMode="decimal"
-              autoComplete="off"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor={`${baseId}-method`}>Method</Label>
-            <select
-              id={`${baseId}-method`}
-              className="h-10 w-full rounded-md border bg-background px-3 text-sm"
-              value={method}
-              onChange={(event) => setMethod(event.target.value as Method)}
-            >
-              <option value="cash">Cash</option>
-              <option value="bank_transfer">Bank transfer</option>
-              {partyKind === "farmer" ? <option value="cheque">Cheque</option> : null}
-            </select>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor={`${baseId}-date`}>Business date</Label>
-            <Input
-              id={`${baseId}-date`}
-              value={businessDate}
-              onChange={(event) => setBusinessDate(event.target.value)}
-            />
-          </div>
-        </div>
-      ) : null}
+          {isCashMovementMode(mode) && mode !== "farmer_cheque" ? (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor={`${baseId}-amount`}>
+                  {mode === "farmer_advance" ? "Advance amount (Rs.)" : "Amount (Rs.)"}
+                </Label>
+                <Input
+                  ref={amountInputRef}
+                  id={`${baseId}-amount`}
+                  fieldSize="entry"
+                  value={amountText}
+                  onChange={(event) => setAmountText(event.target.value)}
+                  inputMode="decimal"
+                  autoComplete="off"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor={`${baseId}-method`}>Method</Label>
+                <select
+                  id={`${baseId}-method`}
+                  className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
+                  value={method}
+                  onChange={(event) => setMethod(event.target.value as Method)}
+                >
+                  <option value="cash">Cash</option>
+                  <option value="bank_transfer">Bank transfer</option>
+                  {partyKind === "farmer" ? <option value="cheque">Cheque</option> : null}
+                </select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor={`${baseId}-date`}>Business date</Label>
+                <Input
+                  id={`${baseId}-date`}
+                  value={businessDate}
+                  onChange={(event) => setBusinessDate(event.target.value)}
+                />
+              </div>
+            </div>
+          ) : null}
 
-      {mode === "buyer_receipt" && overpay ? (
-        <fieldset className="space-y-2 rounded-md border border-border p-3">
-          <legend className="px-1 text-sm font-medium">Excess money treatment</legend>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="radio"
-              name={`${baseId}-excess`}
-              checked={excessTreatment === "return_now"}
-              onChange={() => setExcessTreatment("return_now")}
-            />
-            Return excess now (post only allocated amount; physical change not ledgered)
-          </label>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="radio"
-              name={`${baseId}-excess`}
-              checked={excessTreatment === "retain_credit"}
-              onChange={() => setExcessTreatment("retain_credit")}
-            />
-            Retain excess as buyer credit (unapplied remainder)
-          </label>
-        </fieldset>
-      ) : null}
+          {mode === "buyer_receipt" && overpay ? (
+            <fieldset className="space-y-2 rounded-lg border border-border p-3">
+              <legend className="px-1 text-sm font-medium">Excess money treatment</legend>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name={`${baseId}-excess`}
+                  checked={excessTreatment === "return_now"}
+                  onChange={() => setExcessTreatment("return_now")}
+                />
+                Return excess now (post only allocated amount; physical change not ledgered)
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name={`${baseId}-excess`}
+                  checked={excessTreatment === "retain_credit"}
+                  onChange={() => setExcessTreatment("retain_credit")}
+                />
+                Retain excess as buyer credit (unapplied remainder)
+              </label>
+            </fieldset>
+          ) : null}
 
-      {method === "bank_transfer" && isCashMovementMode(mode) ? (
-        <div className="grid gap-3 md:grid-cols-3">
-          <div className="space-y-2">
-            <Label htmlFor={`${baseId}-bank-ref`}>Bank reference</Label>
-            <Input
-              id={`${baseId}-bank-ref`}
-              value={bankReference}
-              onChange={(event) => setBankReference(event.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor={`${baseId}-bank-date`}>Transfer date</Label>
-            <Input
-              id={`${baseId}-bank-date`}
-              value={bankDate}
-              onChange={(event) => setBankDate(event.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor={`${baseId}-bank-label`}>Account label (optional)</Label>
-            <Input
-              id={`${baseId}-bank-label`}
-              value={bankAccountLabel}
-              onChange={(event) => setBankAccountLabel(event.target.value)}
-            />
-          </div>
-        </div>
-      ) : null}
+          {method === "bank_transfer" && isCashMovementMode(mode) ? (
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor={`${baseId}-bank-ref`}>Bank reference</Label>
+                <Input
+                  id={`${baseId}-bank-ref`}
+                  value={bankReference}
+                  onChange={(event) => setBankReference(event.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor={`${baseId}-bank-date`}>Transfer date</Label>
+                <Input
+                  id={`${baseId}-bank-date`}
+                  value={bankDate}
+                  onChange={(event) => setBankDate(event.target.value)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor={`${baseId}-bank-label`}>Account label (optional)</Label>
+                <Input
+                  id={`${baseId}-bank-label`}
+                  value={bankAccountLabel}
+                  onChange={(event) => setBankAccountLabel(event.target.value)}
+                />
+              </div>
+            </div>
+          ) : null}
 
-      {(mode === "farmer_cheque" || (method === "cheque" && partyKind === "farmer")) ? (
-        <div className="space-y-3 rounded-md border border-border p-3">
-          <h4 className="text-sm font-semibold">Farmer cheque payment</h4>
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-2">
-              <Label htmlFor={`${baseId}-cheque-no`}>Cheque number</Label>
-              <Input
-                id={`${baseId}-cheque-no`}
-                value={chequeNumber}
-                onChange={(event) => setChequeNumber(event.target.value)}
-                placeholder="001234"
+          {mode === "farmer_cheque" || (method === "cheque" && partyKind === "farmer") ? (
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              <h4 className="type-card-title">Farmer cheque payment</h4>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label htmlFor={`${baseId}-cheque-no`}>Cheque number</Label>
+                  <Input
+                    id={`${baseId}-cheque-no`}
+                    value={chequeNumber}
+                    onChange={(event) => setChequeNumber(event.target.value)}
+                    placeholder="001234"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${baseId}-cheque-bank`}>Bank</Label>
+                  <Input
+                    id={`${baseId}-cheque-bank`}
+                    value={issuingBankLabel}
+                    onChange={(event) => setIssuingBankLabel(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${baseId}-cheque-amount`}>Amount (Rs.)</Label>
+                  <Input
+                    ref={amountInputRef}
+                    id={`${baseId}-cheque-amount`}
+                    fieldSize="entry"
+                    value={amountText}
+                    onChange={(event) => setAmountText(event.target.value)}
+                    inputMode="decimal"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${baseId}-cheque-date`}>Cheque date</Label>
+                  <Input
+                    id={`${baseId}-cheque-date`}
+                    value={chequeDate}
+                    onChange={(event) => setChequeDate(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`${baseId}-handover-date`}>Handover date</Label>
+                  <Input
+                    id={`${baseId}-handover-date`}
+                    value={handoverDate}
+                    onChange={(event) => setHandoverDate(event.target.value)}
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={handoverConfirmed}
+                  onChange={(event) => setHandoverConfirmed(event.target.checked)}
+                />
+                Cheque physically handed over to the farmer
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Unconfirmed cheques do not reduce liability. Leading zeros are preserved.
+              </p>
+            </div>
+          ) : null}
+        </ScrollPanel>
+
+        <div className={POPUP_COLUMN}>
+          {mode !== "farmer_advance" ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="type-card-title">Bill allocations</h4>
+                <p className="text-xs text-muted-foreground">
+                  Selected {formatRs(plan.allocatedTotalMinor)}
+                </p>
+              </div>
+              <ObligationAllocationTable
+                idPrefix={baseId}
+                obligations={obligations}
+                amounts={amounts}
+                errors={entryErrors}
+                disabled={busy}
+                onToggle={toggleObligation}
+                onAmountChange={onAmountChange}
+                className="min-h-0 flex-1 rounded-lg border-border bg-bg-surface [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead_tr]:bg-state-neutral-bg"
               />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor={`${baseId}-cheque-bank`}>Bank</Label>
-              <Input
-                id={`${baseId}-cheque-bank`}
-                value={issuingBankLabel}
-                onChange={(event) => setIssuingBankLabel(event.target.value)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor={`${baseId}-cheque-amount`}>Amount (Rs.)</Label>
-              <Input
-                ref={amountInputRef}
-                id={`${baseId}-cheque-amount`}
-                value={amountText}
-                onChange={(event) => setAmountText(event.target.value)}
-                inputMode="decimal"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor={`${baseId}-cheque-date`}>Cheque date</Label>
-              <Input
-                id={`${baseId}-cheque-date`}
-                value={chequeDate}
-                onChange={(event) => setChequeDate(event.target.value)}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor={`${baseId}-handover-date`}>Handover date</Label>
-              <Input
-                id={`${baseId}-handover-date`}
-                value={handoverDate}
-                onChange={(event) => setHandoverDate(event.target.value)}
-              />
-            </div>
-          </div>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={handoverConfirmed}
-              onChange={(event) => setHandoverConfirmed(event.target.checked)}
-            />
-            Cheque physically handed over to the farmer
-          </label>
-          <p className="text-xs text-muted-foreground">
-            Unconfirmed cheques do not reduce liability. Leading zeros are preserved.
-          </p>
-        </div>
-      ) : null}
-
-      {mode !== "farmer_advance" ? (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-sm font-semibold">Bill allocations</h4>
-            <p className="text-xs text-muted-foreground">
-              Selected {formatRs(plan.allocatedTotalMinor)}
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Advance mode posts an unallocated farmer payout. Apply it to bills later with Apply
+              advance.
             </p>
-          </div>
-          <ObligationAllocationTable
-            idPrefix={baseId}
-            obligations={obligations}
-            amounts={amounts}
-            errors={entryErrors}
-            disabled={busy}
-            onToggle={toggleObligation}
-            onAmountChange={onAmountChange}
-          />
+          )}
         </div>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          Advance mode posts an unallocated farmer payout. Apply it to bills later with Apply
-          advance.
-        </p>
-      )}
+      </div>
 
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={onRequestClose}>

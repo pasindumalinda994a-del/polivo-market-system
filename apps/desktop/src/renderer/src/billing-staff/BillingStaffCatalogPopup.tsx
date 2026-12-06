@@ -16,6 +16,8 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
+  ScrollPanel,
   TableHead,
   TableHeader,
   TableRow,
@@ -29,6 +31,7 @@ import {
 
 import { formatMoneyMinor } from "../billing/billing-format";
 import { formatDashboardMoney } from "./format";
+import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 
 type CatalogRecord = {
   id: string;
@@ -446,8 +449,8 @@ export function BillingStaffCatalogPopup({
   const empty = !loading && debouncedQuery.trim().length === 0 && items.length === 0;
 
   return (
-    <div className="flex max-h-[70vh] flex-col gap-3 overflow-y-auto pr-1">
-      <div className="grid gap-3 sm:grid-cols-[1fr_12rem_10rem]">
+    <div className={POPUP_VIEW}>
+      <div className="grid grid-cols-[1fr_12rem_10rem] gap-3">
         <div className="space-y-1">
           <Label htmlFor={searchId}>Search</Label>
           <Input
@@ -497,221 +500,256 @@ export function BillingStaffCatalogPopup({
         </Alert>
       ) : null}
 
-      {loading ? <LoadingState label="Loading catalog" /> : null}
-      {empty ? (
-        <EmptyState title="No catalog records" description="Create a vegetable or package type." />
-      ) : null}
-      {noMatch ? (
-        <EmptyState title="No matching records" description="Try another code or name." />
-      ) : null}
-
-      {items.length > 0 ? (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Code</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Unit</TableHead>
-              <TableHead>Status</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {items.map((item) => (
-              <TableRow
-                key={item.id}
-                data-state={selected?.id === item.id ? "selected" : undefined}
-                onClick={() => beginEdit(item)}
-              >
-                <TableCell>{item.shortCode}</TableCell>
-                <TableCell>{item.displayName}</TableCell>
-                <TableCell>kg</TableCell>
-                <TableCell>{item.isActive ? "Active" : "Inactive"}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
-
-      {editorMode ? (
-        <div className="grid gap-3 rounded-md border border-border p-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label htmlFor={`${searchId}-code`}>Code</Label>
-            <Input
-              id={`${searchId}-code`}
-              value={shortCode}
-              disabled={editorMode === "edit" || busy}
-              onChange={(event) => setShortCode(event.target.value)}
-            />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${searchId}-name`}>Name</Label>
-            <Input
-              id={`${searchId}-name`}
-              value={displayName}
-              disabled={busy}
-              onChange={(event) => setDisplayName(event.target.value)}
-            />
-          </div>
-          <p className="text-sm text-muted-foreground">Unit: kg</p>
-          <p className="text-sm text-muted-foreground">
-            Status: {editorMode === "create" ? "New" : selected?.isActive ? "Active" : "Inactive"}
-          </p>
-        </div>
-      ) : null}
-
-      {category === "vegetables" && editorMode === "edit" && selected ? (
-        <div className="space-y-2">
-          <h3 className="text-sm font-semibold">
-            {selected.shortCode} — {selected.displayName} packaging rules
-          </h3>
-          <p className="text-sm text-muted-foreground">
-            Enter deduction (kg) and rent for each package, then click <strong>Save rule</strong> on
-            that row. The footer <strong>Save name</strong> button only updates the vegetable name.
-            A blank row is not zero — type 0 when the charge is intentional.
-          </p>
-          {packageTypes.length === 0 ? (
+      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]`}>
+        <div className={POPUP_COLUMN}>
+          {loading ? <LoadingState label="Loading catalog" /> : null}
+          {empty ? (
             <EmptyState
-              title="No package types"
-              description="Create a package type before configuring rules."
+              title="No catalog records"
+              description="Create a vegetable or package type."
             />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Package</TableHead>
-                  <TableHead>Deduction/package</TableHead>
-                  <TableHead>Rent/package</TableHead>
-                  <TableHead>Rule</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {packageTypes.map((packageType) => {
-                  const rule = rules.find((item) => item.packageTypeId === packageType.id) ?? null;
-                  const draft = ruleDrafts[packageType.id] ?? { deduction: "", rent: "" };
-                  return (
+          ) : null}
+          {noMatch ? (
+            <EmptyState title="No matching records" description="Try another code or name." />
+          ) : null}
+
+          {items.length > 0 ? (
+            <TableContainer fill>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Code</TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Unit</TableHead>
+                    <TableHead>Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => (
                     <TableRow
-                      key={packageType.id}
-                      data-state={selectedPackageTypeId === packageType.id ? "selected" : undefined}
-                      onClick={() => setSelectedPackageTypeId(packageType.id)}
+                      key={item.id}
+                      data-state={selected?.id === item.id ? "selected" : undefined}
+                      onClick={() => beginEdit(item)}
                     >
-                      <TableCell>
-                        {packageType.shortCode} — {packageType.displayName}
-                        {packageType.isActive ? "" : " (inactive)"}
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          aria-label={`${packageType.displayName} deduction`}
-                          value={draft.deduction}
-                          disabled={busy}
-                          onChange={(event) =>
-                            setRuleDrafts((current) => ({
-                              ...current,
-                              [packageType.id]: { ...draft, deduction: event.target.value },
-                            }))
-                          }
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          aria-label={`${packageType.displayName} rent`}
-                          value={draft.rent}
-                          disabled={busy}
-                          onChange={(event) =>
-                            setRuleDrafts((current) => ({
-                              ...current,
-                              [packageType.id]: { ...draft, rent: event.target.value },
-                            }))
-                          }
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => void saveRule(packageType.id)}
-                        >
-                          {rule ? `Save rev ${rule.revision}` : "Save rule"}
-                        </Button>
+                      <TableCell className="font-semibold">{item.shortCode}</TableCell>
+                      <TableCell>{item.displayName}</TableCell>
+                      <TableCell className="text-muted-foreground">kg</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {item.isActive ? "Active" : "Inactive"}
                       </TableCell>
                     </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-4">
-            <div className="space-y-1">
-              <Label htmlFor={`${searchId}-gross`}>Preview gross weight (kg)</Label>
-              <Input
-                id={`${searchId}-gross`}
-                value={grossText}
-                onChange={(event) => setGrossText(event.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${searchId}-qty`}>Package quantity</Label>
-              <Input
-                id={`${searchId}-qty`}
-                value={quantityText}
-                onChange={(event) => setQuantityText(event.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${searchId}-price`}>Price per kg (Rs)</Label>
-              <Input
-                id={`${searchId}-price`}
-                value={priceText}
-                onChange={(event) => setPriceText(event.target.value)}
-              />
-            </div>
-            <div className="flex items-end">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void runPreview()}
-              >
-                Preview
-              </Button>
-            </div>
-          </div>
-          {previewMessage ? <p className="text-sm text-destructive">{previewMessage}</p> : null}
-          {preview ? (
-            <div className="space-y-1 text-sm">
-              <p>
-                Billing weight:{" "}
-                {weightHundredthsToMajorDecimalString(preview.netBillingWeightHundredths)} kg
-              </p>
-              <p>Vegetable value: {formatDashboardMoney(preview.vegetableValueMinor)}</p>
-              <p>Packaging rent: {formatDashboardMoney(preview.totalPackagingRentMinor)}</p>
-              <p>
-                Unrounded buyer total, used by current posting:{" "}
-                {formatDashboardMoney(preview.buyerLineTotalMinor)}
-              </p>
-              <p>
-                Nearest-rupee proposal: {formatDashboardMoney(preview.nearestRupeeTotalMinor)}. Not
-                used for posting until Decision 03 is accepted.
-              </p>
-              {preview.zeroNetWeight ? <p>Zero net weight is not postable.</p> : null}
-              {preview.commission ? (
-                <p>
-                  Commission {formatDashboardMoney(preview.commission.commissionMinor)} at{" "}
-                  {formatDashboardMoney(preview.commission.appliedRatePerKgMinor)}/kg. Farmer
-                  entitlement {formatDashboardMoney(preview.commission.farmerEntitlementMinor)}.
-                </p>
-              ) : (
-                <p>
-                  {preview.commissionAvailability === "not_authorized"
-                    ? "Commission is hidden because this session lacks commission.manage."
-                    : "No active commission policy is configured."}
-                </p>
-              )}
-            </div>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
           ) : null}
         </div>
-      ) : null}
+
+        <ScrollPanel framed={false} className="space-y-3 pr-1">
+          {editorMode ? (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-state-neutral-bg/60 p-3">
+              <div className="space-y-1">
+                <Label htmlFor={`${searchId}-code`}>Code</Label>
+                <Input
+                  id={`${searchId}-code`}
+                  value={shortCode}
+                  disabled={editorMode === "edit" || busy}
+                  onChange={(event) => setShortCode(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`${searchId}-name`}>Name</Label>
+                <Input
+                  id={`${searchId}-name`}
+                  value={displayName}
+                  disabled={busy}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                />
+              </div>
+              <p className="text-sm text-muted-foreground">Unit: kg</p>
+              <p className="text-sm text-muted-foreground">
+                Status:{" "}
+                {editorMode === "create" ? "New" : selected?.isActive ? "Active" : "Inactive"}
+              </p>
+            </div>
+          ) : null}
+
+          {category === "vegetables" && editorMode === "edit" && selected ? (
+            <div className="space-y-2">
+              <h3 className="type-card-title">
+                {selected.shortCode} — {selected.displayName} packaging rules
+              </h3>
+              <p className="text-sm text-muted-foreground">
+                Enter deduction (kg) and rent for each package, then click{" "}
+                <strong>Save rule</strong> on that row. The footer <strong>Save name</strong> button
+                only updates the vegetable name. A blank row is not zero — type 0 when the charge is
+                intentional.
+              </p>
+              {packageTypes.length === 0 ? (
+                <EmptyState
+                  title="No package types"
+                  description="Create a package type before configuring rules."
+                />
+              ) : (
+                <TableContainer>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Package</TableHead>
+                        <TableHead>Deduction/package</TableHead>
+                        <TableHead>Rent/package</TableHead>
+                        <TableHead>Rule</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {packageTypes.map((packageType) => {
+                        const rule =
+                          rules.find((item) => item.packageTypeId === packageType.id) ?? null;
+                        const draft = ruleDrafts[packageType.id] ?? { deduction: "", rent: "" };
+                        return (
+                          <TableRow
+                            key={packageType.id}
+                            data-state={
+                              selectedPackageTypeId === packageType.id ? "selected" : undefined
+                            }
+                            onClick={() => setSelectedPackageTypeId(packageType.id)}
+                          >
+                            <TableCell>
+                              {packageType.shortCode} — {packageType.displayName}
+                              {packageType.isActive ? "" : " (inactive)"}
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                aria-label={`${packageType.displayName} deduction`}
+                                value={draft.deduction}
+                                disabled={busy}
+                                onChange={(event) =>
+                                  setRuleDrafts((current) => ({
+                                    ...current,
+                                    [packageType.id]: { ...draft, deduction: event.target.value },
+                                  }))
+                                }
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                aria-label={`${packageType.displayName} rent`}
+                                value={draft.rent}
+                                disabled={busy}
+                                onChange={(event) =>
+                                  setRuleDrafts((current) => ({
+                                    ...current,
+                                    [packageType.id]: { ...draft, rent: event.target.value },
+                                  }))
+                                }
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => void saveRule(packageType.id)}
+                              >
+                                {rule ? `Save rev ${rule.revision}` : "Save rule"}
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+
+              <div className="grid grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor={`${searchId}-gross`}>Preview gross weight (kg)</Label>
+                  <Input
+                    id={`${searchId}-gross`}
+                    value={grossText}
+                    onChange={(event) => setGrossText(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`${searchId}-qty`}>Package quantity</Label>
+                  <Input
+                    id={`${searchId}-qty`}
+                    value={quantityText}
+                    onChange={(event) => setQuantityText(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`${searchId}-price`}>Price per kg (Rs)</Label>
+                  <Input
+                    id={`${searchId}-price`}
+                    value={priceText}
+                    onChange={(event) => setPriceText(event.target.value)}
+                  />
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void runPreview()}
+                  >
+                    Preview
+                  </Button>
+                </div>
+              </div>
+              {previewMessage ? <p className="text-sm text-destructive">{previewMessage}</p> : null}
+              {preview ? (
+                <div className="space-y-1 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm">
+                  <p>
+                    Billing weight:{" "}
+                    {weightHundredthsToMajorDecimalString(preview.netBillingWeightHundredths)} kg
+                  </p>
+                  <p>
+                    <span className="type-label">Vegetable value:</span>{" "}
+                    <span className="type-figure">
+                      {formatDashboardMoney(preview.vegetableValueMinor)}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="type-label">Packaging rent:</span>{" "}
+                    <span className="type-figure">
+                      {formatDashboardMoney(preview.totalPackagingRentMinor)}
+                    </span>
+                  </p>
+                  <p>
+                    Unrounded buyer total, used by current posting:{" "}
+                    {formatDashboardMoney(preview.buyerLineTotalMinor)}
+                  </p>
+                  <p>
+                    Nearest-rupee proposal: {formatDashboardMoney(preview.nearestRupeeTotalMinor)}.
+                    Not used for posting until Decision 03 is accepted.
+                  </p>
+                  {preview.zeroNetWeight ? <p>Zero net weight is not postable.</p> : null}
+                  {preview.commission ? (
+                    <p>
+                      Commission {formatDashboardMoney(preview.commission.commissionMinor)} at{" "}
+                      {formatDashboardMoney(preview.commission.appliedRatePerKgMinor)}/kg. Farmer
+                      entitlement {formatDashboardMoney(preview.commission.farmerEntitlementMinor)}.
+                    </p>
+                  ) : (
+                    <p>
+                      {preview.commissionAvailability === "not_authorized"
+                        ? "Commission is hidden because this session lacks commission.manage."
+                        : "No active commission policy is configured."}
+                    </p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {!editorMode ? (
+            <p className="rounded-lg border border-dashed border-border p-3 text-sm text-muted-foreground">
+              Select a record to edit it, or choose New.
+            </p>
+          ) : null}
+        </ScrollPanel>
+      </div>
 
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" onClick={beginCreate} disabled={busy}>

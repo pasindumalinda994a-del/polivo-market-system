@@ -1,3 +1,6 @@
+import { Fragment, type ReactNode } from "react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@polivo/ui";
+
 import { BackupWorkspacePanel } from "../BackupWorkspacePanel";
 import { CommissionSettingsPanel } from "../CommissionSettingsPanel";
 import { MonitoringWorkspacePanel } from "../MonitoringWorkspacePanel";
@@ -35,6 +38,16 @@ export type SettingsWorkspaceStackProps = {
   canMonitoringView: boolean;
   canMonitoringAcknowledge: boolean;
   canSupportExport: boolean;
+  /** `tabs` for the fixed-height F4 popup; the legacy Settings page keeps the stacked layout. */
+  layout?: "stack" | "tabs";
+};
+
+const PANEL_LABELS: Record<(typeof SETTINGS_WORKSPACE_PANELS)[number], string> = {
+  commission: "Commission",
+  sync: "Sync",
+  backup: "Backup",
+  monitoring: "Monitoring",
+  printing: "Printing",
 };
 
 /**
@@ -42,8 +55,8 @@ export type SettingsWorkspaceStackProps = {
  * Panel gates stay on existing capabilities — no new grants.
  */
 export function SettingsWorkspaceStack(props: SettingsWorkspaceStackProps) {
-  return (
-    <div className="space-y-6" role="region" aria-label="Settings stack">
+  const panels: Record<(typeof SETTINGS_WORKSPACE_PANELS)[number], ReactNode> = {
+    commission: (
       <CommissionSettingsPanel
         key={props.staffKey ?? "signed-out"}
         hostAvailable={props.hostAvailable}
@@ -51,6 +64,8 @@ export function SettingsWorkspaceStack(props: SettingsWorkspaceStackProps) {
         canManage={props.canManageCommission}
         staffKey={props.staffKey}
       />
+    ),
+    sync: (
       <SyncWorkspacePanel
         hostAvailable={props.hostAvailable}
         signedIn={props.signedIn}
@@ -61,6 +76,8 @@ export function SettingsWorkspaceStack(props: SettingsWorkspaceStackProps) {
         canExport={props.canSyncExport}
         staffKey={props.staffKey}
       />
+    ),
+    backup: (
       <BackupWorkspacePanel
         hostAvailable={props.hostAvailable}
         signedIn={props.signedIn}
@@ -75,6 +92,8 @@ export function SettingsWorkspaceStack(props: SettingsWorkspaceStackProps) {
         canRecoveryCancel={props.canRecoveryCancel}
         staffKey={props.staffKey}
       />
+    ),
+    monitoring: (
       <MonitoringWorkspacePanel
         hostAvailable={props.hostAvailable}
         signedIn={props.signedIn}
@@ -83,7 +102,50 @@ export function SettingsWorkspaceStack(props: SettingsWorkspaceStackProps) {
         canExport={props.canSupportExport}
         staffKey={props.staffKey}
       />
+    ),
+    printing: (
       <PrintingSettingsPanel hostAvailable={props.hostAvailable} signedIn={props.signedIn} />
+    ),
+  };
+
+  if (props.layout === "tabs") {
+    return (
+      <Tabs
+        defaultValue={SETTINGS_WORKSPACE_PANELS[0]}
+        className="flex min-h-0 flex-1 flex-col gap-3"
+        role="region"
+        aria-label="Settings stack"
+      >
+        <TabsList className="self-start">
+          {SETTINGS_WORKSPACE_PANELS.map((panel) => (
+            <TabsTrigger key={panel} value={panel}>
+              {PANEL_LABELS[panel]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {SETTINGS_WORKSPACE_PANELS.map((panel) => (
+          <TabsContent
+            key={panel}
+            value={panel}
+            forceMount
+            className="mt-0 min-h-0 flex-1 overflow-y-auto pr-1 data-[state=inactive]:hidden"
+          >
+            {panels[panel]}
+          </TabsContent>
+        ))}
+      </Tabs>
+    );
+  }
+
+  return (
+    <div
+      className="space-y-6 divide-y divide-border [&>*+*]:pt-6"
+      role="region"
+      aria-label="Settings stack"
+    >
+      {SETTINGS_WORKSPACE_PANELS.map((panel) => (
+        <Fragment key={panel}>{panels[panel]}</Fragment>
+      ))}
     </div>
   );
 }

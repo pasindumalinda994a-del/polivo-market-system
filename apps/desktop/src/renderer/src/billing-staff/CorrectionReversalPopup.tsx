@@ -15,6 +15,7 @@ import {
   Input,
   Label,
   LoadingState,
+  ScrollPanel,
   Textarea,
 } from "@polivo/ui";
 
@@ -35,6 +36,7 @@ import {
   type CorrectionTarget,
 } from "./correction-reversal";
 import { formatHistoryMoney } from "./history-documents";
+import { POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 
 export type CorrectionReversalPopupProps = {
   mode: CorrectionMode;
@@ -74,9 +76,7 @@ export function CorrectionReversalPopup({
   const [linePrices, setLinePrices] = useState<Record<string, string>>({});
   const [actualPayerVerified, setActualPayerVerified] = useState(false);
   const [salePreview, setSalePreview] = useState<SaleCorrectionPreviewResponse | null>(null);
-  const [paymentPreview, setPaymentPreview] = useState<PaymentReversalPreviewResponse | null>(
-    null,
-  );
+  const [paymentPreview, setPaymentPreview] = useState<PaymentReversalPreviewResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -327,9 +327,7 @@ export function CorrectionReversalPopup({
       buyerPartyChange: false,
       actualPayerVerified: false,
       blockingMessage:
-        paymentPreview.blockingErrors.length > 0
-          ? paymentPreview.blockingErrors.join(" ")
-          : null,
+        paymentPreview.blockingErrors.length > 0 ? paymentPreview.blockingErrors.join(" ") : null,
     });
     if (!gate.ok) {
       setError(gate.message);
@@ -396,9 +394,9 @@ export function CorrectionReversalPopup({
   }
 
   return (
-    <div className="space-y-4" aria-label="Correction and reversal">
+    <div className={POPUP_VIEW} aria-label="Correction and reversal">
       <header>
-        <h3 className="text-base font-semibold">{correctionModeLabel(mode)}</h3>
+        <h3 className="type-section">{correctionModeLabel(mode)}</h3>
         <p className="text-sm text-muted-foreground">
           Original financial values stay read-only. Confirm only after an authoritative service
           preview. Physical returns and stall-loss inventing stay unavailable.
@@ -419,153 +417,173 @@ export function CorrectionReversalPopup({
       ) : null}
       {busy && !detail && !payment ? <LoadingState label="Loading document" /> : null}
 
-      {mode !== "payment_reversal" && detail ? (
-        <section className="space-y-3 rounded-md border border-border p-3" aria-label="Original bill">
-          <p className="text-sm">
-            Original {detail.billNumber} · {formatHistoryMoney(detail.originalAmountMinor)} ·{" "}
-            {detail.party.shortCode} · Correction {detail.correctionStatus}
-            {detail.paymentStatus ? ` · Payment ${detail.paymentStatus}` : ""}
-          </p>
-          <div className="space-y-1 text-sm" aria-label="Audit activity">
-            {detail.activity.map((item) => (
-              <p key={`${item.kind}:${item.at}:${item.referenceId ?? ""}`}>
-                {item.at.slice(0, 19)} — {item.label}
+      <div className={`${POPUP_COLUMNS} grid-cols-2`}>
+        <ScrollPanel framed={false} className="space-y-3 pr-1">
+          {mode !== "payment_reversal" && detail ? (
+            <section
+              className="space-y-3 rounded-lg border border-border p-3"
+              aria-label="Original bill"
+            >
+              <p className="text-sm font-medium tabular-nums">
+                Original {detail.billNumber} · {formatHistoryMoney(detail.originalAmountMinor)} ·{" "}
+                {detail.party.shortCode} · Correction {detail.correctionStatus}
+                {detail.paymentStatus ? ` · Payment ${detail.paymentStatus}` : ""}
               </p>
-            ))}
-          </div>
+              <div
+                className="space-y-1 text-sm text-muted-foreground tabular-nums"
+                aria-label="Audit activity"
+              >
+                {detail.activity.map((item) => (
+                  <p key={`${item.kind}:${item.at}:${item.referenceId ?? ""}`}>
+                    {item.at.slice(0, 19)} — {item.label}
+                  </p>
+                ))}
+              </div>
 
-          {mode === "buyer_correction" || mode === "farmer_correction" ? (
-            <div className="space-y-2">
-              {mode === "buyer_correction" ? (
-                <div className="space-y-1">
-                  <Label htmlFor={`${formId}-trader`}>Proposed buyer id (whole bill)</Label>
-                  <Input
-                    id={`${formId}-trader`}
-                    value={editedTraderId}
-                    onChange={(event) => {
-                      setSalePreview(null);
-                      setEditedTraderId(event.target.value);
-                    }}
-                  />
-                </div>
-              ) : null}
-              {(detail.saleLines ?? []).map((line) => (
-                <div key={line.lineId} className="grid gap-2 md:grid-cols-2">
-                  {mode === "farmer_correction" ? (
+              {mode === "buyer_correction" || mode === "farmer_correction" ? (
+                <div className="space-y-2">
+                  {mode === "buyer_correction" ? (
                     <div className="space-y-1">
-                      <Label htmlFor={`${formId}-farmer-${line.lineId}`}>
-                        Line {line.lineId.slice(0, 8)} farmer id
-                      </Label>
+                      <Label htmlFor={`${formId}-trader`}>Proposed buyer id (whole bill)</Label>
                       <Input
-                        id={`${formId}-farmer-${line.lineId}`}
-                        value={lineFarmers[line.lineId] ?? line.farmerId}
+                        id={`${formId}-trader`}
+                        value={editedTraderId}
                         onChange={(event) => {
                           setSalePreview(null);
-                          setLineFarmers((current) => ({
-                            ...current,
-                            [line.lineId]: event.target.value,
-                          }));
+                          setEditedTraderId(event.target.value);
                         }}
                       />
                     </div>
                   ) : null}
-                  <div className="space-y-1">
-                    <Label htmlFor={`${formId}-price-${line.lineId}`}>
-                      Line {line.lineId.slice(0, 8)} price (paisa/kg)
-                    </Label>
-                    <Input
-                      id={`${formId}-price-${line.lineId}`}
-                      value={linePrices[line.lineId] ?? String(line.unitPricePerKgMinor)}
-                      onChange={(event) => {
-                        setSalePreview(null);
-                        setLinePrices((current) => ({
-                          ...current,
-                          [line.lineId]: event.target.value,
-                        }));
-                      }}
-                    />
-                  </div>
+                  {(detail.saleLines ?? []).map((line) => (
+                    <div key={line.lineId} className="grid gap-2 md:grid-cols-2">
+                      {mode === "farmer_correction" ? (
+                        <div className="space-y-1">
+                          <Label htmlFor={`${formId}-farmer-${line.lineId}`}>
+                            Line {line.lineId.slice(0, 8)} farmer id
+                          </Label>
+                          <Input
+                            id={`${formId}-farmer-${line.lineId}`}
+                            value={lineFarmers[line.lineId] ?? line.farmerId}
+                            onChange={(event) => {
+                              setSalePreview(null);
+                              setLineFarmers((current) => ({
+                                ...current,
+                                [line.lineId]: event.target.value,
+                              }));
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                      <div className="space-y-1">
+                        <Label htmlFor={`${formId}-price-${line.lineId}`}>
+                          Line {line.lineId.slice(0, 8)} price (paisa/kg)
+                        </Label>
+                        <Input
+                          id={`${formId}-price-${line.lineId}`}
+                          value={linePrices[line.lineId] ?? String(line.unitPricePerKgMinor)}
+                          onChange={(event) => {
+                            setSalePreview(null);
+                            setLinePrices((current) => ({
+                              ...current,
+                              [line.lineId]: event.target.value,
+                            }));
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <Alert>
+                    <AlertTitle>Stall-loss path</AlertTitle>
+                    <AlertDescription>{stallLossUnavailableMessage()}</AlertDescription>
+                  </Alert>
                 </div>
-              ))}
-              <Alert>
-                <AlertTitle>Stall-loss path</AlertTitle>
-                <AlertDescription>{stallLossUnavailableMessage()}</AlertDescription>
-              </Alert>
-            </div>
+              ) : null}
+
+              {needsPayerVerification ? (
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={actualPayerVerified}
+                    onChange={(event) => setActualPayerVerified(event.target.checked)}
+                  />
+                  <span>Actual payer has been verified.</span>
+                </label>
+              ) : null}
+            </section>
           ) : null}
 
-          {needsPayerVerification ? (
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={actualPayerVerified}
-                onChange={(event) => setActualPayerVerified(event.target.checked)}
-              />
-              <span>Actual payer has been verified.</span>
-            </label>
+          {mode === "payment_reversal" && payment ? (
+            <section className="space-y-2 rounded-lg border border-border p-3" aria-label="Payment">
+              <p className="text-sm">
+                {payment.referenceNumber} · {formatRs(payment.amountMinor)} · {payment.status}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Allocated {formatRs(payment.allocatedTotalMinor)} · Unapplied{" "}
+                {formatRs(payment.unappliedAmountMinor)}
+              </p>
+            </section>
           ) : null}
-        </section>
-      ) : null}
+        </ScrollPanel>
 
-      {mode === "payment_reversal" && payment ? (
-        <section className="space-y-2 rounded-md border border-border p-3" aria-label="Payment">
-          <p className="text-sm">
-            {payment.referenceNumber} · {formatRs(payment.amountMinor)} · {payment.status}
-          </p>
-          <p className="text-sm text-muted-foreground">
-            Allocated {formatRs(payment.allocatedTotalMinor)} · Unapplied{" "}
-            {formatRs(payment.unappliedAmountMinor)}
-          </p>
-        </section>
-      ) : null}
+        <ScrollPanel framed={false} className="space-y-3 pr-1">
+          <div className="space-y-1">
+            <Label htmlFor={`${formId}-reason`}>Reason</Label>
+            <Textarea
+              id={`${formId}-reason`}
+              value={reason}
+              rows={3}
+              onChange={(event) => {
+                setSalePreview(null);
+                setPaymentPreview(null);
+                setReason(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                }
+              }}
+            />
+          </div>
 
-      <div className="space-y-1">
-        <Label htmlFor={`${formId}-reason`}>Reason</Label>
-        <Textarea
-          id={`${formId}-reason`}
-          value={reason}
-          rows={3}
-          onChange={(event) => {
-            setSalePreview(null);
-            setPaymentPreview(null);
-            setReason(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-            }
-          }}
-        />
+          {salePreview ? (
+            <section
+              className="space-y-1 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm"
+              aria-label="Sale impact preview"
+            >
+              <p>
+                Eligibility: {salePreview.eligibility.code} — {salePreview.eligibility.message}
+              </p>
+              <p>Reversal effects: {salePreview.reversalEffects.length} ledger line(s)</p>
+              {salePreview.proposedTotals ? (
+                <p>
+                  <span className="type-label">Proposed buyer total</span>{" "}
+                  <span className="type-figure">
+                    {formatHistoryMoney(salePreview.proposedTotals.totalTraderPaysMinor)}
+                  </span>
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+
+          {paymentPreview ? (
+            <section
+              className="space-y-1 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm"
+              aria-label="Payment reversal preview"
+            >
+              <p>Fingerprint {paymentPreview.previewFingerprint.slice(0, 12)}…</p>
+              {paymentPreview.blockingErrors.length > 0 ? (
+                <Alert variant="destructive">
+                  <AlertTitle>Reversal blocked</AlertTitle>
+                  <AlertDescription>{paymentPreview.blockingErrors.join(" ")}</AlertDescription>
+                </Alert>
+              ) : (
+                <p>Service preview allows reversal of the selected payment.</p>
+              )}
+            </section>
+          ) : null}
+        </ScrollPanel>
       </div>
-
-      {salePreview ? (
-        <section className="space-y-1 text-sm" aria-label="Sale impact preview">
-          <p>
-            Eligibility: {salePreview.eligibility.code} — {salePreview.eligibility.message}
-          </p>
-          <p>Reversal effects: {salePreview.reversalEffects.length} ledger line(s)</p>
-          {salePreview.proposedTotals ? (
-            <p>
-              Proposed buyer total{" "}
-              {formatHistoryMoney(salePreview.proposedTotals.totalTraderPaysMinor)}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
-
-      {paymentPreview ? (
-        <section className="space-y-1 text-sm" aria-label="Payment reversal preview">
-          <p>Fingerprint {paymentPreview.previewFingerprint.slice(0, 12)}…</p>
-          {paymentPreview.blockingErrors.length > 0 ? (
-            <Alert variant="destructive">
-              <AlertTitle>Reversal blocked</AlertTitle>
-              <AlertDescription>{paymentPreview.blockingErrors.join(" ")}</AlertDescription>
-            </Alert>
-          ) : (
-            <p>Service preview allows reversal of the selected payment.</p>
-          )}
-        </section>
-      ) : null}
 
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={onRequestClose}>

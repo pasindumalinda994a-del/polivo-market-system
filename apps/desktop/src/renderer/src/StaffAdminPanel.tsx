@@ -120,8 +120,8 @@ export function StaffAdminPanel() {
   const selected = candidates.find((item) => item.membershipId === selectedMembershipId);
 
   return (
-    <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-      <h2 className="text-base font-semibold">Add cashier / billing staff</h2>
+    <section className="space-y-3 rounded-lg border border-border p-4">
+      <h2 className="type-section">Add cashier / billing staff</h2>
       <p className="text-sm text-muted-foreground">
         Invite the person on the web Members page first. After they accept, click{" "}
         <strong>Refresh memberships</strong> so this host pulls the latest access snapshot, then
@@ -157,7 +157,7 @@ export function StaffAdminPanel() {
           <Label htmlFor="staff-membership">Membership</Label>
           <select
             id="staff-membership"
-            className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
             value={selectedMembershipId}
             disabled={pending}
             onChange={(event) => setSelectedMembershipId(event.target.value)}

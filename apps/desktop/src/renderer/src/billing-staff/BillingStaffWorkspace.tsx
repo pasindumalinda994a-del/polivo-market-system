@@ -10,6 +10,7 @@ import {
 } from "@polivo/contracts";
 import {
   Button,
+  DensityProvider,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -377,11 +378,8 @@ export function BillingStaffWorkspace({
 
   return (
     <PartyLayerContext.Provider value={partyLayers}>
-      <section
-        className="flex h-full min-h-0 flex-col gap-3"
-        aria-label={`${roleLabel} workspace`}
-      >
-        <header className="shrink-0 rounded-md border border-border bg-bg-surface px-3 py-2">
+      <section className="flex h-full min-h-0 flex-col gap-3" aria-label={`${roleLabel} workspace`}>
+        <header className="shrink-0 rounded-lg border border-border bg-bg-surface px-3 py-2">
           <div className="flex flex-wrap items-center gap-3">
             <nav
               className="flex min-w-0 flex-1 flex-wrap gap-2"
@@ -420,7 +418,9 @@ export function BillingStaffWorkspace({
               <NavButton
                 id="billing-staff-nav-print_settings"
                 label="F4 Settings"
-                onClick={() => openDestination("print_settings", "billing-staff-nav-print_settings")}
+                onClick={() =>
+                  openDestination("print_settings", "billing-staff-nav-print_settings")
+                }
               />
               <NavButton
                 id="billing-staff-nav-returns"
@@ -428,9 +428,12 @@ export function BillingStaffWorkspace({
                 onClick={() => openDestination("returns", "billing-staff-nav-returns")}
               />
             </nav>
-            <p className="shrink-0 text-center text-xs font-medium text-muted-foreground">
-              Working date · {dashboard?.workingDate ?? "pending"} ·{" "}
-              <time className="tabular-nums">{clockTime}</time>
+            <p className="type-meta shrink-0 text-center font-medium">
+              Working date ·{" "}
+              <span className="font-semibold text-text-primary tabular-nums">
+                {dashboard?.workingDate ?? "pending"}
+              </span>{" "}
+              · <time className="font-semibold text-text-primary tabular-nums">{clockTime}</time>
             </p>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
               <HeaderStatusIcon kind="local" status={local.status} detail={local.detail} />
@@ -464,9 +467,10 @@ export function BillingStaffWorkspace({
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
           <div className="flex min-h-0 flex-col gap-2">
             <div className="flex shrink-0 items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold">Buyers</h2>
-              <p className="text-xs text-muted-foreground">
-                Distinct buyer bills: {dashboard?.distinctBuyerBillCount ?? "—"}
+              <h2 className="type-section">Buyers</h2>
+              <p className="type-meta">
+                Distinct buyer bills:{" "}
+                <span className="type-figure">{dashboard?.distinctBuyerBillCount ?? "—"}</span>
               </p>
             </div>
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-3">
@@ -527,9 +531,10 @@ export function BillingStaffWorkspace({
           </div>
           <div className="flex min-h-0 flex-col gap-2">
             <div className="flex shrink-0 items-baseline justify-between gap-2">
-              <h2 className="text-sm font-semibold">Farmers</h2>
-              <p className="text-xs text-muted-foreground">
-                Distinct farmer bills: {dashboard?.distinctFarmerBillCount ?? "—"}
+              <h2 className="type-section">Farmers</h2>
+              <p className="type-meta">
+                Distinct farmer bills:{" "}
+                <span className="type-figure">{dashboard?.distinctFarmerBillCount ?? "—"}</span>
               </p>
             </div>
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-3">
@@ -588,21 +593,23 @@ export function BillingStaffWorkspace({
           </div>
         </div>
 
-        <section className="shrink-0 space-y-1" aria-label="Recent bills">
-          <h2 className="text-sm font-semibold">Recent bills</h2>
-          <div className="rounded-md border border-border">
+        <section className="shrink-0 space-y-2" aria-label="Recent bills">
+          <h2 className="type-section">Recent bills</h2>
+          <div className="overflow-hidden rounded-lg border border-border bg-bg-surface">
             <Table className="text-sm">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="h-8 px-2 text-xs">Bill</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Buyer</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Farmer</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Vegetable</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Weight</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Bags</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Price</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Rent</TableHead>
-                  <TableHead className="h-8 px-2 text-xs">Total</TableHead>
+              <TableHeader className="bg-state-neutral-bg">
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="h-8 px-3 text-xs font-semibold">Bill</TableHead>
+                  <TableHead className="h-8 px-3 text-xs font-semibold">Buyer</TableHead>
+                  <TableHead className="h-8 px-3 text-xs font-semibold">Farmer</TableHead>
+                  <TableHead className="h-8 px-3 text-xs font-semibold">Vegetable</TableHead>
+                  <TableHead className="h-8 px-3 text-right text-xs font-semibold">
+                    Weight
+                  </TableHead>
+                  <TableHead className="h-8 px-3 text-right text-xs font-semibold">Bags</TableHead>
+                  <TableHead className="h-8 px-3 text-right text-xs font-semibold">Price</TableHead>
+                  <TableHead className="h-8 px-3 text-right text-xs font-semibold">Rent</TableHead>
+                  <TableHead className="h-8 px-3 text-right text-xs font-semibold">Total</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -619,7 +626,7 @@ export function BillingStaffWorkspace({
         </section>
 
         <nav
-          className="flex shrink-0 flex-wrap gap-2 border-t border-border pt-2"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border pt-3"
           aria-label={`${roleLabel} reports`}
         >
           <NavButton
@@ -658,7 +665,8 @@ export function BillingStaffWorkspace({
           }}
         >
           <DialogContent
-            className="flex max-h-[85vh] w-[min(100%,72rem)] max-w-6xl flex-col overflow-hidden"
+            data-testid="billing-staff-popup-frame"
+            className="flex h-[calc(100vh-3rem)] max-h-[52rem] w-[calc(100vw-3rem)] max-w-[80rem] flex-col gap-3 overflow-hidden p-5"
             onEscapeKeyDown={(event) => {
               const top = popup.layers[popup.layers.length - 1];
               if (top === "inline" || top === "suggestion") {
@@ -666,113 +674,118 @@ export function BillingStaffWorkspace({
               }
             }}
           >
-            <DialogHeader>
-              <DialogTitle>
-                {popup.context ? POPUP_TITLES[popup.context.popupType] : roleLabel}
-              </DialogTitle>
-              <DialogDescription>
-                {popup.context?.mode === "existing"
-                  ? "The dashboard stays open behind this popup."
-                  : "This popup does not submit a financial change."}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="min-h-0 flex-1 overflow-auto">
-              {popup.context?.mode === "existing" && popup.lifecycle === "ready" ? (
-                renderExistingPanel(popup.context.popupType, popup.context, {
-                  onUnsavedChange: (unsaved) => {
-                    unsavedRef.current = unsaved;
-                  },
-                  onRegisterSaveClose: (handler) => {
-                    saveCloseRef.current = handler;
-                  },
-                  onDraftMutated: () => {
-                    void refresh();
-                  },
-                  packageRulesEpoch,
-                  onPackageRulesChanged: () => {
-                    setPackageRulesEpoch((current) => current + 1);
-                  },
-                  onRequestClose: () => {
-                    unsavedRef.current = false;
-                    saveCloseRef.current = null;
-                    setPopup(CLOSED_POPUP);
-                  },
-                  onOpenResaleBuyerBill: (input) => {
-                    unsavedRef.current = false;
-                    saveCloseRef.current = null;
-                    invokingRef.current = "returns-open-resale-buyer-bill";
-                    setPopup(
-                      openPopup(CLOSED_POPUP, {
-                        popupType: "buyer_bill",
-                        mode: destinationMode("buyer_bill", capabilities),
-                        invokingControlId: "returns-open-resale-buyer-bill",
-                        partyId: input.buyerId,
-                        billId: null,
-                        draftId: null,
-                        draftReference: null,
-                        saleId: null,
-                        saleLineId: null,
-                        workingDate: dashboard?.workingDate ?? null,
-                        saleType: "returned_stock_resale",
-                        returnLotId: input.returnLotId,
-                        resaleQuantityHundredths: input.resaleQuantityHundredths,
-                        resaleUnitPricePerKgMinor: input.resaleUnitPricePerKgMinor,
+            <DensityProvider value="compact">
+              <DialogHeader className="shrink-0 border-b border-border pb-2.5">
+                <DialogTitle className="text-lg leading-7">
+                  {popup.context ? POPUP_TITLES[popup.context.popupType] : roleLabel}
+                </DialogTitle>
+                <DialogDescription className="sr-only">
+                  {popup.context?.mode === "existing"
+                    ? "The dashboard stays open behind this popup."
+                    : "This popup does not submit a financial change."}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+                {popup.context?.mode === "existing" && popup.lifecycle === "ready" ? (
+                  renderExistingPanel(popup.context.popupType, popup.context, {
+                    onUnsavedChange: (unsaved) => {
+                      unsavedRef.current = unsaved;
+                    },
+                    onRegisterSaveClose: (handler) => {
+                      saveCloseRef.current = handler;
+                    },
+                    onDraftMutated: () => {
+                      void refresh();
+                    },
+                    packageRulesEpoch,
+                    onPackageRulesChanged: () => {
+                      setPackageRulesEpoch((current) => current + 1);
+                    },
+                    onRequestClose: () => {
+                      unsavedRef.current = false;
+                      saveCloseRef.current = null;
+                      setPopup(CLOSED_POPUP);
+                    },
+                    onOpenResaleBuyerBill: (input) => {
+                      unsavedRef.current = false;
+                      saveCloseRef.current = null;
+                      invokingRef.current = "returns-open-resale-buyer-bill";
+                      setPopup(
+                        openPopup(CLOSED_POPUP, {
+                          popupType: "buyer_bill",
+                          mode: destinationMode("buyer_bill", capabilities),
+                          invokingControlId: "returns-open-resale-buyer-bill",
+                          partyId: input.buyerId,
+                          billId: null,
+                          draftId: null,
+                          draftReference: null,
+                          saleId: null,
+                          saleLineId: null,
+                          workingDate: dashboard?.workingDate ?? null,
+                          saleType: "returned_stock_resale",
+                          returnLotId: input.returnLotId,
+                          resaleQuantityHundredths: input.resaleQuantityHundredths,
+                          resaleUnitPricePerKgMinor: input.resaleUnitPricePerKgMinor,
+                        }),
+                      );
+                    },
+                    onOpenReports: (input) => {
+                      unsavedRef.current = false;
+                      saveCloseRef.current = null;
+                      invokingRef.current = input.invokingControlId;
+                      setPopup(
+                        openPopup(CLOSED_POPUP, {
+                          popupType: "reports",
+                          mode: destinationMode("reports", capabilities),
+                          invokingControlId: input.invokingControlId,
+                          partyId: input.partyId ?? null,
+                          billId: null,
+                          draftId: null,
+                          draftReference: null,
+                          saleId: null,
+                          saleLineId: null,
+                          workingDate: dashboard?.workingDate ?? null,
+                          reportType: input.reportType ?? null,
+                          statementPartyKind: input.statementPartyKind ?? null,
+                        }),
+                      );
+                    },
+                  })
+                ) : (
+                  <PopupNotice popup={popup} />
+                )}
+              </div>
+              {popup.guardMessage ? (
+                <p className="shrink-0 text-sm text-state-error">{popup.guardMessage}</p>
+              ) : null}
+              <div className="flex shrink-0 justify-end border-t border-border pt-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    setPopup((current) =>
+                      applyBillingStaffShortcut(current, "close_layer", {
+                        capabilities,
+                        invokingControlId:
+                          current.context?.invokingControlId ?? "billing-staff-nav-buyer_bill",
+                        unsaved: unsavedRef.current,
                       }),
-                    );
-                  },
-                  onOpenReports: (input) => {
-                    unsavedRef.current = false;
-                    saveCloseRef.current = null;
-                    invokingRef.current = input.invokingControlId;
-                    setPopup(
-                      openPopup(CLOSED_POPUP, {
-                        popupType: "reports",
-                        mode: destinationMode("reports", capabilities),
-                        invokingControlId: input.invokingControlId,
-                        partyId: input.partyId ?? null,
-                        billId: null,
-                        draftId: null,
-                        draftReference: null,
-                        saleId: null,
-                        saleLineId: null,
-                        workingDate: dashboard?.workingDate ?? null,
-                        reportType: input.reportType ?? null,
-                        statementPartyKind: input.statementPartyKind ?? null,
-                      }),
-                    );
-                  },
-                })
-              ) : (
-                <PopupNotice popup={popup} />
-              )}
-            </div>
-            {popup.guardMessage ? (
-              <p className="text-sm text-state-error">{popup.guardMessage}</p>
-            ) : null}
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() =>
-                  setPopup((current) =>
-                    applyBillingStaffShortcut(current, "close_layer", {
-                      capabilities,
-                      invokingControlId:
-                        current.context?.invokingControlId ?? "billing-staff-nav-buyer_bill",
-                      unsaved: unsavedRef.current,
-                    }),
-                  )
-                }
-              >
-                Close
-              </Button>
-            </div>
+                    )
+                  }
+                >
+                  Close
+                </Button>
+              </div>
+            </DensityProvider>
           </DialogContent>
         </Dialog>
       </section>
     </PartyLayerContext.Provider>
   );
 }
+
+const ROW_BUTTON_CLASS =
+  "w-full rounded-md border border-border bg-bg-surface px-2.5 py-2 text-left text-sm transition-colors hover:border-accent-primary/40 hover:bg-bg-selected";
 
 function blankToUndefined(value: string): string | undefined {
   const trimmed = value.trim();
@@ -799,8 +812,8 @@ function DashboardCard({
   children: ReactNode;
 }) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-2 rounded-md border border-border p-2">
-      <h3 className="shrink-0 text-sm font-semibold">{title}</h3>
+    <section className="flex min-h-0 flex-1 flex-col gap-2 rounded-lg border border-border bg-bg-surface p-2.5">
+      <h3 className="type-card-title shrink-0">{title}</h3>
       <Input
         aria-label={`${title} search`}
         value={search}
@@ -808,7 +821,7 @@ function DashboardCard({
         onChange={(event) => onSearch(event.target.value)}
         className="h-8 shrink-0 rounded-sm px-2 py-1 text-sm font-medium"
       />
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
         {loading ? <BillingStaffStateView state="loading" /> : null}
         {failed ? <BillingStaffStateView state="error" /> : null}
         {!loading && !failed && empty ? (
@@ -838,7 +851,7 @@ function PaidButton({
     <button
       id={controlId}
       type="button"
-      className="w-full rounded-md border border-border px-2 py-2 text-left text-sm"
+      className={ROW_BUTTON_CLASS}
       onClick={() =>
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
@@ -846,7 +859,8 @@ function PaidButton({
         })
       }
     >
-      <span className="font-semibold">{row.partyShortCode}</span> {row.billNumber}
+      <span className="font-semibold text-text-primary">{row.partyShortCode}</span>{" "}
+      <span className="tabular-nums text-text-muted">{row.billNumber}</span>
     </button>
   );
 }
@@ -869,7 +883,7 @@ function RemainingButton({
     <button
       id={controlId}
       type="button"
-      className="w-full rounded-md border border-border px-2 py-2 text-left text-sm"
+      className={ROW_BUTTON_CLASS}
       onClick={() =>
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
@@ -877,7 +891,8 @@ function RemainingButton({
         })
       }
     >
-      <span className="font-semibold">{row.partyShortCode}</span> {row.billNumber}
+      <span className="font-semibold text-text-primary">{row.partyShortCode}</span>{" "}
+      <span className="tabular-nums text-text-muted">{row.billNumber}</span>
     </button>
   );
 }
@@ -901,7 +916,7 @@ function OpenButton({
     <button
       id={controlId}
       type="button"
-      className="w-full rounded-md border border-border px-2 py-2 text-left text-sm"
+      className={ROW_BUTTON_CLASS}
       onClick={() =>
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
@@ -915,8 +930,13 @@ function OpenButton({
         })
       }
     >
-      <span className="font-semibold">{row.partyShortCode}</span>
-      {documentNumber ? <> {documentNumber}</> : null}
+      <span className="font-semibold text-text-primary">{row.partyShortCode}</span>
+      {documentNumber ? (
+        <>
+          {" "}
+          <span className="tabular-nums text-text-muted">{documentNumber}</span>
+        </>
+      ) : null}
     </button>
   );
 }
@@ -935,11 +955,11 @@ function RecentRow({
   const controlId = `billing-staff-line-${row.saleLineId}`;
   return (
     <TableRow>
-      <TableCell className="h-8 px-2">
+      <TableCell className="h-8 px-3">
         <button
           id={controlId}
           type="button"
-          className="text-left underline-offset-2 hover:underline"
+          className="text-left font-semibold text-text-primary tabular-nums underline-offset-2 hover:text-accent-primary hover:underline"
           onClick={() =>
             onOpen("buyer_bill", controlId, {
               partyId: row.buyerId,
@@ -952,18 +972,18 @@ function RecentRow({
           {row.billNumber ?? row.draftReference ?? row.saleId}
         </button>
       </TableCell>
-      <TableCell className="h-8 px-2">{row.buyerShortCode}</TableCell>
-      <TableCell className="h-8 px-2">{row.farmerShortCode ?? "—"}</TableCell>
-      <TableCell className="h-8 px-2">{row.vegetableCode}</TableCell>
-      <TableCell className="h-8 px-2">
+      <TableCell className="h-8 px-3 font-medium">{row.buyerShortCode}</TableCell>
+      <TableCell className="h-8 px-3 font-medium">{row.farmerShortCode ?? "—"}</TableCell>
+      <TableCell className="h-8 px-3 text-text-muted">{row.vegetableCode}</TableCell>
+      <TableCell className="h-8 px-3 text-right tabular-nums">
         {row.weightHundredths === null ? "Unavailable" : row.weightHundredths}
       </TableCell>
-      <TableCell className="h-8 px-2">{row.packageCount}</TableCell>
-      <TableCell className="h-8 px-2">
+      <TableCell className="h-8 px-3 text-right tabular-nums">{row.packageCount}</TableCell>
+      <TableCell className="h-8 px-3 text-right tabular-nums">
         {row.pricePerKgMinor === null ? "Unavailable" : formatDashboardMoney(row.pricePerKgMinor)}
       </TableCell>
-      <TableCell className="h-8 px-2">Unavailable</TableCell>
-      <TableCell className="h-8 px-2">
+      <TableCell className="h-8 px-3 text-right text-text-muted">Unavailable</TableCell>
+      <TableCell className="type-figure h-8 px-3 text-right">
         {row.lineTotalMinor === null ? "Unavailable" : formatDashboardMoney(row.lineTotalMinor)}
       </TableCell>
     </TableRow>
@@ -981,16 +1001,25 @@ function NavButton({
   onClick: () => void;
   disabled?: boolean;
 }) {
+  const shortcut = /^(F\d{1,2}) (.+)$/.exec(label);
   return (
     <Button
       id={id}
       type="button"
       size="xs"
       variant="outline"
+      className="gap-1.5 font-medium"
       onClick={onClick}
       disabled={disabled}
     >
-      {label}
+      {shortcut ? (
+        <>
+          <span className="type-kbd">{shortcut[1]}</span>
+          <span>{` ${shortcut[2]}`}</span>
+        </>
+      ) : (
+        label
+      )}
     </Button>
   );
 }

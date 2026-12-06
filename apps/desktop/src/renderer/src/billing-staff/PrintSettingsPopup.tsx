@@ -1,12 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Button,
-  Input,
-  Label,
-} from "@polivo/ui";
+import { Alert, AlertDescription, AlertTitle, Button, Input, Label } from "@polivo/ui";
 
 type PrinterOption = { name: string; displayName: string; isDefault: boolean };
 
@@ -161,7 +154,7 @@ export function PrintSettingsPopup({
   return (
     <div className="space-y-4" aria-label="Print settings">
       <header>
-        <h3 className="text-base font-semibold">Print Settings</h3>
+        <h3 className="type-section">Print Settings</h3>
         <p className="text-sm text-muted-foreground">
           Terminal-local printer preferences and nonfinancial test printing. Profiles remain test
           profiles until physical acceptance.
@@ -181,11 +174,14 @@ export function PrintSettingsPopup({
         </Alert>
       ) : null}
 
-      <section className="space-y-2" aria-label="Printer preferences">
+      <section
+        className="space-y-2 rounded-lg border border-border p-4"
+        aria-label="Printer preferences"
+      >
         <Label htmlFor={`${formId}-printer`}>System printer</Label>
         <select
           id={`${formId}-printer`}
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
           value={draftPrinter}
           disabled={!canConfigure}
           onChange={(event) => setDraftPrinter(event.target.value)}
@@ -201,22 +197,24 @@ export function PrintSettingsPopup({
         <Label htmlFor={`${formId}-profile`}>Paper profile</Label>
         <select
           id={`${formId}-profile`}
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
           value={draftProfile}
           disabled={!canConfigure}
-          onChange={(event) =>
-            setDraftProfile(event.target.value as PrinterConfig["paperProfile"])
-          }
+          onChange={(event) => setDraftProfile(event.target.value as PrinterConfig["paperProfile"])}
         >
           <option value="thermal-80mm-test">thermal-80mm-test (uncalibrated)</option>
           <option value="a4-paged-test">a4-paged-test (uncalibrated)</option>
         </select>
         <p className="text-sm text-muted-foreground">
-          Current status: {config ? `${config.displayLabel} / ${config.paperProfile}` : "Not configured"}
+          Current status:{" "}
+          {config ? `${config.displayLabel} / ${config.paperProfile}` : "Not configured"}
         </p>
       </section>
 
-      <section className="space-y-2" aria-label="Stall print identity">
+      <section
+        className="space-y-2 rounded-lg border border-border p-4"
+        aria-label="Stall print identity"
+      >
         <Label htmlFor={`${formId}-stall-name`}>Stall display name</Label>
         <Input
           id={`${formId}-stall-name`}
@@ -237,7 +235,12 @@ export function PrintSettingsPopup({
         <Button type="button" variant="outline" onClick={onRequestClose}>
           Close
         </Button>
-        <Button type="button" disabled={busy || !config} onClick={() => void printTestPage()}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy || !config}
+          onClick={() => void printTestPage()}
+        >
           Test Print
         </Button>
         <Button

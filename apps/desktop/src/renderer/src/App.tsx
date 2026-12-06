@@ -375,9 +375,10 @@ export default function App() {
   const switchWorkspaceLabel = switchTarget ? WORKSPACE_LABELS[switchTarget] : null;
   const onSwitchWorkspace = switchTarget ? () => switchOwnerWorkspace(switchTarget) : undefined;
 
-  function renderSettingsStack() {
+  function renderSettingsStack(layout: "stack" | "tabs" = "stack") {
     return (
       <SettingsWorkspaceStack
+        layout={layout}
         hostAvailable={hostAvailable}
         signedIn={signedIn}
         staffKey={staffSessionKey}
@@ -613,7 +614,7 @@ export default function App() {
             );
           }
           if (popupType === "print_settings") {
-            return renderSettingsStack();
+            return renderSettingsStack("tabs");
           }
           if (popupType === "staff_admin") {
             return isLocalOwner ? <StaffAdminPanel key={staffSessionKey ?? "signed-out"} /> : null;

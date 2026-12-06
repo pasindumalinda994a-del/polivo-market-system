@@ -92,7 +92,9 @@ function dashboardFixture(): BillingStaffDashboardResponse {
 }
 
 function renderWorkspace(
-  loadDashboard: () => Promise<{ ok: true; data: BillingStaffDashboardResponse } | { ok: false; code: string; message: string }>,
+  loadDashboard: () => Promise<
+    { ok: true; data: BillingStaffDashboardResponse } | { ok: false; code: string; message: string }
+  >,
   overrides: Partial<{
     stallName: string;
     staffDisplayName: string;
@@ -142,15 +144,17 @@ describe("BillingStaffWorkspace profile chrome", () => {
     const header = workspace.querySelector("header");
     expect(header).not.toBeNull();
     const mainMenu = screen.getByRole("navigation", { name: "Owner main menu" });
-    const workingDate = screen.getByText(
-      workingDateText(/^Working date · pending · \d{2}:\d{2}$/),
-    );
+    const workingDate = screen.getByText(workingDateText(/^Working date · pending · \d{2}:\d{2}$/));
     const accountTrigger = screen.getByRole("button", { name: "Account menu" });
     expect(header).toContainElement(mainMenu);
     expect(header).toContainElement(workingDate);
     expect(header).toContainElement(accountTrigger);
-    expect(mainMenu.compareDocumentPosition(workingDate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(workingDate.compareDocumentPosition(accountTrigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      mainMenu.compareDocumentPosition(workingDate) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      workingDate.compareDocumentPosition(accountTrigger) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.queryByText(/Polivo/i)).not.toBeInTheDocument();
     // Stall name and role sit on the profile trigger; staff name stays inside the menu.
     expect(within(accountTrigger).getByText("Test stall")).toBeInTheDocument();
@@ -327,5 +331,19 @@ describe("BillingStaffWorkspace", () => {
     const after = new KeyboardEvent("keydown", { key: "F10", bubbles: true, cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
+  });
+
+  it("opens popups in one fixed-height frame whose body is a flex column", async () => {
+    renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
+    await screen.findAllByText("T-444445");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByRole("heading", { name: "Buyer bill" });
+    const frame = screen.getByTestId("billing-staff-popup-frame");
+    expect(frame.className).toContain("h-[calc(100vh-3rem)]");
+    expect(frame.className).toContain("max-h-[52rem]");
+    expect(frame.className).not.toContain("max-h-[85vh]");
+    const body = screen.getByText("Existing panel").parentElement as HTMLElement;
+    expect(body.className).toContain("flex-col");
+    expect(body.className).toContain("min-h-0");
   });
 });

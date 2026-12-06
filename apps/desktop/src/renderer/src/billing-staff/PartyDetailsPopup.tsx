@@ -10,12 +10,14 @@ import {
   Button,
   Input,
   Label,
+  ScrollPanel,
 } from "@polivo/ui";
 
 import type { BuyerRecord, FarmerRecord } from "../../../preload/index";
 
 import { AccountStatementPanel } from "../AccountStatementPanel";
 import { PartyIdentitySelector } from "./PartyIdentitySelector";
+import { POPUP_COLUMN, POPUP_COLUMNS } from "./popup-layout";
 
 type PartyRecord = FarmerRecord | BuyerRecord;
 type PartyKind = "buyer" | "farmer";
@@ -241,6 +243,7 @@ export function PartyDetailsPopup({
   if (statementOpen && selected !== null) {
     return (
       <AccountStatementPanel
+        fill
         partyKind={kind === "buyer" ? "trader" : "farmer"}
         partyId={selected.id}
         partyLabel={`${selected.shortCode} · ${selected.displayName}`}
@@ -254,163 +257,188 @@ export function PartyDetailsPopup({
   }
 
   return (
-    <section className="space-y-3" aria-label={title}>
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="min-w-48 flex-1">
-          <Label htmlFor={`${kind}-search`}>Search by short code / name</Label>
-          <Input
-            id={`${kind}-search`}
-            value={query}
-            disabled={!ready}
-            onChange={(event) => setQuery(event.target.value)}
-          />
+    <section
+      className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_minmax(0,24rem)]`}
+      aria-label={title}
+    >
+      <div className={POPUP_COLUMN}>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-48 flex-1">
+            <Label htmlFor={`${kind}-search`}>Search by short code / name</Label>
+            <Input
+              id={`${kind}-search`}
+              value={query}
+              disabled={!ready}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+          <label className="type-label">
+            Status
+            <select
+              className="ml-2 h-8 rounded-sm border border-input bg-bg-surface px-2 text-sm font-normal text-text-primary"
+              value={active}
+              disabled={!ready}
+              onChange={(event) => setActive(event.target.value === "all" ? "all" : "active")}
+            >
+              <option value="active">Active</option>
+              <option value="all">All</option>
+            </select>
+          </label>
         </div>
-        <label className="text-sm">
-          Status
-          <select
-            className="ml-2 rounded-md border border-border bg-bg-surface px-2 py-1"
-            value={active}
-            disabled={!ready}
-            onChange={(event) => setActive(event.target.value === "all" ? "all" : "active")}
-          >
-            <option value="active">Active</option>
-            <option value="all">All</option>
-          </select>
-        </label>
-      </div>
-      <div className="max-h-48 overflow-auto rounded-md border border-border">
-        <table className="w-full text-left text-sm">
-          <thead>
-            <tr className="border-b border-border">
-              <th className="px-2 py-1">Short code</th>
-              <th className="px-2 py-1">Name</th>
-              <th className="px-2 py-1">Status</th>
-              <th className="px-2 py-1">Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item) => (
-              <tr key={item.id} className="border-b border-border">
-                <td className="px-2 py-1">{item.shortCode}</td>
-                <td className="px-2 py-1">{item.displayName}</td>
-                <td className="px-2 py-1">{item.isActive ? "Active" : "Inactive"}</td>
-                <td className="px-2 py-1">
-                  <Button type="button" variant="outline" onClick={() => applyParty(item, false)}>
-                    {item.isActive ? "Edit" : "View"}
-                  </Button>
-                </td>
+        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-bg-surface">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="sticky top-0 border-b border-border bg-state-neutral-bg">
+                <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">
+                  Short code
+                </th>
+                <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Name</th>
+                <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Status</th>
+                <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Action</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {loading ? <p className="px-2 py-2 text-sm">Loading parties.</p> : null}
-        {!loading && listMessage ? <p className="px-2 py-2 text-sm">{listMessage}</p> : null}
-      </div>
-      <div className="grid gap-2 md:grid-cols-2">
-        <div>
-          <Label htmlFor={`${kind}-code`}>Short code</Label>
-          <Input
-            id={`${kind}-code`}
-            value={shortCode}
-            disabled={!ready || !creating}
-            onChange={(event) => setShortCode(event.target.value)}
-          />
-        </div>
-        <div>
-          <Label htmlFor={`${kind}-name`}>Full name</Label>
-          <Input
-            id={`${kind}-name`}
-            value={name}
-            disabled={!ready || readOnly}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </div>
-        <div>
-          <Label htmlFor={`${kind}-contact`}>Contact</Label>
-          <Input
-            id={`${kind}-contact`}
-            value={contact}
-            disabled={!ready || readOnly}
-            onChange={(event) => setContact(event.target.value)}
-          />
-        </div>
-        <div>
-          <Label htmlFor={`${kind}-locality`}>Locality</Label>
-          <Input
-            id={`${kind}-locality`}
-            value={locality}
-            disabled={!ready || readOnly}
-            onChange={(event) => setLocality(event.target.value)}
-          />
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr
+                  key={item.id}
+                  className="border-b border-border transition-colors last:border-0 hover:bg-bg-selected/60"
+                >
+                  <td className="px-3 py-1.5 font-semibold">{item.shortCode}</td>
+                  <td className="px-3 py-1.5">{item.displayName}</td>
+                  <td className="px-3 py-1.5 text-muted-foreground">
+                    {item.isActive ? "Active" : "Inactive"}
+                  </td>
+                  <td className="px-3 py-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => applyParty(item, false)}
+                    >
+                      {item.isActive ? "Edit" : "View"}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {loading ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">Loading parties.</p>
+          ) : null}
+          {!loading && listMessage ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">{listMessage}</p>
+          ) : null}
         </div>
       </div>
-      <p className="text-sm">
-        Status: {selected === null ? "New" : selected.isActive ? "Active" : "Inactive"}
-      </p>
-      {canViewAccounts && selected !== null ? (
+      <ScrollPanel framed={false} className="space-y-3 pr-1">
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <Label htmlFor={`${kind}-code`}>Short code</Label>
+            <Input
+              id={`${kind}-code`}
+              value={shortCode}
+              disabled={!ready || !creating}
+              onChange={(event) => setShortCode(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor={`${kind}-name`}>Full name</Label>
+            <Input
+              id={`${kind}-name`}
+              value={name}
+              disabled={!ready || readOnly}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor={`${kind}-contact`}>Contact</Label>
+            <Input
+              id={`${kind}-contact`}
+              value={contact}
+              disabled={!ready || readOnly}
+              onChange={(event) => setContact(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor={`${kind}-locality`}>Locality</Label>
+            <Input
+              id={`${kind}-locality`}
+              value={locality}
+              disabled={!ready || readOnly}
+              onChange={(event) => setLocality(event.target.value)}
+            />
+          </div>
+        </div>
+        <p className="text-sm">
+          Status: {selected === null ? "New" : selected.isActive ? "Active" : "Inactive"}
+        </p>
+        {canViewAccounts && selected !== null ? (
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => setStatementOpen(true)}>
+              Statement
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() =>
+                onOpenReports?.({
+                  invokingControlId: `${kind}-open-reports`,
+                  partyId: selected.id,
+                  statementPartyKind: kind === "farmer" ? "farmer" : "trader",
+                  reportType: "outstanding",
+                })
+              }
+            >
+              Open in Reports
+            </Button>
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" onClick={() => setStatementOpen(true)}>
-            Statement
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => applyParty(null, true)}
+            disabled={!ready}
+          >
+            New party
           </Button>
           <Button
             type="button"
             variant="outline"
-            onClick={() =>
-              onOpenReports?.({
-                invokingControlId: `${kind}-open-reports`,
-                partyId: selected.id,
-                statementPartyKind: kind === "farmer" ? "farmer" : "trader",
-                reportType: "outstanding",
-              })
-            }
+            disabled={!ready || selected === null || !selected.isActive}
+            onClick={() => setConfirmOpen(true)}
           >
-            Open in Reports
+            Deactivate
+          </Button>
+          <Button
+            type="button"
+            disabled={!ready || readOnly || (!creating && selected === null)}
+            onClick={() => void save()}
+          >
+            Save
           </Button>
         </div>
-      ) : null}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => applyParty(null, true)}
+        {feedback ? <p className="text-sm">{feedback}</p> : null}
+        {error ? <p className="text-sm text-state-error">{error}</p> : null}
+        {!ready ? (
+          <p className="text-sm">
+            Party changes need a signed-in session that can register parties.
+          </p>
+        ) : null}
+        <PartyIdentitySelector
+          kind={kind}
+          client={client}
           disabled={!ready}
-        >
-          New party
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!ready || selected === null || !selected.isActive}
-          onClick={() => setConfirmOpen(true)}
-        >
-          Deactivate
-        </Button>
-        <Button
-          type="button"
-          disabled={!ready || readOnly || (!creating && selected === null)}
-          onClick={() => void save()}
-        >
-          Save
-        </Button>
-      </div>
-      {feedback ? <p className="text-sm">{feedback}</p> : null}
-      {error ? <p className="text-sm text-state-error">{error}</p> : null}
-      {!ready ? (
-        <p className="text-sm">Party changes need a signed-in session that can register parties.</p>
-      ) : null}
-      <PartyIdentitySelector
-        kind={kind}
-        client={client}
-        disabled={!ready}
-        onCommit={(party) => {
-          applyParty(party, false);
-          setFeedback(
-            party.registrationClassification === "temporary"
-              ? `Temporary ${noun} ${party.shortCode} is ready. Billing with it stays unavailable.`
-              : `Selected ${party.shortCode}.`,
-          );
-        }}
-      />
+          onCommit={(party) => {
+            applyParty(party, false);
+            setFeedback(
+              party.registrationClassification === "temporary"
+                ? `Temporary ${noun} ${party.shortCode} is ready. Billing with it stays unavailable.`
+                : `Selected ${party.shortCode}.`,
+            );
+          }}
+        />
+      </ScrollPanel>
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>

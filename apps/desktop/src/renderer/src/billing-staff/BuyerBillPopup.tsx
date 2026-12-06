@@ -19,6 +19,8 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
+  ScrollPanel,
   TableHead,
   TableHeader,
   TableRow,
@@ -69,16 +71,14 @@ import {
   type BuyerBillRecallMemory,
 } from "./buyer-bill-keyboard";
 import { BillToBillAllocation } from "./BillToBillAllocation";
-import {
-  findObligationForBill,
-  type SettlementMode,
-} from "./bill-to-bill-settlement";
+import { findObligationForBill, type SettlementMode } from "./bill-to-bill-settlement";
 import { CorrectionReversalPopup } from "./CorrectionReversalPopup";
 import { ReturnsPopup } from "./ReturnsPopup";
 import { formatDashboardMoney } from "./format";
 import { MISSING_CORRECT_CAPABILITY_MESSAGE } from "./history-documents";
 import { PartyIdentitySelector } from "./PartyIdentitySelector";
 import type { PopupContext } from "./popup-controller";
+import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import { RESALE_FINALIZE_BLOCKED_UI_MESSAGE, formatReturnKg, formatReturnMoney } from "./returns";
 
 type PartyRecord = FarmerRecord | BuyerRecord;
@@ -120,7 +120,8 @@ export type BuyerBillPopupProps = {
   onRequestClose: () => void;
 };
 
-type FocusTarget = "buyer" | "farmer" | "vegetable" | "package" | "gross" | "price" | "quantity" | "rent";
+type FocusTarget =
+  "buyer" | "farmer" | "vegetable" | "package" | "gross" | "price" | "quantity" | "rent";
 
 function identityClient(kind: "buyer" | "farmer") {
   const bridge = kind === "buyer" ? window.polivoBuyers : window.polivoFarmers;
@@ -166,9 +167,7 @@ export function BuyerBillPopup({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<BuyerBillViewMode>(
-    context.billId ? "posted" : "draft",
-  );
+  const [viewMode, setViewMode] = useState<BuyerBillViewMode>(context.billId ? "posted" : "draft");
   const [confirmSummary, setConfirmSummary] = useState<FinalizeConfirmSummary | null>(null);
   const [finalizeIntent, setFinalizeIntent] = useState<FinalizeIntent>("finish");
   const [postedBill, setPostedBill] = useState<TraderBillRecordDto | null>(null);
@@ -223,16 +222,11 @@ export function BuyerBillPopup({
 
   const draftMutationsAllowed = viewMode === "draft";
   const canMutate =
-    hostAvailable &&
-    signedIn &&
-    (canCreate || canEditDraft) &&
-    !busy &&
-    draftMutationsAllowed;
+    hostAvailable && signedIn && (canCreate || canEditDraft) && !busy && draftMutationsAllowed;
   const activeRule =
     vegetable && packageType
-      ? packageRules.find(
-          (rule) => rule.packageTypeId === packageType.id && rule.isActive,
-        ) ?? null
+      ? (packageRules.find((rule) => rule.packageTypeId === packageType.id && rule.isActive) ??
+        null)
       : null;
 
   useEffect(() => {
@@ -379,12 +373,8 @@ export function BuyerBillPopup({
       return;
     }
     try {
-      const gross = grossText.trim()
-        ? weightHundredthsFromMajorDecimalString(grossText.trim())
-        : 0;
-      const price = priceText.trim()
-        ? moneyMinorFromMajorDecimalString(priceText.trim())
-        : 0;
+      const gross = grossText.trim() ? weightHundredthsFromMajorDecimalString(grossText.trim()) : 0;
+      const price = priceText.trim() ? moneyMinorFromMajorDecimalString(priceText.trim()) : 0;
       const quantity = /^\d+$/.test(quantityText.trim())
         ? Number.parseInt(quantityText.trim(), 10)
         : 0;
@@ -708,17 +698,7 @@ export function BuyerBillPopup({
     return () => onRegisterSaveClose(null);
     // Re-register when save dependencies change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    buyer,
-    lines,
-    saleId,
-    revision,
-    entryDirty,
-    dirty,
-    hostAvailable,
-    businessDate,
-    viewMode,
-  ]);
+  }, [buyer, lines, saleId, revision, entryDirty, dirty, hostAvailable, businessDate, viewMode]);
 
   async function acceptLine(): Promise<void> {
     if (!enterGuard.current.begin({ repeat: false })) {
@@ -1018,7 +998,10 @@ export function BuyerBillPopup({
           }
           await clearFinalizeInFlight();
           setBusy(false);
-          if (kind === "definite_conflict" && /revision|modified by another/i.test(result.message)) {
+          if (
+            kind === "definite_conflict" &&
+            /revision|modified by another/i.test(result.message)
+          ) {
             setConflict(result.message);
             setViewMode("draft");
             return;
@@ -1184,9 +1167,7 @@ export function BuyerBillPopup({
     setGrossText(formatWeightMajor(line.grossWeightHundredths));
     setPriceText(formatMoneyMinor(line.unitPricePerKgMinor));
     setQuantityText(String(line.packageQuantity));
-    setRentText(
-      line.rentPerPackageMinor > 0 ? formatMoneyMinor(line.rentPerPackageMinor) : "",
-    );
+    setRentText(line.rentPerPackageMinor > 0 ? formatMoneyMinor(line.rentPerPackageMinor) : "");
     setEntryDirty(true);
     setFocusTarget("gross");
   }
@@ -1333,7 +1314,7 @@ export function BuyerBillPopup({
 
   if (viewMode === "posted" && postedBill && correctionOpen) {
     return (
-      <div className="space-y-4 p-2">
+      <div className={POPUP_VIEW}>
         <CorrectionReversalPopup
           mode="buyer_correction"
           target={{
@@ -1362,7 +1343,7 @@ export function BuyerBillPopup({
 
   if (viewMode === "posted" && postedBill && returnsOpen) {
     return (
-      <div className="space-y-4 p-2">
+      <div className={POPUP_VIEW}>
         <ReturnsPopup
           entry={{
             returnMode: "buyer",
@@ -1420,25 +1401,27 @@ export function BuyerBillPopup({
         ? "Bill is fully paid."
         : null;
     return (
-      <div className="space-y-4" aria-label="Posted buyer bill">
+      <div className={POPUP_VIEW} aria-label="Posted buyer bill">
         <header className="grid grid-cols-1 gap-3 md:grid-cols-4">
           <div>
-            <p className="text-xs text-muted-foreground">Bill No</p>
-            <p className="font-mono text-sm">{postedBill.billNumber}</p>
+            <p className="type-label">Bill No</p>
+            <p className="font-mono text-sm font-medium text-text-primary">
+              {postedBill.billNumber}
+            </p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Date</p>
-            <p className="text-sm">{postedBill.businessDate}</p>
+            <p className="type-label">Date</p>
+            <p className="type-value">{postedBill.businessDate}</p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Buyer</p>
-            <p className="text-sm">
+            <p className="type-label">Buyer</p>
+            <p className="type-value">
               {postedBill.traderShortCode} — {postedBill.traderDisplayName}
             </p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Financial status</p>
-            <p className="text-sm font-semibold">
+            <p className="type-label">Financial status</p>
+            <p className="type-value font-semibold">
               {settlementLabelFromPaymentStatus(postedBill.paymentStatus)}
             </p>
           </div>
@@ -1455,67 +1438,71 @@ export function BuyerBillPopup({
             <AlertDescription>{info}</AlertDescription>
           </Alert>
         ) : null}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Farmer</TableHead>
-              <TableHead>Vegetable</TableHead>
-              <TableHead className="text-right">Net wt</TableHead>
-              <TableHead className="text-right">Price</TableHead>
-              <TableHead className="text-right">Buyer pays</TableHead>
-              <TableHead className="text-right">Commission</TableHead>
-              <TableHead className="text-right">Farmer entitlement</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {postedBill.lines.map((line) => (
-              <TableRow key={line.lineId}>
-                <TableCell>
-                  {line.farmerShortCode} — {line.farmerDisplayName}
-                </TableCell>
-                <TableCell>
-                  {line.vegetableCode} — {line.vegetableDisplayName}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatWeightHundredths(line.netWeightHundredths)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatMoneyMinor(line.unitPricePerKgMinor)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatMoneyMinor(line.traderPaysMinor)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatMoneyMinor(line.commissionAmountMinor)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatMoneyMinor(line.farmerReceivesBeforeDeductionsMinor)}
-                </TableCell>
+        <TableContainer fill>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Farmer</TableHead>
+                <TableHead>Vegetable</TableHead>
+                <TableHead className="text-right">Net wt</TableHead>
+                <TableHead className="text-right">Price</TableHead>
+                <TableHead className="text-right">Buyer pays</TableHead>
+                <TableHead className="text-right">Commission</TableHead>
+                <TableHead className="text-right">Farmer entitlement</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {postedBill.lines.map((line) => (
+                <TableRow key={line.lineId}>
+                  <TableCell>
+                    {line.farmerShortCode} — {line.farmerDisplayName}
+                  </TableCell>
+                  <TableCell>
+                    {line.vegetableCode} — {line.vegetableDisplayName}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatWeightHundredths(line.netWeightHundredths)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMoneyMinor(line.unitPricePerKgMinor)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMoneyMinor(line.traderPaysMinor)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMoneyMinor(line.commissionAmountMinor)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMoneyMinor(line.farmerReceivesBeforeDeductionsMinor)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
         <section
-          className="grid grid-cols-2 gap-2 rounded-md border border-border p-3 text-sm md:grid-cols-4"
+          className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-4"
           aria-label="Posted totals"
         >
           <div>
-            <p className="text-xs text-muted-foreground">Bill total</p>
-            <p>{formatDashboardMoney(postedBill.totalAmountMinor)}</p>
+            <p className="type-label">Bill total</p>
+            <p className="type-total">{formatDashboardMoney(postedBill.totalAmountMinor)}</p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Settled</p>
-            <p>{settledMinor === null ? "—" : formatDashboardMoney(settledMinor)}</p>
+            <p className="type-label">Settled</p>
+            <p className="type-value">
+              {settledMinor === null ? "—" : formatDashboardMoney(settledMinor)}
+            </p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Outstanding</p>
-            <p>
+            <p className="type-label">Outstanding</p>
+            <p className="type-total">
               {outstandingMinor === null ? "—" : formatDashboardMoney(outstandingMinor)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Available credit</p>
-            <p>{formatDashboardMoney(availableCreditMinor)}</p>
+            <p className="type-label">Available credit</p>
+            <p className="type-figure">{formatDashboardMoney(availableCreditMinor)}</p>
           </div>
         </section>
         {canPrint ? (
@@ -1529,7 +1516,7 @@ export function BuyerBillPopup({
           <p className="text-sm text-muted-foreground">{settlementDisabledReason}</p>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" onClick={onRequestClose}>
+          <Button type="button" variant="outline" onClick={onRequestClose}>
             Close
           </Button>
           <Button
@@ -1541,6 +1528,7 @@ export function BuyerBillPopup({
           </Button>
           <Button
             type="button"
+            variant="outline"
             disabled={settlementDisabledReason !== null || availableCreditMinor <= 0}
             onClick={() => setSettlementMode("buyer_credit_apply")}
           >
@@ -1548,13 +1536,14 @@ export function BuyerBillPopup({
           </Button>
           <Button
             type="button"
+            variant="outline"
             disabled={!canCorrect}
             title={canCorrect ? undefined : MISSING_CORRECT_CAPABILITY_MESSAGE}
             onClick={() => setCorrectionOpen(true)}
           >
             Correction
           </Button>
-          <Button type="button" onClick={() => setReturnsOpen(true)}>
+          <Button type="button" variant="outline" onClick={() => setReturnsOpen(true)}>
             Return
           </Button>
         </div>
@@ -1566,7 +1555,7 @@ export function BuyerBillPopup({
     return (
       <div className="space-y-4" aria-label="Buyer bill finalization confirmation">
         <header>
-          <h3 className="text-base font-semibold">
+          <h3 className="type-section">
             {viewMode === "pending"
               ? "Finalization in progress"
               : viewMode === "outcome_unknown"
@@ -1592,54 +1581,62 @@ export function BuyerBillPopup({
           </Alert>
         ) : null}
         {confirmSummary ? (
-          <section className="grid grid-cols-2 gap-2 rounded-md border border-border p-3 text-sm md:grid-cols-3">
+          <section className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-3">
             <div>
-              <p className="text-xs text-muted-foreground">Buyer</p>
-              <p>
+              <p className="type-label">Buyer</p>
+              <p className="type-value">
                 {confirmSummary.buyerShortCode} — {confirmSummary.buyerDisplayName}
               </p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Working date</p>
-              <p>{confirmSummary.workingDate}</p>
+              <p className="type-label">Working date</p>
+              <p className="type-value">{confirmSummary.workingDate}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Draft</p>
-              <p className="font-mono text-xs">{confirmSummary.draftReference}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Lines</p>
-              <p>{confirmSummary.lineCount}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Billing weight</p>
-              <p>{formatWeightHundredths(confirmSummary.totalBillingWeightHundredths)}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Vegetable subtotal</p>
-              <p>{formatDashboardMoney(confirmSummary.vegetableSubtotalMinor)}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Package qty</p>
-              <p>{confirmSummary.packageQuantity}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Packaging rent (preview only)</p>
-              <p>{formatDashboardMoney(confirmSummary.packagingRentPreviewMinor)}</p>
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground">Final total (ADR 0003)</p>
-              <p className="font-semibold">
-                {formatDashboardMoney(confirmSummary.finalTotalMinor)}
+              <p className="type-label">Draft</p>
+              <p className="font-mono text-xs font-medium text-text-primary">
+                {confirmSummary.draftReference}
               </p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Received now</p>
-              <p>{formatDashboardMoney(confirmSummary.receivedNowMinor)}</p>
+              <p className="type-label">Lines</p>
+              <p className="type-value">{confirmSummary.lineCount}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Outstanding after finalization</p>
-              <p>{formatDashboardMoney(confirmSummary.outstandingAfterFinalizationMinor)}</p>
+              <p className="type-label">Billing weight</p>
+              <p className="type-figure">
+                {formatWeightHundredths(confirmSummary.totalBillingWeightHundredths)}
+              </p>
+            </div>
+            <div>
+              <p className="type-label">Vegetable subtotal</p>
+              <p className="type-figure">
+                {formatDashboardMoney(confirmSummary.vegetableSubtotalMinor)}
+              </p>
+            </div>
+            <div>
+              <p className="type-label">Package qty</p>
+              <p className="type-value">{confirmSummary.packageQuantity}</p>
+            </div>
+            <div>
+              <p className="type-label">Packaging rent (preview only)</p>
+              <p className="type-figure">
+                {formatDashboardMoney(confirmSummary.packagingRentPreviewMinor)}
+              </p>
+            </div>
+            <div>
+              <p className="type-label">Final total (ADR 0003)</p>
+              <p className="type-total">{formatDashboardMoney(confirmSummary.finalTotalMinor)}</p>
+            </div>
+            <div>
+              <p className="type-label">Received now</p>
+              <p className="type-figure">{formatDashboardMoney(confirmSummary.receivedNowMinor)}</p>
+            </div>
+            <div>
+              <p className="type-label">Outstanding after finalization</p>
+              <p className="type-figure">
+                {formatDashboardMoney(confirmSummary.outstandingAfterFinalizationMinor)}
+              </p>
             </div>
           </section>
         ) : null}
@@ -1665,9 +1662,7 @@ export function BuyerBillPopup({
               disabled={viewMode === "pending" || busy || !confirmSummary?.readyToFinalize}
               onClick={() => void confirmFinalize()}
             >
-              {finalizeIntent === "finish_and_print"
-                ? "Confirm Finish + Print"
-                : "Confirm Finish"}
+              {finalizeIntent === "finish_and_print" ? "Confirm Finish + Print" : "Confirm Finish"}
             </Button>
           )}
         </div>
@@ -1676,22 +1671,7 @@ export function BuyerBillPopup({
   }
 
   return (
-    <div className="space-y-4" aria-label="Buyer bill draft">
-      <header className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <div>
-          <p className="text-xs text-muted-foreground">Draft reference</p>
-          <p className="font-mono text-sm">{draftReference}</p>
-        </div>
-        <div>
-          <p className="text-xs text-muted-foreground">Working date</p>
-          <p className="text-sm">{businessDate ?? "Pending"}</p>
-        </div>
-        <div>
-          <p className="text-xs text-muted-foreground">Revision</p>
-          <p className="text-sm">{revision ?? "—"}</p>
-        </div>
-      </header>
-
+    <div className={POPUP_VIEW} aria-label="Buyer bill draft">
       {isReturnedStockResale ? (
         <Alert>
           <AlertTitle>Returned-stock resale</AlertTitle>
@@ -1735,48 +1715,71 @@ export function BuyerBillPopup({
         </Alert>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_14rem]">
-        <div className="space-y-4">
-          <section className="space-y-2" aria-label="Buyer selection">
-            {buyer ? (
-              <div className="rounded-md border border-border px-3 py-2 text-sm">
-                Buyer: <strong>{buyer.shortCode}</strong> — {buyer.displayName}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="ml-2"
-                  disabled={mutationsBlocked || lines.length > 0}
-                  onClick={() => {
-                    setBuyer(null);
-                    setHistory([]);
-                    setDirty(true);
-                    setFocusTarget("buyer");
-                  }}
-                >
-                  Change
-                </Button>
-              </div>
-            ) : canManageParties ? (
-              <PartyIdentitySelector
-                kind="buyer"
-                client={identityClient("buyer")}
-                disabled={mutationsBlocked || !canCreate}
-                onCommit={commitBuyer}
-              />
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                Party registration capability is required to select a buyer.
+      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_14rem]`}>
+        <div className={POPUP_COLUMN}>
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+            <section className="min-w-0 flex-1 space-y-2" aria-label="Buyer selection">
+              {buyer ? (
+                <div className="rounded-md border border-accent-primary/30 bg-bg-selected px-3 py-2 text-sm">
+                  Buyer: <strong>{buyer.shortCode}</strong> — {buyer.displayName}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="ml-2"
+                    disabled={mutationsBlocked || lines.length > 0}
+                    onClick={() => {
+                      setBuyer(null);
+                      setHistory([]);
+                      setDirty(true);
+                      setFocusTarget("buyer");
+                    }}
+                  >
+                    Change
+                  </Button>
+                </div>
+              ) : canManageParties ? (
+                <PartyIdentitySelector
+                  kind="buyer"
+                  client={identityClient("buyer")}
+                  disabled={mutationsBlocked || !canCreate}
+                  onCommit={commitBuyer}
+                />
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Party registration capability is required to select a buyer.
+                </p>
+              )}
+            </section>
+            <header
+              className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 pt-1.5"
+              aria-label="Draft details"
+            >
+              <p className="type-meta">
+                Draft reference{" "}
+                <span className="font-mono font-medium text-text-primary">{draftReference}</span>
               </p>
-            )}
-          </section>
+              <p className="type-meta">
+                Working date{" "}
+                <span className="font-medium text-text-primary tabular-nums">
+                  {businessDate ?? "Pending"}
+                </span>
+              </p>
+              <p className="type-meta">
+                Revision{" "}
+                <span className="font-medium text-text-primary tabular-nums">
+                  {revision ?? "—"}
+                </span>
+              </p>
+            </header>
+          </div>
 
           <section
-            className="space-y-3 rounded-md border border-border p-3"
+            className="space-y-2.5 rounded-lg border border-border p-3"
             aria-label="Line entry"
           >
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3">
               {farmer ? (
-                <div className="rounded-md border border-border px-3 py-2 text-sm">
+                <div className="rounded-md border border-accent-primary/30 bg-bg-selected px-3 py-2 text-sm">
                   Farmer: <strong>{farmer.shortCode}</strong> — {farmer.displayName}
                   <Button
                     type="button"
@@ -1817,8 +1820,6 @@ export function BuyerBillPopup({
                   }
                 }}
               />
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
               <ReferenceCombobox
                 id={`${baseId}-package`}
                 label="Package"
@@ -1833,10 +1834,35 @@ export function BuyerBillPopup({
                   }
                 }}
               />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  disabled={mutationsBlocked || busy}
+                  onClick={() => void acceptLine()}
+                >
+                  {editingLineId ? "Update line" : "Add line"}
+                </Button>
+                {editingLineId ? (
+                  <Button type="button" variant="outline" onClick={() => clearLineEntry(true)}>
+                    Cancel edit
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={!recall.vegetableId}
+                  onClick={handlePlusInVegetable}
+                >
+                  Recall vegetable (+)
+                </Button>
+              </div>
+            </div>
+            <div className="grid grid-cols-6 items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor={`${baseId}-gross`}>Gross kg</Label>
                 <Input
                   id={`${baseId}-gross`}
+                  fieldSize="entry"
                   ref={grossRef}
                   value={grossText}
                   disabled={mutationsBlocked}
@@ -1860,6 +1886,7 @@ export function BuyerBillPopup({
                 <Label htmlFor={`${baseId}-price`}>Price / kg</Label>
                 <Input
                   id={`${baseId}-price`}
+                  fieldSize="entry"
                   ref={priceRef}
                   value={priceText}
                   disabled={mutationsBlocked}
@@ -1888,6 +1915,7 @@ export function BuyerBillPopup({
                 <Label htmlFor={`${baseId}-qty`}>Package qty</Label>
                 <Input
                   id={`${baseId}-qty`}
+                  fieldSize="entry"
                   ref={quantityRef}
                   value={quantityText}
                   disabled={mutationsBlocked}
@@ -1908,12 +1936,11 @@ export function BuyerBillPopup({
                   }}
                 />
               </div>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div className="space-y-1">
                 <Label htmlFor={`${baseId}-rent`}>Packaging rent</Label>
                 <Input
                   id={`${baseId}-rent`}
+                  fieldSize="entry"
                   ref={rentRef}
                   value={rentText}
                   placeholder={
@@ -1939,234 +1966,228 @@ export function BuyerBillPopup({
                   }}
                 />
               </div>
-              <div className="rounded-md border border-border px-3 py-2 text-sm">
-                <p className="text-xs text-muted-foreground">Net kg (preview)</p>
-                <p>
-                  {linePreview
-                    ? formatWeightMajor(linePreview.netWeightHundredths)
-                    : "—"}
+              <div className="rounded-md border border-border bg-state-neutral-bg/60 px-2.5 py-0.5 text-sm">
+                <p className="type-label">Net kg (preview)</p>
+                <p className="type-figure">
+                  {linePreview ? formatWeightMajor(linePreview.netWeightHundredths) : "—"}
                 </p>
               </div>
-              <div className="rounded-md border border-border px-3 py-2 text-sm">
-                <p className="text-xs text-muted-foreground">Line total (preview)</p>
-                <p>
-                  {linePreview
-                    ? formatDashboardMoney(linePreview.buyerLineTotalMinor)
-                    : "—"}
+              <div className="rounded-md border border-border bg-state-neutral-bg/60 px-2.5 py-0.5 text-sm">
+                <p className="type-label">Line total (preview)</p>
+                <p className="type-figure">
+                  {linePreview ? formatDashboardMoney(linePreview.buyerLineTotalMinor) : "—"}
                 </p>
               </div>
             </div>
             {previewMessage ? (
               <p className="text-xs text-muted-foreground">{previewMessage}</p>
             ) : null}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                disabled={mutationsBlocked || busy}
-                onClick={() => void acceptLine()}
-              >
-                {editingLineId ? "Update line" : "Add line"}
-              </Button>
-              {editingLineId ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => clearLineEntry(true)}
-                >
-                  Cancel edit
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={!recall.vegetableId}
-                onClick={handlePlusInVegetable}
-              >
-                Recall vegetable (+)
-              </Button>
-            </div>
           </section>
 
-          <section aria-label="Draft lines">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Farmer</TableHead>
-                  <TableHead>Vegetable</TableHead>
-                  <TableHead>Pkg</TableHead>
-                  <TableHead>Gross</TableHead>
-                  <TableHead>Net</TableHead>
-                  <TableHead>Price</TableHead>
-                  <TableHead>Qty</TableHead>
-                  <TableHead>Rent</TableHead>
-                  <TableHead>Total</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {lines.map((line) => (
-                  <TableRow
-                    key={line.lineId}
-                    data-selected={selectedLineId === line.lineId}
-                    className={
-                      selectedLineId === line.lineId ? "bg-bg-secondary" : undefined
-                    }
-                    onClick={() => setSelectedLineId(line.lineId)}
-                    onDoubleClick={() => loadLineIntoEntry(line)}
-                  >
-                    <TableCell>{line.farmerShortCode}</TableCell>
-                    <TableCell>{line.vegetableShortCode}</TableCell>
-                    <TableCell>{line.packageTypeShortCode}</TableCell>
-                    <TableCell>{formatWeightMajor(line.grossWeightHundredths)}</TableCell>
-                    <TableCell>{formatWeightMajor(line.netWeightHundredths)}</TableCell>
-                    <TableCell>{formatDashboardMoney(line.unitPricePerKgMinor)}</TableCell>
-                    <TableCell>{line.packageQuantity}</TableCell>
-                    <TableCell>{formatDashboardMoney(line.totalPackagingRentMinor)}</TableCell>
-                    <TableCell>{formatDashboardMoney(line.buyerLineTotalMinor)}</TableCell>
+          <section aria-label="Draft lines" className="flex min-h-32 flex-1 flex-col">
+            <TableContainer fill>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Farmer</TableHead>
+                    <TableHead>Vegetable</TableHead>
+                    <TableHead>Pkg</TableHead>
+                    <TableHead className="text-right">Gross</TableHead>
+                    <TableHead className="text-right">Net</TableHead>
+                    <TableHead className="text-right">Price</TableHead>
+                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead className="text-right">Rent</TableHead>
+                    <TableHead className="text-right">Total</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            {lines.length === 0 ? (
-              <p className="py-3 text-sm text-muted-foreground">No accepted draft lines yet.</p>
-            ) : null}
+                </TableHeader>
+                <TableBody>
+                  {lines.map((line) => (
+                    <TableRow
+                      key={line.lineId}
+                      data-selected={selectedLineId === line.lineId}
+                      className={selectedLineId === line.lineId ? "bg-bg-selected" : undefined}
+                      onClick={() => setSelectedLineId(line.lineId)}
+                      onDoubleClick={() => loadLineIntoEntry(line)}
+                    >
+                      <TableCell>{line.farmerShortCode}</TableCell>
+                      <TableCell>{line.vegetableShortCode}</TableCell>
+                      <TableCell>{line.packageTypeShortCode}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatWeightMajor(line.grossWeightHundredths)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatWeightMajor(line.netWeightHundredths)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatDashboardMoney(line.unitPricePerKgMinor)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {line.packageQuantity}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatDashboardMoney(line.totalPackagingRentMinor)}
+                      </TableCell>
+                      <TableCell className="type-figure text-right">
+                        {formatDashboardMoney(line.buyerLineTotalMinor)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {lines.length === 0 ? (
+                <p className="px-3 py-3 text-sm text-muted-foreground">
+                  No accepted draft lines yet.
+                </p>
+              ) : null}
+            </TableContainer>
           </section>
 
           <section
-            className="grid grid-cols-2 gap-2 rounded-md border border-border p-3 text-sm md:grid-cols-4"
+            className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3 rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm"
             aria-label="Draft summary"
           >
             <div>
-              <p className="text-xs text-muted-foreground">Vegetable subtotal</p>
-              <p>{formatDashboardMoney(summary.vegetableSubtotalMinor)}</p>
+              <p className="type-label">Vegetable subtotal</p>
+              <p className="type-figure">{formatDashboardMoney(summary.vegetableSubtotalMinor)}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Bags</p>
-              <p>{summary.packageCount}</p>
+              <p className="type-label">Bags</p>
+              <p className="type-value">{summary.packageCount}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Packaging rent (preview)</p>
-              <p>{formatDashboardMoney(summary.packagingRentMinor)}</p>
+              <p className="type-label">Packaging rent (preview)</p>
+              <p className="type-figure">{formatDashboardMoney(summary.packagingRentMinor)}</p>
             </div>
             <div>
-              <p className="text-xs text-muted-foreground">Nearest rupee (non-authoritative)</p>
-              <p>{formatDashboardMoney(summary.nearestRupeeTotalMinor)}</p>
+              <p className="type-label">Nearest rupee (non-authoritative)</p>
+              <p className="type-figure">{formatDashboardMoney(summary.nearestRupeeTotalMinor)}</p>
             </div>
             {adrPreview?.totalTraderPaysMinor != null ? (
-              <div className="col-span-2">
-                <p className="text-xs text-muted-foreground">ADR 0003 trader pays preview</p>
-                <p>{formatDashboardMoney(adrPreview.totalTraderPaysMinor)}</p>
+              <div>
+                <p className="type-label">ADR 0003 trader pays preview</p>
+                <p className="type-total">
+                  {formatDashboardMoney(adrPreview.totalTraderPaysMinor)}
+                </p>
               </div>
             ) : null}
           </section>
-
-          <section className="space-y-2" aria-label="Buyer purchase history">
-            <h3 className="text-sm font-semibold">Purchase history (read-only)</h3>
-            {history.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No prior trader bills loaded.</p>
-            ) : (
-              <ul className="space-y-1 text-sm">
-                {history.map((bill) => (
-                  <li key={bill.id} className="rounded-md border border-border px-2 py-1">
-                    {bill.billNumber} · {bill.businessDate} ·{" "}
-                    {formatDashboardMoney(bill.totalAmountMinor)} · {bill.paymentStatus}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section
-            className="space-y-2 rounded-md border border-dashed border-border p-3"
-            aria-label="Bill to bill foundation"
-          >
-            <h3 className="text-sm font-semibold">Bill-to-Bill</h3>
-            <p className="text-sm text-muted-foreground">
-              Finalize first. Receipt, Bill-to-Bill allocation, and credit application open from the
-              posted bill view (Layout A). Finalize posts Received Now = Rs.0; settle money in a
-              separate recoverable operation.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" disabled>
-                Allocate previous bills
-              </Button>
-              <Button type="button" disabled>
-                Receive payment
-              </Button>
-              <Button type="button" disabled>
-                Apply credit
-              </Button>
-            </div>
-          </section>
         </div>
 
-        <aside className="space-y-2" aria-label="Buyer bill actions">
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full"
-            disabled={!selectedLineId || mutationsBlocked || busy}
-            onClick={() => void removeSelectedLine()}
-          >
-            Delete line
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full"
-            disabled={mutationsBlocked || busy}
-            onClick={() => {
-              if (selectedLineId) {
-                const line = lines.find((item) => item.lineId === selectedLineId);
-                if (line) {
-                  loadLineIntoEntry(line);
+        <div className={POPUP_COLUMN}>
+          <aside className="space-y-2" aria-label="Buyer bill actions">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={!selectedLineId || mutationsBlocked || busy}
+              onClick={() => void removeSelectedLine()}
+            >
+              Delete line
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={mutationsBlocked || busy}
+              onClick={() => {
+                if (selectedLineId) {
+                  const line = lines.find((item) => item.lineId === selectedLineId);
+                  if (line) {
+                    loadLineIntoEntry(line);
+                  }
                 }
-              }
-            }}
-          >
-            Edit line
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            className="w-full"
-            disabled={mutationsBlocked || busy}
-            onClick={() => setDiscardConfirm(true)}
-          >
-            Discard draft
-          </Button>
-          <Button
-            type="button"
-            className="w-full"
-            disabled={mutationsBlocked || busy}
-            onClick={() => void saveDraft()}
-          >
-            Save draft
-          </Button>
-          <Button
-            type="button"
-            className="w-full"
-            disabled={mutationsBlocked || busy}
-            onClick={() => void saveAndClose()}
-          >
-            Back / F10 save & close
-          </Button>
-          <Button
-            type="button"
-            className="w-full"
-            disabled={!finishEnabled}
-            onClick={() => void beginFinalizeReview("finish")}
-          >
-            Finish
-          </Button>
-          <Button
-            type="button"
-            className="w-full"
-            disabled={!finishEnabled || !canPrint}
-            onClick={() => void beginFinalizeReview("finish_and_print")}
-          >
-            Finish + Print
-          </Button>
-        </aside>
+              }}
+            >
+              Edit line
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              className="w-full"
+              disabled={mutationsBlocked || busy}
+              onClick={() => setDiscardConfirm(true)}
+            >
+              Discard draft
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              disabled={mutationsBlocked || busy}
+              onClick={() => void saveDraft()}
+            >
+              Save draft
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              disabled={mutationsBlocked || busy}
+              onClick={() => void saveAndClose()}
+            >
+              Back / F10 save & close
+            </Button>
+            <Button
+              type="button"
+              className="w-full"
+              disabled={!finishEnabled}
+              onClick={() => void beginFinalizeReview("finish")}
+            >
+              Finish
+            </Button>
+            <Button
+              type="button"
+              className="w-full"
+              disabled={!finishEnabled || !canPrint}
+              onClick={() => void beginFinalizeReview("finish_and_print")}
+            >
+              Finish + Print
+            </Button>
+          </aside>
+          <ScrollPanel framed={false} className="space-y-3 border-t border-border pt-3">
+            <section className="space-y-2" aria-label="Buyer purchase history">
+              <h3 className="type-card-title">Purchase history (read-only)</h3>
+              {history.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No prior trader bills loaded.</p>
+              ) : (
+                <ul className="space-y-1 text-sm">
+                  {history.map((bill) => (
+                    <li
+                      key={bill.id}
+                      className="rounded-md border border-border px-2.5 py-1.5 tabular-nums"
+                    >
+                      {bill.billNumber} · {bill.businessDate} ·{" "}
+                      {formatDashboardMoney(bill.totalAmountMinor)} · {bill.paymentStatus}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section
+              className="space-y-2 rounded-md border border-dashed border-border p-3"
+              aria-label="Bill to bill foundation"
+            >
+              <h3 className="type-card-title">Bill-to-Bill</h3>
+              <p className="text-sm text-muted-foreground">
+                Finalize first. Receipt, Bill-to-Bill allocation, and credit application open from
+                the posted bill view (Layout A). Finalize posts Received Now = Rs.0; settle money in
+                a separate recoverable operation.
+              </p>
+              <div className="flex flex-col gap-2">
+                <Button type="button" disabled>
+                  Allocate previous bills
+                </Button>
+                <Button type="button" disabled>
+                  Receive payment
+                </Button>
+                <Button type="button" disabled>
+                  Apply credit
+                </Button>
+              </div>
+            </section>
+          </ScrollPanel>
+        </div>
       </div>
 
       {discardConfirm ? (

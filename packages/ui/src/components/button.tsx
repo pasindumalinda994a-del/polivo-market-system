@@ -6,6 +6,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Loader2 } from "lucide-react";
 
 import { cn } from "../lib/utils.js";
+import { useDensity } from "./density.js";
 
 const buttonVariants = cva(
   "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-sm text-base font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-focus-gap disabled:pointer-events-none disabled:bg-bg-disabled disabled:text-text-disabled [&_svg]:pointer-events-none [&_svg]:size-5 [&_svg]:shrink-0",
@@ -24,6 +25,7 @@ const buttonVariants = cva(
         default: "h-10 px-4 py-2",
         sm: "h-8 rounded-sm px-3 text-sm",
         xs: "h-7 rounded-sm px-2.5 text-xs [&_svg]:size-4",
+        compact: "h-8 rounded-sm px-3 text-sm font-medium [&_svg]:size-4",
         lg: "h-11 rounded-sm px-6",
         icon: "h-10 w-10",
       },
@@ -48,10 +50,12 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ) => {
     const Comp = asChild ? Slot : "button";
     const isDisabled = disabled === true || loading;
+    const density = useDensity();
+    const resolvedSize = size ?? (density === "compact" ? "compact" : undefined);
 
     return (
       <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={cn(buttonVariants({ variant, size: resolvedSize, className }))}
         ref={ref}
         disabled={isDisabled}
         aria-busy={loading || undefined}
