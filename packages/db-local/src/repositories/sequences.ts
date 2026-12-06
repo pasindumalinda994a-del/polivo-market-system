@@ -13,6 +13,9 @@ export const FARMER_BILL_SEQUENCE_START = 111_111;
 /** Approved payment receipt/payout sequence start (ADR 0017 / Phase 26). */
 export const PAYMENT_SEQUENCE_START = 100_001;
 
+/** Approved buyer draft reference sequence start (ADR 0029). */
+export const DRAFT_SEQUENCE_START = 1;
+
 export type PaymentSequenceType = "receipt" | "payout";
 
 /**
@@ -174,6 +177,73 @@ export function allocateNextPaymentSequence(
   if (result.changes !== 1) {
     throw new SequenceConfigurationError(
       "Payment sequence allocation lost a race inside the transaction.",
+    );
+  }
+
+  return allocated;
+}
+
+/**
+ * Ensure the per-stall buyer draft reference sequence exists without resetting it.
+ * Seeds at 1 when the row is missing (ADR 0029).
+ */
+export function ensureDraftSequenceForStall(executor: DbExecutor, stallId: string): void {
+  executor.db
+    .prepare(
+      `INSERT OR IGNORE INTO draft_sequences (stall_id, next_value)
+       VALUES (?, ?)`,
+    )
+    .run(stallId, DRAFT_SEQUENCE_START);
+}
+
+/**
+ * Atomically allocate the next buyer draft reference sequence for a stall.
+ * Draft references are display metadata; they never consume a trader bill number.
+ * Must participate in the caller's transaction.
+ */
+export function allocateNextDraftSequence(executor: DbExecutor, stallId: string): number {
+  const current = executor.db
+    .prepare(
+      `SELECT next_value
+       FROM draft_sequences
+       WHERE stall_id = ?`,
+    )
+    .get(stallId) as { next_value: number | bigint } | undefined;
+
+  if (current === undefined) {
+    throw new SequenceConfigurationError(
+      `Draft sequence is not configured for stall "${stallId}".`,
+    );
+  }
+
+  const nextValue =
+    typeof current.next_value === "bigint" ? Number(current.next_value) : current.next_value;
+
+  if (!Number.isSafeInteger(nextValue) || nextValue < DRAFT_SEQUENCE_START) {
+    throw new SequenceConfigurationError(
+      `Draft sequence next_value is invalid for stall "${stallId}".`,
+    );
+  }
+
+  const allocated = nextValue;
+  const advanced = allocated + 1;
+  if (advanced > BILL_SEQUENCE_MAX_VALUE) {
+    throw new SequenceConfigurationError(
+      `Allocating the next draft sequence would exceed the supported numeric bound.`,
+    );
+  }
+
+  const result = executor.db
+    .prepare(
+      `UPDATE draft_sequences
+       SET next_value = ?
+       WHERE stall_id = ? AND next_value = ?`,
+    )
+    .run(advanced, stallId, allocated);
+
+  if (result.changes !== 1) {
+    throw new SequenceConfigurationError(
+      "Draft sequence allocation lost a race inside the transaction.",
     );
   }
 

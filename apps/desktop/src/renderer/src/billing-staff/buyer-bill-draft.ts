@@ -333,3 +333,23 @@ export function packagingRulesLoadFailedMessage(detail?: string): string {
   }
   return "Could not load packaging rules. Check host connection and catalog.manage, then reselect the vegetable.";
 }
+
+export const UNSAVED_DRAFT_REFERENCE_LABEL = "Unsaved draft";
+
+/**
+ * Header label for the read-only draft reference (ADR 0029).
+ * Prefers the human-readable `D-00001` reference; falls back to the sale id only for drafts
+ * created before migration 028; shows "Unsaved draft" before the first save.
+ */
+export function resolveDraftReferenceLabel(input: {
+  saleId: string | null;
+  draftReference: string | null | undefined;
+}): string {
+  if (input.draftReference && input.draftReference.length > 0) {
+    return input.draftReference;
+  }
+  if (input.saleId && input.saleId.length > 0) {
+    return input.saleId;
+  }
+  return UNSAVED_DRAFT_REFERENCE_LABEL;
+}

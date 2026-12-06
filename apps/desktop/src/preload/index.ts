@@ -30,7 +30,6 @@ export type DesktopConnectionStatus = {
   isLocalOwner: boolean;
   accessRole: "owner" | "billing_staff" | "cashier" | null;
   capabilities: string[];
-  billingStaffWorkspaceEnabled: boolean;
 };
 
 export type HostSetupStatus = {

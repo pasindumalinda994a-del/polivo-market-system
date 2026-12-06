@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { nonNegativeMoneyMinorSchema, weightHundredthsSchema } from "./financial.js";
+import {
+  draftReferenceSchema,
+  nonNegativeMoneyMinorSchema,
+  weightHundredthsSchema,
+} from "./financial.js";
 import {
   PAGINATION_DEFAULT_LIMIT,
   paginationCursorSchema,
@@ -76,6 +80,8 @@ export const billingStaffRecentLineSchema = z.strictObject({
   saleId: opaqueIdSchema,
   billId: opaqueIdSchema.nullable(),
   billNumber: billNumberSchema.nullable(),
+  /** Source draft reference preserved on the finalized sale (ADR 0029); display fallback only. */
+  draftReference: draftReferenceSchema.nullable(),
   buyerId: opaqueIdSchema,
   buyerShortCode: shortCodeSchema,
   farmerId: opaqueIdSchema.nullable(),

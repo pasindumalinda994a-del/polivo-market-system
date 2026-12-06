@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   TEMPORARY_DRAFT_BLOCKED_MESSAGE,
+  UNSAVED_DRAFT_REFERENCE_LABEL,
   blankRentNeedsConfirm,
   buildBuyerBillLine,
   isTemporaryParty,
   missingPackagingRuleMessage,
   packagingRulesLoadFailedMessage,
+  resolveDraftReferenceLabel,
   summarizeBuyerBillLines,
   toSaleDraftLines,
 } from "./buyer-bill-draft";
@@ -122,5 +124,17 @@ describe("buyer-bill-draft", () => {
     const saleLines = toSaleDraftLines([first.line, second.line]);
     expect(saleLines).toHaveLength(2);
     expect(saleLines[0]?.lineId).toBe("line-1");
+  });
+
+  it("prefers the D- draft reference over the sale id and labels unsaved drafts", () => {
+    expect(
+      resolveDraftReferenceLabel({ saleId: "3f9c1a2e-0000-4000-8000-000000000000", draftReference: "D-00012" }),
+    ).toBe("D-00012");
+    expect(
+      resolveDraftReferenceLabel({ saleId: "legacy-sale-id", draftReference: null }),
+    ).toBe("legacy-sale-id");
+    expect(resolveDraftReferenceLabel({ saleId: null, draftReference: null })).toBe(
+      UNSAVED_DRAFT_REFERENCE_LABEL,
+    );
   });
 });

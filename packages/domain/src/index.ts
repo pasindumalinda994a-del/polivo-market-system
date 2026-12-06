@@ -96,12 +96,15 @@ export {
 
 export {
   formatBillNumber,
+  formatDraftReference,
   formatPaymentReference,
+  isDraftReference,
   isFarmerBillNumber,
   isPayoutReference,
   isReceiptReference,
   isTraderBillNumber,
   parseBillNumber,
+  parseDraftReference,
   parsePaymentReference,
   type BillType,
   type PaymentReferenceType,
@@ -180,7 +183,6 @@ export {
 } from "./report-reconciliation.js";
 export { isPhase43LReportType, PHASE43L_REPORT_TYPES, type Phase43LReportType } from "./reports.js";
 
-export { isBillingStaffWorkspaceEnabled } from "./billing-staff-rollout.js";
 export {
   classifyDashboardBill,
   contributesToPostedBillTotal,

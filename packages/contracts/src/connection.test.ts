@@ -67,7 +67,6 @@ describe("connection contracts", () => {
         isLocalOwner: false,
         capabilities: [],
         accessRole: null,
-        billingStaffWorkspaceEnabled: false,
       }).state,
     ).toBe("verified");
   });

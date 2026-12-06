@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   billNumberSchema,
+  draftReferenceSchema,
   farmerBillNumberSchema,
   moneyMinorSchema,
   nonNegativeMoneyMinorSchema,
@@ -88,5 +89,19 @@ describe("bill number schemas", () => {
     expect(billNumberSchema.safeParse("F-").success).toBe(false);
     expect(billNumberSchema.safeParse("111111").success).toBe(false);
     expect(billNumberSchema.safeParse("f-111111").success).toBe(false);
+  });
+});
+
+describe("draftReferenceSchema", () => {
+  it("accepts D- plus at least five digits and keeps drafts out of bill number schemas", () => {
+    expect(draftReferenceSchema.safeParse("D-00001").success).toBe(true);
+    expect(draftReferenceSchema.safeParse("D-100000").success).toBe(true);
+    expect(billNumberSchema.safeParse("D-00001").success).toBe(false);
+  });
+
+  it("rejects unpadded, lowercase, or bill-prefixed values", () => {
+    expect(draftReferenceSchema.safeParse("D-1").success).toBe(false);
+    expect(draftReferenceSchema.safeParse("d-00001").success).toBe(false);
+    expect(draftReferenceSchema.safeParse("T-444444").success).toBe(false);
   });
 });

@@ -62,6 +62,14 @@ export const traderBillNumberSchema = z
 
 export const billNumberSchema = z.union([farmerBillNumberSchema, traderBillNumberSchema]);
 
+/**
+ * Buyer draft reference display form (ADR 0029): D- followed by at least five digits
+ * (`D-00001`). Not an official document number; never a trader bill number.
+ */
+export const draftReferenceSchema = z
+  .string()
+  .regex(/^D-\d{5,}$/, "Draft reference must match D-{at least five digits}");
+
 export type MoneyMinor = z.infer<typeof moneyMinorSchema>;
 export type NonNegativeMoneyMinor = z.infer<typeof nonNegativeMoneyMinorSchema>;
 export type WeightHundredths = z.infer<typeof weightHundredthsSchema>;

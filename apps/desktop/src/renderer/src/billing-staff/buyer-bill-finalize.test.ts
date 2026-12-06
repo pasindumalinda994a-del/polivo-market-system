@@ -85,6 +85,7 @@ describe("buildFinalizeConfirmSummary", () => {
     const preview: SalePreviewResponse = {
       saleId: "sale-1",
       draftRevision: 3,
+      draftReference: "D-00001",
       traderId: "buyer-1",
       businessDate: "2026-12-03",
       commissionPolicyId: "policy-1",
@@ -102,11 +103,12 @@ describe("buildFinalizeConfirmSummary", () => {
       buyerShortCode: "AM",
       buyerDisplayName: "Amal",
       workingDate: "2026-12-03",
-      draftReference: "sale-1",
+      draftReference: preview.draftReference ?? "sale-1",
       lines: [line],
       preview,
       packagingRentPreviewMinor: 0,
     });
+    expect(summary.draftReference).toBe("D-00001");
     expect(summary.finalTotalMinor).toBe(200_000);
     expect(summary.receivedNowMinor).toBe(0);
     expect(summary.outstandingAfterFinalizationMinor).toBe(200_000);

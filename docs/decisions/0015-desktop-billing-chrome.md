@@ -1,6 +1,6 @@
 # 0015 — Desktop Billing Chrome
 
-- Status: Accepted
+- Status: Accepted; §1 (left-rail `AppShell` as the desktop shell) superseded by [ADR 0028](./0028-role-based-desktop-workspaces.md) on 2026-12-06
 - Date: 2026-11-10
 
 ## Context and source

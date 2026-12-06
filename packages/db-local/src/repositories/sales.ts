@@ -64,6 +64,8 @@ export type SaleRecord = {
   businessDate: string;
   status: SaleStatus;
   revision: number;
+  /** Human-readable draft reference (`D-00001`, ADR 0029). Null for rows created before migration 028 or never drafted. */
+  draftReference: string | null;
   correctsSaleId: string | null;
   correctionStatus: SaleCorrectionStatus;
   correctionOperationId: string | null;
@@ -90,6 +92,7 @@ export type SaleDraftListItem = {
   businessDate: string;
   status: "draft";
   revision: number;
+  draftReference: string | null;
   lineCount: number;
   updatedAt: string;
 };
@@ -121,6 +124,8 @@ export type InsertSaleDraftInput = {
   updatedAt: string;
   /** Set when creating a replacement sale draft for a correction (ADR 0016). */
   correctsSaleId?: string | null;
+  /** Allocated per stall by the caller inside the same transaction (ADR 0029). */
+  draftReference?: string | null;
 };
 
 export type ReplaceSaleDraftInput = {
@@ -244,7 +249,8 @@ const SALE_SELECT = `s.id, s.stall_id, s.trader_id, s.trader_short_code, s.trade
   s.commission_policy_id, s.commission_version_id, s.calculation_fingerprint, s.posting_id,
   s.total_sale_amount_minor, s.total_commission_minor, s.total_trader_pays_minor,
   s.total_farmer_receives_minor, s.created_at, s.updated_at,
-  s.correction_status, s.correction_operation_id, s.replacement_sale_id, s.reversal_posting_id`;
+  s.correction_status, s.correction_operation_id, s.replacement_sale_id, s.reversal_posting_id,
+  s.draft_reference`;
 
 function mapCorrectionStatus(value: unknown): SaleCorrectionStatus {
   const status = optionalString(value, "sales.correction_status") ?? "active";
@@ -268,6 +274,7 @@ function mapSaleHeader(row: Record<string, unknown>, lines: SaleLineRecord[]): S
     businessDate: requireCalendarDate(row["business_date"], "sales.business_date"),
     status,
     revision: requireInteger(row["revision"], "sales.revision"),
+    draftReference: optionalString(row["draft_reference"], "sales.draft_reference"),
     correctsSaleId: optionalString(row["corrects_sale_id"], "sales.corrects_sale_id"),
     correctionStatus: mapCorrectionStatus(row["correction_status"]),
     correctionOperationId: optionalString(
@@ -538,8 +545,8 @@ export function insertSaleDraft(executor: DbExecutor, input: InsertSaleDraftInpu
     .prepare(
       `INSERT INTO sales (
          id, stall_id, trader_id, business_date, status, revision,
-         corrects_sale_id, finalized_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, 'draft', 1, ?, NULL, ?, ?)`,
+         corrects_sale_id, draft_reference, finalized_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'draft', 1, ?, ?, NULL, ?, ?)`,
     )
     .run(
       input.id,
@@ -547,6 +554,7 @@ export function insertSaleDraft(executor: DbExecutor, input: InsertSaleDraftInpu
       input.traderId,
       input.businessDate,
       input.correctsSaleId ?? null,
+      input.draftReference ?? null,
       input.createdAt,
       input.updatedAt,
     );
@@ -642,7 +650,7 @@ export function listSaleDrafts(
   const rows = executor.db
     .prepare(
       `SELECT s.id, s.trader_id, t.display_name AS trader_display_name, s.business_date,
-              s.revision, s.updated_at,
+              s.revision, s.draft_reference, s.updated_at,
               (SELECT COUNT(*) FROM sale_lines sl WHERE sl.sale_id = s.id AND sl.stall_id = s.stall_id) AS line_count
        FROM sales s
        INNER JOIN traders t ON t.id = s.trader_id AND t.stall_id = s.stall_id
@@ -661,6 +669,7 @@ export function listSaleDrafts(
       businessDate: requireCalendarDate(row["business_date"], "sales.business_date"),
       status: "draft" as const,
       revision: requireInteger(row["revision"], "sales.revision"),
+      draftReference: optionalString(row["draft_reference"], "sales.draft_reference"),
       lineCount: requireInteger(row["line_count"], "line_count"),
       updatedAt: requireAbsoluteTimestamp(row["updated_at"], "sales.updated_at"),
     })),

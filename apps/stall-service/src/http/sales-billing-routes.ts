@@ -148,6 +148,7 @@ function toDraftDtoFromRecord(sale: NonNullable<ReturnType<typeof getSaleById>>)
     businessDate: sale.businessDate,
     status: "draft",
     revision: sale.revision,
+    draftReference: sale.draftReference,
     lines: sale.lines.map((line) => ({
       lineId: line.id,
       lineOrder: line.lineOrder,

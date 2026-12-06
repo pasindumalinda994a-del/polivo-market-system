@@ -9,7 +9,6 @@ import {
   type BillingStaffRemainingRow,
 } from "@polivo/contracts";
 import {
-  BrandMark,
   Button,
   Dialog,
   DialogContent,
@@ -17,7 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  StatusIndicator,
   Table,
   TableBody,
   TableCell,
@@ -26,9 +24,12 @@ import {
   TableRow,
 } from "@polivo/ui";
 
+import { AccountMenu, roleLabelFor } from "../shell/AccountMenu";
+import { HeaderStatusIcon } from "../shell/HeaderStatusIcon";
+import { formatClockTime, useClock } from "../shell/use-clock";
 import { createBillingStaffShortcutListener } from "./billing-staff-shortcuts";
 import { BillingStaffStateView } from "./BillingStaffStateView";
-import { formatDashboardMoney, formatRecordedAt, settlementLabel } from "./format";
+import { formatDashboardMoney } from "./format";
 import {
   applyBillingStaffShortcut,
   CLOSED_POPUP,
@@ -42,14 +43,7 @@ import {
 } from "./popup-controller";
 import { REPORT_SHORTCUTS, canViewFinancialReports } from "./reports-statements";
 import { PartyLayerContext, type PartyExtraLayer } from "./party-layer-context";
-import {
-  cloudSyncLabel,
-  localBillingLabel,
-  mapCloudSyncStatus,
-  mapLocalBillingAvailability,
-  type CloudSyncPresentation,
-  type LocalBillingAvailability,
-} from "./status-presentation";
+import { mapCloudSyncStatus, mapLocalBillingAvailability } from "./status-presentation";
 
 const REFRESH_MS = 10_000;
 /** Recent bills preview only; card queries keep the shared dashboard limit. */
@@ -90,6 +84,7 @@ const POPUP_TITLES: Record<BillingStaffPopupType, string> = {
   print_settings: "Settings",
   returns: "Returns",
   reports: "Reports",
+  staff_admin: "Staff",
 };
 
 async function defaultLoadDashboard(query: BillingStaffDashboardQuery): Promise<DashboardResult> {
@@ -121,11 +116,20 @@ async function defaultLoadReadiness(): Promise<ReadinessResult> {
 
 export type BillingStaffWorkspaceProps = {
   stallName: string;
-  /** Header role label. Owners and billing staff share this shell under the preview flag. */
+  staffDisplayName: string;
+  /** Header role label. Owners and billing staff share this workspace (ADR 0028). */
   accessRole: "owner" | "billing_staff";
   capabilities: readonly string[];
   connectionState: string;
   canViewSync: boolean;
+  staffActionsDisabled?: boolean;
+  onSwitchStaff: () => void;
+  onSignOut: () => void;
+  /** Owner only: enables the Staff account-menu entry and the staff_admin popup. */
+  isLocalOwner?: boolean;
+  /** Owner only: label of the other workspace offered in the account menu. */
+  switchWorkspaceLabel?: string | null;
+  onSwitchWorkspace?: () => void;
   renderExistingPanel: (
     popupType: BillingStaffPopupType,
     context: PopupContext,
@@ -159,16 +163,24 @@ export type BillingStaffWorkspaceProps = {
 
 export function BillingStaffWorkspace({
   stallName,
+  staffDisplayName,
   accessRole,
   capabilities,
   connectionState,
   canViewSync,
+  staffActionsDisabled = false,
+  onSwitchStaff,
+  onSignOut,
+  isLocalOwner = false,
+  switchWorkspaceLabel = null,
+  onSwitchWorkspace,
   renderExistingPanel,
   loadDashboard = defaultLoadDashboard,
   loadReadiness = defaultLoadReadiness,
   loadSync,
 }: BillingStaffWorkspaceProps) {
-  const roleLabel = accessRole === "owner" ? "Owner" : "Billing Staff";
+  const roleLabel = roleLabelFor(accessRole);
+  const clockTime = formatClockTime(useClock());
   const [searches, setSearches] = useState(EMPTY_SEARCHES);
   const [dashboard, setDashboard] = useState<BillingStaffDashboardResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -331,11 +343,12 @@ export function BillingStaffWorkspace({
       invokingRef.current = controlId;
       return openPopup(current, {
         popupType,
-        mode: destinationMode(popupType, capabilities),
+        mode: destinationMode(popupType, capabilities, { isLocalOwner }),
         invokingControlId: controlId,
         partyId: context.partyId ?? null,
         billId: context.billId ?? null,
         draftId: context.draftId ?? null,
+        draftReference: context.draftReference ?? null,
         saleId: context.saleId ?? null,
         saleLineId: context.saleLineId ?? null,
         workingDate: dashboard?.workingDate ?? null,
@@ -368,72 +381,77 @@ export function BillingStaffWorkspace({
         className="flex h-full min-h-0 flex-col gap-3"
         aria-label={`${roleLabel} workspace`}
       >
-        <header className="shrink-0 space-y-2 rounded-md border border-border bg-bg-surface px-3 py-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <BrandMark compact />
-              <div>
-                <p className="text-sm font-semibold">{roleLabel}</p>
-                <p className="text-sm text-muted-foreground">
-                  {stallName} · {dashboard?.workingDate ?? "Working date pending"}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <StatusIndicator
-                tone={localTone(local.status)}
-                label={`Local billing: ${localBillingLabel(local.status)}`}
-                title={local.detail}
+        <header className="shrink-0 rounded-md border border-border bg-bg-surface px-3 py-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <nav
+              className="flex min-w-0 flex-1 flex-wrap gap-2"
+              aria-label={`${roleLabel} main menu`}
+            >
+              <NavButton
+                id="billing-staff-nav-buyer_bill"
+                label="F10 New bill"
+                onClick={() => openDestination("buyer_bill", "billing-staff-nav-buyer_bill")}
               />
-              <StatusIndicator
-                tone={cloudTone(cloud.status)}
-                label={`Cloud sync: ${cloudSyncLabel(cloud.status)}`}
-                title={cloud.detail}
+              <NavButton
+                id="billing-staff-nav-farmer_bill"
+                label="F9 Farmer bill"
+                onClick={() => openDestination("farmer_bill", "billing-staff-nav-farmer_bill")}
+              />
+              <NavButton
+                id="billing-staff-nav-history"
+                label="F8 History"
+                onClick={() => openDestination("history", "billing-staff-nav-history")}
+              />
+              <NavButton
+                id="billing-staff-nav-farmers"
+                label="F7 Farmers"
+                onClick={() => openDestination("farmers", "billing-staff-nav-farmers")}
+              />
+              <NavButton
+                id="billing-staff-nav-buyers"
+                label="F6 Buyers"
+                onClick={() => openDestination("buyers", "billing-staff-nav-buyers")}
+              />
+              <NavButton
+                id="billing-staff-nav-catalog"
+                label="F5 Vegetables"
+                onClick={() => openDestination("catalog", "billing-staff-nav-catalog")}
+              />
+              <NavButton
+                id="billing-staff-nav-print_settings"
+                label="F4 Settings"
+                onClick={() => openDestination("print_settings", "billing-staff-nav-print_settings")}
+              />
+              <NavButton
+                id="billing-staff-nav-returns"
+                label="Returns"
+                onClick={() => openDestination("returns", "billing-staff-nav-returns")}
+              />
+            </nav>
+            <p className="shrink-0 text-center text-xs font-medium text-muted-foreground">
+              Working date · {dashboard?.workingDate ?? "pending"} ·{" "}
+              <time className="tabular-nums">{clockTime}</time>
+            </p>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+              <HeaderStatusIcon kind="local" status={local.status} detail={local.detail} />
+              <HeaderStatusIcon kind="cloud" status={cloud.status} detail={cloud.detail} />
+              <AccountMenu
+                stallName={stallName}
+                staffDisplayName={staffDisplayName}
+                roleLabel={roleLabel}
+                disabled={staffActionsDisabled}
+                onSwitchStaff={onSwitchStaff}
+                onSignOut={onSignOut}
+                onOpenStaffAdmin={
+                  isLocalOwner
+                    ? () => openDestination("staff_admin", "billing-staff-account-menu")
+                    : undefined
+                }
+                switchWorkspaceLabel={switchWorkspaceLabel}
+                onSwitchWorkspace={onSwitchWorkspace}
               />
             </div>
           </div>
-          <nav className="flex flex-wrap gap-2" aria-label={`${roleLabel} main menu`}>
-            <NavButton
-              id="billing-staff-nav-buyer_bill"
-              label="F10 New bill"
-              onClick={() => openDestination("buyer_bill", "billing-staff-nav-buyer_bill")}
-            />
-            <NavButton
-              id="billing-staff-nav-farmer_bill"
-              label="F9 Farmer bill"
-              onClick={() => openDestination("farmer_bill", "billing-staff-nav-farmer_bill")}
-            />
-            <NavButton
-              id="billing-staff-nav-history"
-              label="F8 History"
-              onClick={() => openDestination("history", "billing-staff-nav-history")}
-            />
-            <NavButton
-              id="billing-staff-nav-farmers"
-              label="F7 Farmers"
-              onClick={() => openDestination("farmers", "billing-staff-nav-farmers")}
-            />
-            <NavButton
-              id="billing-staff-nav-buyers"
-              label="F6 Buyers"
-              onClick={() => openDestination("buyers", "billing-staff-nav-buyers")}
-            />
-            <NavButton
-              id="billing-staff-nav-catalog"
-              label="F5 Vegetables"
-              onClick={() => openDestination("catalog", "billing-staff-nav-catalog")}
-            />
-            <NavButton
-              id="billing-staff-nav-print_settings"
-              label="F4 Settings"
-              onClick={() => openDestination("print_settings", "billing-staff-nav-print_settings")}
-            />
-            <NavButton
-              id="billing-staff-nav-returns"
-              label="Returns"
-              onClick={() => openDestination("returns", "billing-staff-nav-returns")}
-            />
-          </nav>
         </header>
 
         {stale && dashboard ? (
@@ -573,18 +591,18 @@ export function BillingStaffWorkspace({
         <section className="shrink-0 space-y-1" aria-label="Recent bills">
           <h2 className="text-sm font-semibold">Recent bills</h2>
           <div className="rounded-md border border-border">
-            <Table>
+            <Table className="text-sm">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Bill</TableHead>
-                  <TableHead>Buyer</TableHead>
-                  <TableHead>Farmer</TableHead>
-                  <TableHead>Vegetable</TableHead>
-                  <TableHead>Weight</TableHead>
-                  <TableHead>Bags</TableHead>
-                  <TableHead>Price</TableHead>
-                  <TableHead>Rent</TableHead>
-                  <TableHead>Total</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Bill</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Buyer</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Farmer</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Vegetable</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Weight</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Bags</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Price</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Rent</TableHead>
+                  <TableHead className="h-8 px-2 text-xs">Total</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -691,6 +709,7 @@ export function BillingStaffWorkspace({
                         partyId: input.buyerId,
                         billId: null,
                         draftId: null,
+                        draftReference: null,
                         saleId: null,
                         saleLineId: null,
                         workingDate: dashboard?.workingDate ?? null,
@@ -713,6 +732,7 @@ export function BillingStaffWorkspace({
                         partyId: input.partyId ?? null,
                         billId: null,
                         draftId: null,
+                        draftReference: null,
                         saleId: null,
                         saleLineId: null,
                         workingDate: dashboard?.workingDate ?? null,
@@ -759,24 +779,6 @@ function blankToUndefined(value: string): string | undefined {
   return trimmed.length === 0 ? undefined : trimmed;
 }
 
-function localTone(
-  status: LocalBillingAvailability,
-): "available" | "pending" | "unavailable" | "checking" {
-  if (status === "available") return "available";
-  if (status === "connecting") return "checking";
-  if (status === "authorization_required" || status === "recovery_restricted") return "pending";
-  return "unavailable";
-}
-
-function cloudTone(
-  status: CloudSyncPresentation,
-): "available" | "pending" | "unavailable" | "unknown" {
-  if (status === "up_to_date") return "available";
-  if (status === "pending" || status === "retry_required") return "pending";
-  if (status === "offline") return "unavailable";
-  return "unknown";
-}
-
 function DashboardCard({
   title,
   search,
@@ -804,7 +806,7 @@ function DashboardCard({
         value={search}
         placeholder="Short code or bill"
         onChange={(event) => onSearch(event.target.value)}
-        className="shrink-0"
+        className="h-8 shrink-0 rounded-sm px-2 py-1 text-sm font-medium"
       />
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
         {loading ? <BillingStaffStateView state="loading" /> : null}
@@ -845,11 +847,6 @@ function PaidButton({
       }
     >
       <span className="font-semibold">{row.partyShortCode}</span> {row.billNumber}
-      <span className="block">{formatDashboardMoney(row.settledAmountMinor)}</span>
-      <span className="block text-xs">{settlementLabel(row.settlementLabel)}</span>
-      <span className="block text-xs text-muted-foreground">
-        {formatRecordedAt(row.recordedAt)}
-      </span>
     </button>
   );
 }
@@ -881,8 +878,6 @@ function RemainingButton({
       }
     >
       <span className="font-semibold">{row.partyShortCode}</span> {row.billNumber}
-      <span className="block">Remaining {formatDashboardMoney(row.remainingAmountMinor)}</span>
-      <span className="block text-xs">{settlementLabel(row.settlementLabel)}</span>
     </button>
   );
 }
@@ -901,6 +896,7 @@ function OpenButton({
   ) => void;
 }) {
   const controlId = `billing-staff-row-${row.recordId}`;
+  const documentNumber = row.billNumber ?? row.draftReference;
   return (
     <button
       id={controlId}
@@ -911,19 +907,16 @@ function OpenButton({
           partyId: row.partyId,
           billId: row.recordKind === "unpaid_bill" ? row.recordId : null,
           draftId: row.recordKind === "draft" ? row.recordId : null,
+          draftReference:
+            row.recordKind === "draft" && row.draftReference !== row.recordId
+              ? row.draftReference
+              : null,
           saleLineId: row.recordKind === "unissued_entitlement" ? row.recordId : null,
         })
       }
     >
-      <span className="font-semibold">{row.partyShortCode}</span>{" "}
-      {row.billNumber ?? row.draftReference ?? row.recordId}
-      <span className="block text-xs">{settlementLabel(row.settlementLabel)}</span>
-      {row.amountMinor !== null ? (
-        <span className="block">{formatDashboardMoney(row.amountMinor)}</span>
-      ) : null}
-      <span className="block text-xs text-muted-foreground">
-        {formatRecordedAt(row.recordedAt)}
-      </span>
+      <span className="font-semibold">{row.partyShortCode}</span>
+      {documentNumber ? <> {documentNumber}</> : null}
     </button>
   );
 }
@@ -942,7 +935,7 @@ function RecentRow({
   const controlId = `billing-staff-line-${row.saleLineId}`;
   return (
     <TableRow>
-      <TableCell>
+      <TableCell className="h-8 px-2">
         <button
           id={controlId}
           type="button"
@@ -956,19 +949,21 @@ function RecentRow({
             })
           }
         >
-          {row.billNumber ?? row.saleId}
+          {row.billNumber ?? row.draftReference ?? row.saleId}
         </button>
       </TableCell>
-      <TableCell>{row.buyerShortCode}</TableCell>
-      <TableCell>{row.farmerShortCode ?? "—"}</TableCell>
-      <TableCell>{row.vegetableCode}</TableCell>
-      <TableCell>{row.weightHundredths === null ? "Unavailable" : row.weightHundredths}</TableCell>
-      <TableCell>{row.packageCount}</TableCell>
-      <TableCell>
+      <TableCell className="h-8 px-2">{row.buyerShortCode}</TableCell>
+      <TableCell className="h-8 px-2">{row.farmerShortCode ?? "—"}</TableCell>
+      <TableCell className="h-8 px-2">{row.vegetableCode}</TableCell>
+      <TableCell className="h-8 px-2">
+        {row.weightHundredths === null ? "Unavailable" : row.weightHundredths}
+      </TableCell>
+      <TableCell className="h-8 px-2">{row.packageCount}</TableCell>
+      <TableCell className="h-8 px-2">
         {row.pricePerKgMinor === null ? "Unavailable" : formatDashboardMoney(row.pricePerKgMinor)}
       </TableCell>
-      <TableCell>Unavailable</TableCell>
-      <TableCell>
+      <TableCell className="h-8 px-2">Unavailable</TableCell>
+      <TableCell className="h-8 px-2">
         {row.lineTotalMinor === null ? "Unavailable" : formatDashboardMoney(row.lineTotalMinor)}
       </TableCell>
     </TableRow>
@@ -987,7 +982,14 @@ function NavButton({
   disabled?: boolean;
 }) {
   return (
-    <Button id={id} type="button" variant="outline" onClick={onClick} disabled={disabled}>
+    <Button
+      id={id}
+      type="button"
+      size="xs"
+      variant="outline"
+      onClick={onClick}
+      disabled={disabled}
+    >
       {label}
     </Button>
   );
@@ -1013,7 +1015,7 @@ function PopupNotice({ popup }: { popup: PopupState }) {
       {context ? (
         <dl className="grid grid-cols-2 gap-2 text-sm">
           <ContextItem label="Bill id" value={context.billId} />
-          <ContextItem label="Draft id" value={context.draftId} />
+          <ContextItem label="Draft" value={context.draftReference ?? context.draftId} />
           <ContextItem label="Sale id" value={context.saleId} />
           <ContextItem label="Sale line id" value={context.saleLineId} />
           <ContextItem label="Party id" value={context.partyId} />

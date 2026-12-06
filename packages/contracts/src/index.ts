@@ -320,6 +320,7 @@ export {
   farmerBillNumberSchema,
   traderBillNumberSchema,
   billNumberSchema,
+  draftReferenceSchema,
   type MoneyMinor,
   type NonNegativeMoneyMinor,
   type WeightHundredths,

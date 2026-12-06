@@ -13,7 +13,12 @@ import { getBillById, updateBillWithExpectedRevision } from "./bills.js";
 import { getIdempotencyRecord, insertCompletedIdempotencyRecord } from "./idempotency.js";
 import { appendOutboxEvent } from "./outbox.js";
 import { getFarmerById } from "./parties.js";
-import { allocateNextBillSequence } from "./sequences.js";
+import {
+  DRAFT_SEQUENCE_START,
+  allocateNextBillSequence,
+  allocateNextDraftSequence,
+  ensureDraftSequenceForStall,
+} from "./sequences.js";
 import { NotFoundError, RevisionConflictError, SequenceConfigurationError } from "./types.js";
 
 const tempRoots: string[] = [];
@@ -235,5 +240,50 @@ describe("repositories", () => {
     );
     expect(first).toBe(10);
     expect(second).toBe(11);
+  });
+
+  it("allocates draft sequences per stall starting at 1 and never reuses values", () => {
+    const local = track(initializeNewDatabase(tempDbPath("draft-seq.sqlite")));
+    seedBinding(local);
+    expect(() => allocateNextDraftSequence(local, "stall-1")).toThrow(
+      SequenceConfigurationError,
+    );
+
+    runInTransaction(local.db, (tx) => ensureDraftSequenceForStall(tx, "stall-1"));
+    const first = runInTransaction(local.db, (tx) => allocateNextDraftSequence(tx, "stall-1"));
+    // Re-ensuring must not reset the counter.
+    runInTransaction(local.db, (tx) => ensureDraftSequenceForStall(tx, "stall-1"));
+    const second = runInTransaction(local.db, (tx) => allocateNextDraftSequence(tx, "stall-1"));
+    expect(first).toBe(DRAFT_SEQUENCE_START);
+    expect(second).toBe(DRAFT_SEQUENCE_START + 1);
+
+    // Rolled-back allocation leaves a gap and never hands out the same value twice.
+    expect(() =>
+      runInTransaction(local.db, (tx) => {
+        allocateNextDraftSequence(tx, "stall-1");
+        throw new Error("force rollback");
+      }),
+    ).toThrow("force rollback");
+    const third = runInTransaction(local.db, (tx) => allocateNextDraftSequence(tx, "stall-1"));
+    expect(third).toBe(DRAFT_SEQUENCE_START + 2);
+  });
+
+  it("rejects duplicate draft references within a stall via the partial unique index", () => {
+    const local = track(initializeNewDatabase(tempDbPath("draft-ref.sqlite")));
+    seedBinding(local);
+    local.db
+      .prepare(
+        `INSERT INTO traders (id, stall_id, short_code, display_name, is_active, revision, created_at, updated_at)
+         VALUES ('trader-1', 'stall-1', 'TR1', 'Trader One', 1, 1, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')`,
+      )
+      .run();
+    const insert = local.db.prepare(
+      `INSERT INTO sales (id, stall_id, trader_id, business_date, status, revision, draft_reference, created_at, updated_at)
+       VALUES (?, 'stall-1', 'trader-1', '2026-11-01', 'draft', 1, ?, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')`,
+    );
+    insert.run("sale-1", "D-00001");
+    insert.run("sale-2", null);
+    insert.run("sale-3", null);
+    expect(() => insert.run("sale-4", "D-00001")).toThrow();
   });
 });

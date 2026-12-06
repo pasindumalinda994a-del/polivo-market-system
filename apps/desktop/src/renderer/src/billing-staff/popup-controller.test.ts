@@ -97,4 +97,10 @@ describe("billing staff popup controller", () => {
     expect(destinationMode("print_settings", ["commission.manage"])).toBe("existing");
     expect(destinationMode("print_settings", ["accounts.view"])).toBe("forbidden");
   });
+
+  it("keeps staff administration owner-only regardless of capabilities", () => {
+    expect(destinationMode("staff_admin", STAFF)).toBe("forbidden");
+    expect(destinationMode("staff_admin", STAFF, { isLocalOwner: false })).toBe("forbidden");
+    expect(destinationMode("staff_admin", [], { isLocalOwner: true })).toBe("existing");
+  });
 });

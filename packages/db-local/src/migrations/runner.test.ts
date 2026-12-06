@@ -135,6 +135,52 @@ describe("migration runner", () => {
     }
   });
 
+  it("migration 028 backfills open draft references in creation order and advances the counter", () => {
+    const path = tempDbPath("draft-ref-backfill.sqlite");
+    const db = new DatabaseSync(path);
+    applyRuntimePragmas(db);
+    try {
+      const bundled = loadBundledMigrations();
+      const before028 = bundled.filter((migration) => migration.id < "028");
+      applyPendingMigrations(db, before028);
+
+      const ts = "2026-11-01T00:00:00.000Z";
+      db.prepare(
+        `INSERT INTO stall_binding (id, stall_id, tenant_id, bound_at) VALUES (1, 'stall-1', 'tenant-1', ?)`,
+      ).run(ts);
+      db.prepare(
+        `INSERT INTO traders (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+         VALUES ('trader-1', 'stall-1', 'TR1', 'Trader One', 1, ?, ?)`,
+      ).run(ts, ts);
+      const insertSale = db.prepare(
+        `INSERT INTO sales (id, stall_id, trader_id, business_date, status, revision, created_at, updated_at)
+         VALUES (?, 'stall-1', 'trader-1', '2026-11-01', ?, 1, ?, ?)`,
+      );
+      insertSale.run("sale-b", "draft", "2026-11-01T10:00:00.000Z", ts);
+      insertSale.run("sale-a", "draft", "2026-11-01T09:00:00.000Z", ts);
+      insertSale.run("sale-done", "finalized", "2026-11-01T08:00:00.000Z", ts);
+      insertSale.run("sale-gone", "cancelled", "2026-11-01T08:30:00.000Z", ts);
+
+      applyPendingMigrations(db, bundled);
+
+      const rows = db
+        .prepare(`SELECT id, draft_reference FROM sales ORDER BY id`)
+        .all() as Array<{ id: string; draft_reference: string | null }>;
+      expect(rows).toEqual([
+        { id: "sale-a", draft_reference: "D-00001" },
+        { id: "sale-b", draft_reference: "D-00002" },
+        { id: "sale-done", draft_reference: null },
+        { id: "sale-gone", draft_reference: null },
+      ]);
+      const counter = db
+        .prepare(`SELECT next_value FROM draft_sequences WHERE stall_id = 'stall-1'`)
+        .get() as { next_value: number };
+      expect(counter.next_value).toBe(3);
+    } finally {
+      db.close();
+    }
+  });
+
   it("handles competing writers with a bounded busy timeout", () => {
     const path = tempDbPath("busy.sqlite");
     const first = initializeNewDatabase(path);

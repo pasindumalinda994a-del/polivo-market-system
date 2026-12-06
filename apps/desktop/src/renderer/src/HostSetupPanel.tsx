@@ -1,13 +1,63 @@
-import { useEffect, useState, useTransition } from "react";
-import { Alert, AlertDescription, AlertTitle, Button, Input, Label } from "@polivo/ui";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
+import { Alert, AlertDescription, AlertTitle, Button, cn, Input, Label } from "@polivo/ui";
+import { Check } from "lucide-react";
 
 import type { HostSetupStatus } from "../../preload/index";
 
 type HostSetupPanelProps = {
   onStatus?: (status: HostSetupStatus) => void;
+  /** Moves to the terminal pairing step (shown once the host is ready, and for non-host PCs). */
+  onContinueToPairing?: () => void;
 };
 
-export function HostSetupPanel({ onStatus }: HostSetupPanelProps) {
+type SubStepState = "done" | "current" | "upcoming";
+
+function SubStep({
+  index,
+  title,
+  state,
+  summary,
+  children,
+}: {
+  index: number;
+  title: string;
+  state: SubStepState;
+  summary?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="flex gap-4" aria-label={title}>
+      <span
+        aria-hidden="true"
+        className={cn(
+          "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold",
+          state === "done" && "bg-state-success-bg text-state-success",
+          state === "current" && "bg-primary text-primary-foreground",
+          state === "upcoming" && "bg-state-neutral-bg text-state-neutral",
+        )}
+      >
+        {state === "done" ? <Check className="h-4 w-4" /> : index}
+      </span>
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-base font-semibold text-text-primary">{title}</h3>
+          <span
+            className={cn(
+              "text-xs font-medium",
+              state === "done" ? "text-state-success" : "text-muted-foreground",
+            )}
+          >
+            {state === "done" ? "Done" : state === "current" ? "Next" : "Later"}
+          </span>
+        </div>
+        {summary ? <div className="text-sm text-muted-foreground">{summary}</div> : null}
+        {children}
+      </div>
+    </section>
+  );
+}
+
+export function HostSetupPanel({ onStatus, onContinueToPairing }: HostSetupPanelProps) {
   const [pending, startTransition] = useTransition();
   const [status, setStatus] = useState<HostSetupStatus | null>(null);
   const [databasePath, setDatabasePath] = useState("C:\\PolivoData\\stall.sqlite");
@@ -112,144 +162,172 @@ export function HostSetupPanel({ onStatus }: HostSetupPanelProps) {
   const ownerDone = Boolean(status?.lastOwnerSetup);
 
   return (
-    <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-      <h2 className="text-base font-semibold">Host PC setup</h2>
-      <p className="text-sm text-muted-foreground">
-        Use this on the stall host computer. Default database path is{" "}
-        <span className="font-mono">C:\PolivoData\stall.sqlite</span>. After activation, run
-        stall-service with the same path before pairing this Desktop as a terminal.
-      </p>
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>Host setup failed</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {info ? (
-        <Alert>
-          <AlertTitle>Host setup</AlertTitle>
-          <AlertDescription>{info}</AlertDescription>
-        </Alert>
-      ) : null}
-
-      {status ? (
-        <p className="text-sm">
-          Next step:{" "}
-          <span className="font-medium">
-            {status.suggestedNextStep === "activate_host"
-              ? "Activate host"
-              : status.suggestedNextStep === "create_owner"
-                ? "Create local owner"
-                : "Pair terminal and sign in"}
-          </span>
-          {status.databaseExists ? " · database exists" : " · new database"}
-        </p>
-      ) : null}
-
-      <div className="space-y-1">
-        <Label htmlFor="host-db-path">Local database path</Label>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            id="host-db-path"
-            value={databasePath}
-            onChange={(event) => setDatabasePath(event.target.value)}
-            autoComplete="off"
-            disabled={pending}
-          />
-          <Button type="button" variant="secondary" disabled={pending} onClick={savePath}>
-            Save path
-          </Button>
+    <div className="space-y-6">
+      {error || info ? (
+        <div aria-live="polite" className="space-y-2">
+          {error ? (
+            <Alert variant="destructive">
+              <AlertTitle>Host setup failed</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          ) : null}
+          {info ? (
+            <Alert variant="info">
+              <AlertDescription>{info}</AlertDescription>
+            </Alert>
+          ) : null}
         </div>
-      </div>
+      ) : null}
 
-      {!hostDone ? (
-        <div className="space-y-2 border-t border-border pt-3">
-          <Label htmlFor="host-enroll-secret">Host enrollment secret (from Devices)</Label>
-          <Input
-            id="host-enroll-secret"
-            value={hostSecret}
-            onChange={(event) => setHostSecret(event.target.value)}
-            autoComplete="off"
-            disabled={pending}
-          />
-          <Button
-            type="button"
-            disabled={pending || hostSecret.trim().length < 32}
-            onClick={activateHost}
-          >
-            Activate this PC as host
-          </Button>
-        </div>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          Host activated
-          {status?.lastActivation?.deviceId
-            ? ` (${status.lastActivation.deviceId.slice(0, 12)}…)`
-            : ""}
-          .
-        </p>
-      )}
-
-      {hostDone && !ownerDone ? (
-        <div className="space-y-2 border-t border-border pt-3">
-          <p className="text-sm text-muted-foreground">
-            Issue a local owner setup grant on the web Setup page, then paste it here.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <Label htmlFor="owner-code">Staff code</Label>
-              <Input
-                id="owner-code"
-                value={ownerCode}
-                onChange={(event) => setOwnerCode(event.target.value)}
-                autoComplete="off"
-                disabled={pending}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="owner-secret">Owner secret</Label>
-              <Input
-                id="owner-secret"
-                type="password"
-                value={ownerSecret}
-                onChange={(event) => setOwnerSecret(event.target.value)}
-                autoComplete="new-password"
-                disabled={pending}
-              />
-            </div>
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="setup-grant-secret">Setup grant secret</Label>
+      <SubStep
+        index={1}
+        title="Database location"
+        state={hostDone ? "done" : "current"}
+        summary={
+          status
+            ? status.databaseExists
+              ? "An existing stall database was found at this path."
+              : "A new stall database will be created at this path."
+            : "Where this PC keeps the stall's billing data."
+        }
+      >
+        <div className="space-y-2">
+          <Label htmlFor="host-db-path">Local database path</Label>
+          <div className="flex flex-col gap-2 sm:flex-row">
             <Input
-              id="setup-grant-secret"
-              value={setupGrantSecret}
-              onChange={(event) => setSetupGrantSecret(event.target.value)}
+              id="host-db-path"
+              value={databasePath}
+              onChange={(event) => setDatabasePath(event.target.value)}
               autoComplete="off"
+              spellCheck={false}
+              className="font-mono text-base"
               disabled={pending}
             />
+            <Button
+              type="button"
+              variant="secondary"
+              className="h-11"
+              disabled={pending}
+              onClick={savePath}
+            >
+              Save path
+            </Button>
           </div>
-          <Button
-            type="button"
-            disabled={
-              pending ||
-              ownerCode.trim().length < 2 ||
-              ownerSecret.length < 4 ||
-              setupGrantSecret.trim().length < 32
-            }
-            onClick={setupOwner}
-          >
-            Create local owner
+        </div>
+      </SubStep>
+
+      <SubStep
+        index={2}
+        title="Activate this PC as host"
+        state={hostDone ? "done" : "current"}
+        summary={
+          hostDone
+            ? `This PC is the stall host${
+                status?.lastActivation?.deviceId
+                  ? ` (${status.lastActivation.deviceId.slice(0, 12)}…)`
+                  : ""
+              }. Start stall-service with the same database path.`
+            : "Create a host enrollment secret on the owner Devices page, then paste it here."
+        }
+      >
+        {!hostDone ? (
+          <div className="space-y-2">
+            <Label htmlFor="host-enroll-secret">Host enrollment secret (from Devices)</Label>
+            <Input
+              id="host-enroll-secret"
+              value={hostSecret}
+              onChange={(event) => setHostSecret(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+            />
+            <Button
+              type="button"
+              disabled={pending || hostSecret.trim().length < 32}
+              onClick={activateHost}
+            >
+              Activate this PC as host
+            </Button>
+          </div>
+        ) : null}
+      </SubStep>
+
+      <SubStep
+        index={3}
+        title="Create the local owner"
+        state={ownerDone ? "done" : hostDone ? "current" : "upcoming"}
+        summary={
+          ownerDone
+            ? `Local owner ${status?.lastOwnerSetup?.staffCode ?? ""} is ready.`
+            : hostDone
+              ? "Issue a local owner setup grant on the web Setup page, then paste it here."
+              : "Available after the host is activated."
+        }
+      >
+        {hostDone && !ownerDone ? (
+          <div className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="owner-code">Staff code</Label>
+                <Input
+                  id="owner-code"
+                  value={ownerCode}
+                  onChange={(event) => setOwnerCode(event.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={pending}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="owner-secret">Owner secret</Label>
+                <Input
+                  id="owner-secret"
+                  type="password"
+                  value={ownerSecret}
+                  onChange={(event) => setOwnerSecret(event.target.value)}
+                  autoComplete="new-password"
+                  disabled={pending}
+                />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="setup-grant-secret">Setup grant secret</Label>
+              <Input
+                id="setup-grant-secret"
+                value={setupGrantSecret}
+                onChange={(event) => setSetupGrantSecret(event.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={pending}
+              />
+            </div>
+            <Button
+              type="button"
+              disabled={
+                pending ||
+                ownerCode.trim().length < 2 ||
+                ownerSecret.length < 4 ||
+                setupGrantSecret.trim().length < 32
+              }
+              onClick={setupOwner}
+            >
+              Create local owner
+            </Button>
+          </div>
+        ) : null}
+      </SubStep>
+
+      {ownerDone && onContinueToPairing ? (
+        <div className="space-y-4 border-t border-border pt-6">
+          <Alert variant="success">
+            <AlertTitle>Host PC is ready</AlertTitle>
+            <AlertDescription>Pair this terminal next, then sign in.</AlertDescription>
+          </Alert>
+          <Button type="button" className="w-full" size="lg" onClick={onContinueToPairing}>
+            Continue to pair this terminal
           </Button>
         </div>
       ) : null}
-
-      {ownerDone ? (
-        <p className="text-sm text-muted-foreground">
-          Local owner {status?.lastOwnerSetup?.staffCode} is ready. Pair this terminal next, then
-          sign in.
-        </p>
-      ) : null}
-    </section>
+    </div>
   );
 }

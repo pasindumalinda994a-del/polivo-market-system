@@ -9,7 +9,9 @@ export type BillingStaffPopupType =
   | "catalog"
   | "print_settings"
   | "returns"
-  | "reports";
+  | "reports"
+  /** Owner-only staff administration (ADR 0028). Opened from the account menu, never a shortcut. */
+  | "staff_admin";
 
 export type PopupLayerKind = "primary" | "inline" | "suggestion";
 
@@ -33,6 +35,8 @@ export type PopupContext = {
   partyId: string | null;
   billId: string | null;
   draftId: string | null;
+  /** Human-readable draft reference (ADR 0029) for immediate header display; `draftId` stays the API key. */
+  draftReference: string | null;
   saleId: string | null;
   saleLineId: string | null;
   workingDate: string | null;
@@ -76,7 +80,12 @@ const RETURNS_CAPABILITIES = ["bills.create", "bills.edit_draft", "bills.finaliz
 export function destinationMode(
   popupType: BillingStaffPopupType,
   capabilities: readonly string[],
+  options: { isLocalOwner?: boolean } = {},
 ): PopupMode {
+  if (popupType === "staff_admin") {
+    // Owner-only; the panel itself relies on owner admin actions, not a capability grant.
+    return options.isLocalOwner === true ? "existing" : "forbidden";
+  }
   const allowed =
     popupType === "buyer_bill"
       ? BUYER_BILL_CAPABILITIES.some((capability) => capabilities.includes(capability))
@@ -231,6 +240,7 @@ export function applyBillingStaffShortcut(
     partyId: input.context?.partyId ?? null,
     billId: input.context?.billId ?? null,
     draftId: input.context?.draftId ?? null,
+    draftReference: input.context?.draftReference ?? null,
     saleId: input.context?.saleId ?? null,
     saleLineId: input.context?.saleLineId ?? null,
     workingDate: input.context?.workingDate ?? null,

@@ -47,6 +47,7 @@ import {
   isTemporaryParty,
   missingPackagingRuleMessage,
   packagingRulesLoadFailedMessage,
+  resolveDraftReferenceLabel,
   summarizeBuyerBillLines,
   toSaleDraftLines,
   type BuyerBillAcceptedLine,
@@ -178,6 +179,10 @@ export function BuyerBillPopup({
   const [availableCreditMinor, setAvailableCreditMinor] = useState(0);
   const [autoPrintPending, setAutoPrintPending] = useState(false);
   const [saleId, setSaleId] = useState<string | null>(context.draftId);
+  // ADR 0029 human-readable draft reference (D-00001). Display only; saleId stays the API key.
+  const [draftReferenceValue, setDraftReferenceValue] = useState<string | null>(
+    context.draftReference,
+  );
   const [revision, setRevision] = useState<number | null>(null);
   const [businessDate, setBusinessDate] = useState(context.workingDate);
   const [buyer, setBuyer] = useState<PartyRecord | null>(null);
@@ -430,6 +435,7 @@ export function BuyerBillPopup({
 
   async function applyLoadedDraft(draft: SaleDraftRecordDto): Promise<void> {
     setSaleId(draft.id);
+    setDraftReferenceValue(draft.draftReference);
     setRevision(draft.revision);
     setBusinessDate(draft.businessDate);
     const buyerResult = window.polivoBuyers
@@ -586,6 +592,7 @@ export function BuyerBillPopup({
     }
     const draft = result.data as SaleDraftRecordDto;
     setSaleId(draft.id);
+    setDraftReferenceValue(draft.draftReference);
     setRevision(draft.revision);
     setBusinessDate(draft.businessDate);
     setDirty(false);
@@ -654,6 +661,7 @@ export function BuyerBillPopup({
     }
     const draft = result.data as SaleDraftRecordDto;
     setSaleId(draft.id);
+    setDraftReferenceValue(draft.draftReference);
     setRevision(draft.revision);
     setBusinessDate(draft.businessDate);
     setDirty(false);
@@ -945,7 +953,7 @@ export function BuyerBillPopup({
       buyerShortCode: buyer.shortCode,
       buyerDisplayName: buyer.displayName,
       workingDate: preview.businessDate,
-      draftReference: saleId,
+      draftReference: preview.draftReference ?? draftReferenceValue ?? saleId,
       lines,
       preview,
       packagingRentPreviewMinor: summarizeBuyerBillLines(lines).packagingRentMinor,
@@ -1102,6 +1110,7 @@ export function BuyerBillPopup({
       clearLineEntry(false);
       setLines([]);
       setSaleId(null);
+      setDraftReferenceValue(null);
       setRevision(null);
       setDiscardConfirm(false);
       setDirty(false);
@@ -1283,7 +1292,10 @@ export function BuyerBillPopup({
   }
 
   const summary = summarizeBuyerBillLines(lines);
-  const draftReference = saleId ?? "Unsaved draft";
+  const draftReference = resolveDraftReferenceLabel({
+    saleId,
+    draftReference: draftReferenceValue,
+  });
   const mutationsBlocked = !hostAvailable || !signedIn || !draftMutationsAllowed;
   const finishEnabled =
     effectiveCanFinalize &&

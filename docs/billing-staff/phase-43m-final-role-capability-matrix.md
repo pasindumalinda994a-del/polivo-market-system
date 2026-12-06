@@ -3,6 +3,8 @@
 **Date:** 2026-12-04  
 **Status:** Unchanged from [phase-43a-role-capability-matrix.md](./phase-43a-role-capability-matrix.md). Decision 01 remains **Unresolved**. No grants added or removed in 43M.
 
+> **Superseded shell mapping (2026-12-06):** The flag column and the "Legacy / Cashier shell" rows below are historical. [ADR 0028](../decisions/0028-role-based-desktop-workspaces.md) removed `POLIVO_BILLING_STAFF_WORKSPACE` and the legacy shell; role alone selects the workspace (Owner → Billing or Cashier, Billing Staff → Billing, Cashier → Cashier placeholder). Capability grants in this document are unchanged.
+
 ## Roles in force
 
 | Cloud / local role | Desktop shell when flag OFF | Desktop shell when flag ON |

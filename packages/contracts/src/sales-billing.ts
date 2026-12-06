@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  draftReferenceSchema,
   nonNegativeMoneyMinorSchema,
   paymentStatusSchema,
   traderBillNumberSchema,
@@ -103,6 +104,8 @@ export const saleDraftRecordSchema = z.strictObject({
   businessDate: calendarDateSchema,
   status: z.literal("draft"),
   revision: saleRevisionSchema,
+  /** Human-readable draft reference (ADR 0029). Null only for drafts created before migration 028. */
+  draftReference: draftReferenceSchema.nullable(),
   lines: z.array(saleDraftLineRecordSchema).max(SALE_DRAFT_MAX_LINES),
   createdAt: absoluteTimestampSchema,
   updatedAt: absoluteTimestampSchema,
@@ -116,6 +119,7 @@ export const saleDraftListItemSchema = z.strictObject({
   businessDate: calendarDateSchema,
   status: z.literal("draft"),
   revision: saleRevisionSchema,
+  draftReference: draftReferenceSchema.nullable(),
   lineCount: z.number().int().nonnegative(),
   updatedAt: absoluteTimestampSchema,
 });
@@ -161,6 +165,7 @@ export type SalePreviewLineBreakdownDto = z.infer<typeof salePreviewLineBreakdow
 export const salePreviewResponseSchema = z.strictObject({
   saleId: opaqueIdSchema,
   draftRevision: saleRevisionSchema,
+  draftReference: draftReferenceSchema.nullable(),
   traderId: opaqueIdSchema,
   businessDate: calendarDateSchema,
   commissionPolicyId: opaqueIdSchema.nullable(),

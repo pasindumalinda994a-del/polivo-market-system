@@ -28,7 +28,9 @@ import {
   DuplicateFinancialEventError,
   RevisionConflictError,
   allocateNextBillSequence,
+  allocateNextDraftSequence,
   ensureBillSequencesForStall,
+  ensureDraftSequenceForStall,
   ensurePartyAccount,
   abandonSaleDraftWithExpectedRevision,
   finalizeSaleWithExpectedRevision,
@@ -61,6 +63,7 @@ import {
   SALE_SOURCE_TYPE,
   buildSaleCalculationFingerprintMaterial,
   calculateSaleBillWithPolicy,
+  formatDraftReference,
   formatBillNumber,
   validateCommissionPolicy,
   validateSaleBillForFinalization,
@@ -194,6 +197,7 @@ function toDraftDto(sale: SaleRecord): SaleDraftRecordDto {
     businessDate: sale.businessDate,
     status: "draft",
     revision: sale.revision,
+    draftReference: sale.draftReference,
     lines: sale.lines.map((line) => ({
       lineId: line.id,
       lineOrder: line.lineOrder,
@@ -333,6 +337,7 @@ export function buildSalePreview(
     return salePreviewResponseSchema.parse({
       saleId: sale.id,
       draftRevision: sale.revision,
+      draftReference: sale.draftReference,
       traderId: sale.traderId,
       businessDate: sale.businessDate,
       commissionPolicyId: policy?.policyId ?? null,
@@ -360,6 +365,7 @@ export function buildSalePreview(
   return salePreviewResponseSchema.parse({
     saleId: sale.id,
     draftRevision: sale.revision,
+    draftReference: sale.draftReference,
     traderId: sale.traderId,
     businessDate: sale.businessDate,
     commissionPolicyId: policy.policyId,
@@ -463,12 +469,19 @@ function createDraftDefinition(
     execute: ({ tx, context, input }) => {
       validateDraftReferences(tx, context.stallId, input.traderId, input.lines);
       ensureBillSequencesForStall(tx, context.stallId);
+      // ADR 0029: human-readable draft reference from the per-stall draft counter.
+      // Allocated inside this transaction; never consumes a trader (T-) bill number.
+      ensureDraftSequenceForStall(tx, context.stallId);
+      const draftReference = formatDraftReference(
+        allocateNextDraftSequence(tx, context.stallId),
+      );
       const now = deps.now();
       const created = insertSaleDraft(tx, {
         id: deps.createId(),
         stallId: context.stallId,
         traderId: input.traderId,
         businessDate: input.businessDate ?? todayUtcCalendarDate(now),
+        draftReference,
         lines: mapDraftLinesForInsert(deps, input.lines),
         createdAt: now,
         updatedAt: now,

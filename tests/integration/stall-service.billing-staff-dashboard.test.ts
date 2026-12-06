@@ -131,6 +131,8 @@ function seedDashboardFixture(local: LocalDatabase): void {
      ) VALUES ('sale-other', 'stall-2', 'buyer-other', ?, 'finalized', 1, ?, ?, ?)`,
     [DAY, NOW, NOW, NOW],
   );
+  // ADR 0029: one draft carries a human-readable reference; the other stays legacy (NULL).
+  run(local, `UPDATE sales SET draft_reference = 'D-00007' WHERE id = 'sale-draft-a'`, []);
 
   const lines = [
     ["line-partial", "sale-partial", 20_000_000],
@@ -367,6 +369,10 @@ describe("billing staff dashboard projection", () => {
     const drafts = body.buyerOpen.items.filter((row) => row.recordKind === "draft");
     expect(drafts.map((row) => row.recordId).sort()).toEqual(["sale-draft-a", "sale-draft-b"]);
     expect(drafts.every((row) => row.billNumber === null && row.amountMinor === null)).toBe(true);
+    expect(drafts.find((row) => row.recordId === "sale-draft-a")?.draftReference).toBe("D-00007");
+    expect(drafts.find((row) => row.recordId === "sale-draft-b")?.draftReference).toBe(
+      "sale-draft-b",
+    );
 
     const unpaid = body.buyerOpen.items.find((row) => row.recordId === "tb-unpaid");
     expect(unpaid?.recordKind).toBe("unpaid_bill");

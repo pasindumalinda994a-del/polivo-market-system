@@ -1093,23 +1093,23 @@ With the Billing Staff workspace preview flag on, a signed-in owner still saw th
 
 - Desktop gate + workspace label unit tests; desktop typecheck. Live Desktop click confirmation still pending operator.
 
-## Settings popup includes full Settings stack (2026-12-02) — fixed (awaiting operator retest)
+## Settings popup includes full Settings stack (2026-12-05) — fixed (awaiting operator retest)
 
-**Status** Fixed in code (2026-12-02); operator Desktop retest pending  
+**Status** Fixed in code (2026-12-05); earlier 2026-12-02 note claimed this but F4 still mounted print-only until now  
 **Environment** Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`
 
 ### Symptom (observed)
 
-Owner and billing staff F4 Settings popup only showed print settings. Commission, sync, backup, and monitoring from the legacy Settings page were missing while the dashboard workspace replaced that page.
+Owner and billing staff F4 Settings popup only showed print settings. Commission, sync, backup, and monitoring from the legacy Settings page were missing while the dashboard workspace replaced that page. Operator: “Owner cant see exist all settings.”
 
 ### Root cause
 
-43B wired F4 to `print_settings` with `documents.print` only and mounted `PrintingSettingsPanel` alone. The legacy Settings view already stacked commission, sync, backup, monitoring, and printing.
+F4 open gate allowed any settings-related capability, but `App.tsx` `print_settings` still rendered `PrintSettingsPopup` only. `renderSettingsStack` existed for legacy `#settings`, unreachable under `hideSidebar`.
 
-### Fix (code, 2026-12-02)
+### Fix (code, 2026-12-05)
 
-- F4 opens when any of `documents.print`, `commission.manage`, `sync.view`, `settings.manage`, `backups.view`, or `monitoring.view` is present.
-- Popup and legacy Settings page share one five-panel stack with the same capability props. No new grants. StaffAdmin stays outside this popup.
+- Shared `SettingsWorkspaceStack` (commission, sync, backup, monitoring, printing) used by F4 and legacy Settings with the same capability props.
+- No new grants. StaffAdmin stays outside this popup.
 
 ### Operator retest (do this next)
 
@@ -1120,7 +1120,7 @@ Owner and billing staff F4 Settings popup only showed print settings. Commission
 
 ### Verification so far
 
-- Desktop popup-controller tests; desktop typecheck. Live Desktop click confirmation still pending operator.
+- settings-workspace-stack unit tests 2/2; desktop typecheck. Live Desktop click confirmation still pending operator.
 
 ## Hide sidebar on dashboard workspace (2026-12-02) — fixed (awaiting operator retest)
 
@@ -1278,5 +1278,128 @@ F10: **No packaging rule for TV19 + bg1…** Operator saw Active vegetable/packa
 
 - buyer-bill-draft + BillingStaffWorkspace tests 12/12; desktop typecheck. Live F5 Save rule + F10 accept still pending operator.
 
-NOW:
-Operator: F5 → Vegetables → TV19 → Save rule on bg1 row (not Save name), then F10 retry.
+
+
+## Billing Staff chrome: logout, dedupe stall, drop logo (2026-12-05) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-05); operator must restart Desktop and confirm strip + header  
+**Environment** Billing Staff workspace (`POLIVO_BILLING_STAFF_WORKSPACE=1`)
+
+### Symptom (observed)
+
+- No logout on billing workspace (Sign out lived only in legacy sidebar branch).
+- Top strip: `Polivo Test Stall A · Polivo Test Stall A`.
+- Header: Owner + `Polivo Test Stall A · 2026-12-05` and compact Polivo BrandMark.
+
+### Fix (code, 2026-12-05)
+
+- `statusArea` when billing workspace mounted: StatusIndicator only (account actions moved to profile menu — see profile chrome below).
+- `statusLabel` dedupes when staff display name equals stall name.
+- BrandMark removed from workspace header; stall name not repeated in the date line.
+
+### Operator retest
+
+Superseded by profile chrome retest below.
+
+### Verification so far
+
+- connection-status-label + BillingStaffWorkspace tests; desktop typecheck. Live Electron chrome pending profile chrome retest.
+
+## Billing Staff profile chrome (2026-12-05) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-05); operator must restart Desktop and confirm header + account menu  
+**Environment** Billing Staff workspace (`POLIVO_BILLING_STAFF_WORKSPACE=1`)
+
+### Symptom (observed)
+
+Dashboard needed a profile icon account menu (stall, user/role, Switch staff, Sign out), main menu on the left, and working date in the middle. Switch staff / Sign out previously lived as always-visible top-strip buttons.
+
+### Root cause
+
+Post-logout chrome put account actions on the AppShell strip and stacked role + date above a full-width F-key row. No profile/account menu existed.
+
+### Fix (code, 2026-12-05)
+
+- Workspace header: left F10–F4 + Returns; center Working date; right Local/Cloud status + profile icon.
+- Profile `DropdownMenu`: stall name, staff display name, role (Owner / Billing Staff), Switch staff, Sign out.
+- Billing `statusArea` strip: connection StatusIndicator only (no duplicate account buttons).
+- Cashier still does not mount this workspace; role labels are Owner / Billing Staff only.
+
+### Operator retest (do this next)
+
+1. Restart Desktop with `POLIVO_BILLING_STAFF_WORKSPACE=1`; sign in as owner or billing staff.
+2. Header: F-keys left; Working date centered; profile icon right (no Polivo logo; stall not in the date line).
+3. Top strip: connection label only — no Switch staff / Sign out buttons.
+4. Click profile icon → stall name, staff name, role, Switch staff, Sign out; both actions work.
+
+### Verification so far
+
+- BillingStaffWorkspace + AppShell.hideSidebar + connection-status-label 11/11; desktop typecheck. Live Electron chrome still pending operator.
+
+## Role-based desktop workspaces replace legacy shell + flag (2026-12-06) — fixed (awaiting operator retest)
+
+**Status** Implemented in code (2026-12-06) per [ADR 0028](../decisions/0028-role-based-desktop-workspaces.md); operator Desktop retest pending  
+**Environment** Desktop; no `POLIVO_BILLING_STAFF_WORKSPACE` variable (removed)
+
+### Symptom (observed)
+
+Owner instruction: the legacy (left-rail) workspace is not wanted. Owner must see the Billing workspace and the Cashier workspace (cashier functions later); Billing Staff sees Billing only; Cashier sees Cashier only. Host configuration and desktop sign-in must follow that model.
+
+### Root cause
+
+`App.tsx` mounted the new workspace only when `POLIVO_BILLING_STAFF_WORKSPACE=1` and role was owner/billing staff; everything else (flag off, cashier, unresolved role) fell back to one legacy page that also hosted setup, enrollment, sign-in, and StaffAdmin. No cashier workspace existed and the owner had no way to switch.
+
+### Fix (code, 2026-12-06)
+
+- `shell/resolve-desktop-screen.ts`: `setup` (not paired / not verified) → `sign_in` → role: owner → billing (or saved cashier preference), billing_staff → billing, cashier → cashier, null → `no_role`.
+- New screens: `SetupScreen` (host setup, enrollment, verify host, retry), `SignInScreen` (staff code + secret, "Change host connection"), `NoRoleScreen` (Switch staff / Sign out).
+- `CashierWorkspace` placeholder: shared header (Local/Cloud status, account menu) + "not available yet" empty state; no financial controls.
+- Shared `AccountMenu`: stall, staff, role; owner-only **Staff** (opens `StaffAdminPanel` via `staff_admin` popup, owner-gated in `destinationMode`) and **Switch to Cashier/Billing workspace** (remembered per device).
+- Legacy nine-view page, `buildNavigation`, `DESKTOP_VIEWS`, flag read, `isBillingStaffWorkspaceEnabled`, and the `billingStaffWorkspaceEnabled` contract field removed. `AppShell` always `hideSidebar`.
+- No capability, stall-service, or schema change.
+
+### Operator retest (do this next)
+
+1. Restart Desktop **without** `POLIVO_BILLING_STAFF_WORKSPACE` set. Unpaired terminal → Setup screen (host setup + enrollment). Paired + verified → Sign-in screen.
+2. Sign in as **owner** → Billing workspace, header role Owner. Account menu shows **Staff**, **Switch to Cashier workspace**, Switch staff, Sign out. Staff → StaffAdmin popup loads candidates. Switch to Cashier → Cashier placeholder; restart Desktop and sign in again → lands on Cashier (remembered); switch back to Billing.
+3. Sign in as **billing staff** → Billing workspace, role Billing Staff; account menu has no Staff / Switch workspace entries.
+4. Sign in as **cashier** → Cashier workspace placeholder only; no F-key menu; no Staff / Switch entries.
+5. Staff whose membership is not in the access snapshot → "No stall role is assigned" screen with Switch staff / Sign out.
+6. Sign-in screen → "Change host connection" → Setup screen with Verify host and "Continue to sign-in".
+
+### Verification so far
+
+- Desktop vitest 35 files / 136 tests (resolver, AccountMenu, CashierWorkspace, popup-controller `staff_admin`, existing workspace/settings/hideSidebar suites); contracts + domain vitest 57 / 333; desktop, contracts, domain typecheck; eslint on changed files. Live Electron click-through pending operator.
+
+## Draft reference shows raw UUID (2026-12-06) — fixed (awaiting operator retest)
+
+**Status** Implemented in code (2026-12-06) per [ADR 0029](../decisions/0029-draft-reference-numbering.md); operator must run migration 028 and retest  
+**Environment** Billing Staff F10 Layout B, dashboard "Unpaid / drafts" card, recent lines
+
+### Symptom (observed)
+
+Owner: "draft id is too much lengthy; I need a custom unique id for drafts, same like bill number." The Draft reference header, finalize confirm summary, dashboard draft rows, and fallback popup context all showed the 36-character sale UUID.
+
+### Root cause
+
+A 43E buyer draft is a `sales` row with `status='draft'` and no human-readable number. The renderer used `saleId` as the reference (`BuyerBillPopup.tsx`), the dashboard query selected `s.id AS draft_reference`, and `phase-43e-draft-persistence-and-concurrency.md` recorded "Stable draft id = sale id". The 43E guide only gave `D-00001` as an example, and bill numbering must never be assumed, so the format needed an owner decision (taken 2026-12-06: `D-00001`, store-only after finalize).
+
+### Fix (code, 2026-12-06)
+
+- Migration `028_sale_draft_reference.sql`: `sales.draft_reference`, partial unique index per stall, new `draft_sequences` counter seeded at 1, backfill of open drafts in creation order.
+- db-local `ensureDraftSequenceForStall` / `allocateNextDraftSequence`; `insertSaleDraft` stores the reference; dashboard draft rows use `COALESCE(draft_reference, id)`; recent lines expose `draftReference`.
+- domain `formatDraftReference` (`D-` + 5-digit pad); contracts `draftReferenceSchema` on draft record / list / preview / recent line.
+- stall-service `sale.draft.create` allocates inside the command transaction; update/abandon/finalize leave it untouched; no sync or recovery change.
+- Renderer: Layout B header + confirm show `D-…` (fallback sale id for pre-028 drafts, "Unsaved draft" before first save); dashboard draft rows `KA D-00012`; recent lines `billNumber ?? draftReference ?? saleId`; popup context carries `draftReference` for immediate display.
+
+### Operator retest (do this next)
+
+1. Stop stall-service; run `db:migrate` on the stall DB (expect `028` applied); start stall-service and Desktop; sign in as owner or billing staff.
+2. F10 → buyer → accept a line → Save → header **Draft reference** shows `D-0000N` (not a UUID). Esc → dashboard "Unpaid / drafts" row shows `KA D-0000N`.
+3. Reopen that row → same `D-0000N`. Create a second draft → `D-0000N+1`. Abandon it → next draft skips to `N+2` (no reuse).
+4. Finalize a draft → confirm summary shows the `D-` reference; posted view shows **Bill No** `T-…` only (no draft reference line).
+5. Any draft saved before migration 028 that was still open shows a backfilled `D-` value; finalized or cancelled legacy rows are unaffected.
+
+### Verification so far
+
+- db-local vitest (runner backfill test, repositories draft sequence + unique index, sales) 17/17; domain bill-numbers 4/4; contracts 30 files / 171 tests; integration `sales-billing` + `billing-staff-dashboard` 6/6 (D-00001 on create, idempotent replay, no reuse after abandon, preserved on finalized row, dashboard `D-` + legacy fallback); desktop buyer-bill-draft / buyer-bill-finalize / BillingStaffWorkspace / popup-controller 30/30; contracts, domain, db-local build; stall-service + desktop typecheck. Live Electron click-through pending operator. 

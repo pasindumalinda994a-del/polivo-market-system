@@ -75,6 +75,8 @@ export type BillingStaffRecentLineRecord = {
   saleId: string;
   billId: string | null;
   billNumber: string | null;
+  /** Source draft reference preserved on the finalized sale (ADR 0029); display fallback only. */
+  draftReference: string | null;
   buyerId: string;
   buyerShortCode: string;
   farmerId: string | null;
@@ -345,7 +347,8 @@ function loadBuyerOpen(
        FROM (
          SELECT 'draft' AS record_kind, s.id AS record_id, s.trader_id AS party_id,
                 COALESCE(s.trader_short_code, t.short_code) AS short_code,
-                NULL AS bill_number, s.id AS draft_reference, s.business_date AS business_date,
+                NULL AS bill_number, COALESCE(s.draft_reference, s.id) AS draft_reference,
+                s.business_date AS business_date,
                 s.updated_at AS recorded_at, NULL AS amount_minor
          FROM sales s
          INNER JOIN traders t ON t.id = s.trader_id AND t.stall_id = s.stall_id
@@ -442,7 +445,7 @@ function hydrateOpenPage(
         partyId,
         partyShortCode,
         billNumber: null,
-        draftReference: recordId,
+        draftReference: optionalString(row.draft_reference, "draft_reference") ?? recordId,
         amountMinor: null,
         settlementLabel: "draft",
         businessDate,
@@ -523,6 +526,7 @@ function loadRecentLines(
   const rows = executor.db
     .prepare(
       `SELECT sl.id AS sale_line_id, sl.sale_id AS sale_id, tb.id AS bill_id, tb.bill_number AS bill_number,
+              s.draft_reference AS draft_reference,
               s.trader_id AS buyer_id, COALESCE(s.trader_short_code, t.short_code) AS buyer_short_code,
               sl.farmer_id AS farmer_id, COALESCE(sl.farmer_short_code, f.short_code) AS farmer_short_code,
               COALESCE(NULLIF(sl.vegetable_short_code, ''), NULLIF(sl.vegetable_display_name, ''), sl.vegetable_id) AS vegetable_code,
@@ -555,6 +559,7 @@ function loadRecentLines(
       saleId: requireString(row["sale_id"], "sale_id"),
       billId: optionalString(row["bill_id"], "bill_id"),
       billNumber: optionalString(row["bill_number"], "bill_number"),
+      draftReference: optionalString(row["draft_reference"], "draft_reference"),
       buyerId: requireString(row["buyer_id"], "buyer_id"),
       buyerShortCode: requireString(row["buyer_short_code"], "buyer_short_code"),
       farmerId: optionalString(row["farmer_id"], "farmer_id"),

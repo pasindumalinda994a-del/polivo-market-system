@@ -58,6 +58,13 @@ Commission is the residual between buyer and farmer amounts (no separate party p
 - Display form `T-{digits}` via `formatBillNumber`.
 - Drafts do not consume numbers. Issued numbers are never reused. Rollback gaps are allowed.
 
+## Draft reference (ADR 0029)
+
+- `sales.draft_reference` holds `D-{five+ digits}` (`D-00001`), from the per-stall `draft_sequences` counter (migration 028) seeded at 1.
+- Allocated via `allocateNextDraftSequence` inside `sale.draft.create`; idempotent replay does not allocate again. Never reset, never reused after abandon.
+- Display metadata only: not a trader bill number, not synced, not part of the recovery numbering proof. The sale UUID remains the API `:id`.
+- Finalize is in place, so the finalized sale keeps the source draft reference; the posted bill view shows `T-` only.
+
 ## Draft concurrency
 
 - Optimistic `revision` on sale drafts.

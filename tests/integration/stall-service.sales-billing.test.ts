@@ -172,6 +172,12 @@ describe("stall-service sales and buyer billing", () => {
     const draft = draftResponse.json();
     expect(draft.status).toBe("draft");
     expect(draft.revision).toBe(1);
+    // ADR 0029: first draft for the stall gets D-00001; no trader number consumed.
+    expect(draft.draftReference).toBe("D-00001");
+    const traderSequence = local.db
+      .prepare(`SELECT next_value FROM bill_sequences WHERE bill_type = 'trader'`)
+      .get() as { next_value: number };
+    expect(traderSequence.next_value).toBe(444_444);
 
     const beforePreviewPostings = local.db
       .prepare(`SELECT COUNT(*) AS c FROM ledger_postings WHERE source_type = 'sale'`)
@@ -185,6 +191,7 @@ describe("stall-service sales and buyer billing", () => {
     });
     expect(preview.statusCode).toBe(200);
     const previewBody = preview.json();
+    expect(previewBody.draftReference).toBe("D-00001");
     expect(previewBody.readyToFinalize).toBe(true);
     expect(previewBody.totalTraderPaysMinor).toBe(2_500_000);
     expect(previewBody.totalCommissionMinor).toBe(150_000);
@@ -278,6 +285,71 @@ describe("stall-service sales and buyer billing", () => {
       .prepare(`SELECT COUNT(*) AS c FROM ledger_postings WHERE source_type = 'sale'`)
       .get() as { c: number };
     expect(afterGetPostings.c).toBe(1);
+
+    // Finalize is in place: the source draft reference stays on the sale row (store only).
+    const finalizedRow = local.db
+      .prepare(`SELECT status, draft_reference FROM sales WHERE id = ?`)
+      .get(draft.id) as { status: string; draft_reference: string | null };
+    expect(finalizedRow).toEqual({ status: "finalized", draft_reference: "D-00001" });
+  });
+
+  it("allocates draft references per stall in order, replays idempotently, and never reuses after abandon", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-sales-", "draft-ref.sqlite"));
+    const app = trackApp(buildTestApp({ database: local }));
+    const ids = await seedCatalog(app);
+
+    const createDraft = (key: string) =>
+      app.inject({
+        method: "POST",
+        url: "/sales/drafts",
+        payload: { traderId: ids.traderId, businessDate: "2026-11-10", lines: [] },
+        headers: mutationHeaders(key),
+      });
+
+    const first = await createDraft("draft-ref-1");
+    expect(first.statusCode).toBe(201);
+    expect(first.json().draftReference).toBe("D-00001");
+
+    const replay = await createDraft("draft-ref-1");
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json().id).toBe(first.json().id);
+    expect(replay.json().draftReference).toBe("D-00001");
+
+    const second = await createDraft("draft-ref-2");
+    expect(second.statusCode).toBe(201);
+    expect(second.json().draftReference).toBe("D-00002");
+
+    const abandoned = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${second.json().id}/abandon`,
+      payload: { expectedRevision: second.json().revision },
+      headers: mutationHeaders("draft-ref-abandon"),
+    });
+    expect(abandoned.statusCode).toBe(200);
+
+    const third = await createDraft("draft-ref-3");
+    expect(third.statusCode).toBe(201);
+    expect(third.json().draftReference).toBe("D-00003");
+
+    const fetched = await app.inject({
+      method: "GET",
+      url: `/sales/drafts/${first.json().id}`,
+      headers: AUTH_HEADERS,
+    });
+    expect(fetched.statusCode).toBe(200);
+    expect(fetched.json().draftReference).toBe("D-00001");
+
+    const listed = await app.inject({
+      method: "GET",
+      url: "/sales/drafts",
+      headers: AUTH_HEADERS,
+    });
+    expect(listed.statusCode).toBe(200);
+    const listedReferences = listed
+      .json()
+      .items.map((item: { draftReference: string | null }) => item.draftReference)
+      .sort();
+    expect(listedReferences).toEqual(["D-00001", "D-00003"]);
   });
 
   it("rejects finalize when accounts are not opened", async () => {

@@ -1,158 +1,30 @@
 import { useEffect, useRef, useState, useTransition } from "react";
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  AppHeader,
-  AppShell,
-  BrandMark,
-  Button,
-  Input,
-  Label,
-  PageHeader,
-  StatusIndicator,
-  type SidebarNavItem,
-} from "@polivo/ui";
-import {
-  Banknote,
-  BarChart3,
-  ClipboardList,
-  FileText,
-  History,
-  Settings,
-  Sprout,
-  Users,
-} from "lucide-react";
+import { AppShell, BrandMark, StatusIndicator } from "@polivo/ui";
 
-import { BillingPanel } from "./billing/BillingPanel";
 import { BillingStaffWorkspace } from "./billing-staff/BillingStaffWorkspace";
-import { shouldMountBillingStaffWorkspace } from "./billing-staff/workspace-gate";
-import { BillHistoryPanel } from "./bill-history/BillHistoryPanel";
-import { BuyersPanel } from "./BuyersPanel";
 import { BillingStaffCatalogPopup } from "./billing-staff/BillingStaffCatalogPopup";
 import { BuyerBillPopup } from "./billing-staff/BuyerBillPopup";
 import { FarmerBillPopup } from "./billing-staff/FarmerBillPopup";
 import { HistoryDocumentsPopup } from "./billing-staff/HistoryDocumentsPopup";
 import { PartyDetailsPopup } from "./billing-staff/PartyDetailsPopup";
-import { PrintSettingsPopup } from "./billing-staff/PrintSettingsPopup";
-import { ReturnsPopup } from "./billing-staff/ReturnsPopup";
-import { CatalogPanel } from "./CatalogPanel";
-import { CommissionSettingsPanel } from "./CommissionSettingsPanel";
-import { HostSetupPanel } from "./HostSetupPanel";
-import { StaffAdminPanel } from "./StaffAdminPanel";
-import { SyncWorkspacePanel } from "./SyncWorkspacePanel";
-import { FarmerBillingPanel } from "./farmer-billing/FarmerBillingPanel";
-import { FarmersPanel } from "./FarmersPanel";
-import { PaymentsPanel, type PaymentsInitialContext } from "./payments/PaymentsPanel";
-import { BackupWorkspacePanel } from "./BackupWorkspacePanel";
-import { MonitoringWorkspacePanel } from "./MonitoringWorkspacePanel";
-import { PrintingSettingsPanel } from "./printing/PrintingSettingsPanel";
 import { ReportsStatementsPopup } from "./billing-staff/ReportsStatementsPopup";
-import { ReportsPanel } from "./ReportsPanel";
-
-type DesktopView =
-  | "billing"
-  | "farmer-bills"
-  | "bill-history"
-  | "payments"
-  | "reports"
-  | "farmers"
-  | "buyers"
-  | "catalog"
-  | "settings";
-
-const DESKTOP_VIEWS = [
-  "billing",
-  "farmer-bills",
-  "bill-history",
-  "payments",
-  "reports",
-  "farmers",
-  "buyers",
-  "catalog",
-  "settings",
-] as const satisfies readonly DesktopView[];
-
-function isDesktopView(id: string): id is DesktopView {
-  return (DESKTOP_VIEWS as readonly string[]).includes(id);
-}
-
-function buildNavigation(activeView: DesktopView): SidebarNavItem[] {
-  return [
-    {
-      id: "billing",
-      label: "Billing",
-      href: "#billing",
-      available: true,
-      active: activeView === "billing",
-      icon: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "farmer-bills",
-      label: "Farmer bills",
-      href: "#farmer-bills",
-      available: true,
-      active: activeView === "farmer-bills",
-      icon: <FileText className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "bill-history",
-      label: "Bill history",
-      href: "#bill-history",
-      available: true,
-      active: activeView === "bill-history",
-      icon: <History className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "payments",
-      label: "Payments",
-      href: "#payments",
-      available: true,
-      active: activeView === "payments",
-      icon: <Banknote className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "reports",
-      label: "Reports",
-      href: "#reports",
-      available: true,
-      active: activeView === "reports",
-      icon: <BarChart3 className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "farmers",
-      label: "Farmers",
-      href: "#farmers",
-      available: true,
-      active: activeView === "farmers",
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "buyers",
-      label: "Buyers",
-      href: "#buyers",
-      available: true,
-      active: activeView === "buyers",
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "catalog",
-      label: "Catalog",
-      href: "#catalog",
-      available: true,
-      active: activeView === "catalog",
-      icon: <Sprout className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "settings",
-      label: "Settings",
-      href: "#settings",
-      available: true,
-      active: activeView === "settings",
-      icon: <Settings className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
-}
+import { ReturnsPopup } from "./billing-staff/ReturnsPopup";
+import { SettingsWorkspaceStack } from "./billing-staff/settings-workspace-stack";
+import { CashierWorkspace } from "./cashier/CashierWorkspace";
+import { statusLabel } from "./connection-status-label";
+import { NoRoleScreen } from "./shell/NoRoleScreen";
+import {
+  resolveDesktopScreen,
+  switchWorkspaceTarget,
+  type DesktopWorkspace,
+} from "./shell/resolve-desktop-screen";
+import { SetupScreen } from "./shell/SetupScreen";
+import { SignInScreen } from "./shell/SignInScreen";
+import {
+  readOwnerWorkspacePreference,
+  writeOwnerWorkspacePreference,
+} from "./shell/workspace-preference";
+import { StaffAdminPanel } from "./StaffAdminPanel";
 
 type EnrollmentStatus = {
   installationId: string;
@@ -184,7 +56,11 @@ type ConnectionStatus = {
   isLocalOwner: boolean;
   accessRole: "owner" | "billing_staff" | "cashier" | null;
   capabilities: string[];
-  billingStaffWorkspaceEnabled: boolean;
+};
+
+const WORKSPACE_LABELS: Record<DesktopWorkspace, string> = {
+  billing: "Billing workspace",
+  cashier: "Cashier workspace",
 };
 
 function statusTone(
@@ -207,37 +83,8 @@ function statusTone(
   return "unavailable";
 }
 
-function statusLabel(
-  connection: ConnectionStatus | null,
-  enrollment: EnrollmentStatus | null,
-): string {
-  if (connection?.state === "signed_in" && connection.staffDisplayName) {
-    return `${connection.staffDisplayName} · ${connection.verifiedStallDisplayName ?? "stall"}`;
-  }
-  if (connection?.state === "verified" && connection.verifiedStallDisplayName) {
-    return `Connected · ${connection.verifiedStallDisplayName}`;
-  }
-  if (connection?.state === "unreachable") {
-    return "Stall host unavailable";
-  }
-  if (connection?.state === "identity_failed") {
-    return "Host identity could not be verified";
-  }
-  if (connection?.state === "session_refresh_required") {
-    return connection.lastErrorMessage ?? "Sign-in required";
-  }
-  if (enrollment?.pairingState === "paired") {
-    return `Paired to ${enrollment.stallDisplayName ?? "stall"}`;
-  }
-  if (enrollment?.pairingState === "waiting_host_confirm") {
-    return "Waiting for host confirmation";
-  }
-  return "Service connection not configured";
-}
-
 export default function App() {
   const [pending, startTransition] = useTransition();
-  const [activeView, setActiveView] = useState<DesktopView>("billing");
   const [enrollment, setEnrollment] = useState<EnrollmentStatus | null>(null);
   const [connection, setConnection] = useState<ConnectionStatus | null>(null);
   const [enrollmentSecret, setEnrollmentSecret] = useState("");
@@ -248,8 +95,11 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [staffEpoch, setStaffEpoch] = useState(0);
-  const [paymentsContext, setPaymentsContext] = useState<PaymentsInitialContext | null>(null);
-  const paymentsNonceRef = useRef(0);
+  /** Operator asked to revisit host setup while already verified. */
+  const [setupRequested, setSetupRequested] = useState(false);
+  const [ownerWorkspace, setOwnerWorkspace] = useState<DesktopWorkspace | null>(() =>
+    readOwnerWorkspacePreference(),
+  );
   const staffCodeRef = useRef<HTMLInputElement>(null);
   const staffSecretRef = useRef<HTMLInputElement>(null);
 
@@ -361,6 +211,7 @@ export default function App() {
           return;
         }
         setInfo(`Verified stall: ${result.verifiedStallDisplayName}`);
+        setSetupRequested(false);
         queueMicrotask(() => staffCodeRef.current?.focus());
       } catch (err) {
         setError(err instanceof Error ? err.message : "Host verification failed.");
@@ -424,8 +275,6 @@ export default function App() {
       setStaffCode("");
       setStaffSecret("");
       setStaffEpoch((value) => value + 1);
-      setActiveView("billing");
-      setPaymentsContext(null);
       setInfo(
         result.serverRevocationAcknowledged
           ? "Signed out on this terminal and on the stall host."
@@ -447,10 +296,13 @@ export default function App() {
       setStaffCode("");
       setStaffSecret("");
       setStaffEpoch((value) => value + 1);
-      setActiveView("billing");
-      setPaymentsContext(null);
       queueMicrotask(() => staffCodeRef.current?.focus());
     });
+  }
+
+  function switchOwnerWorkspace(target: DesktopWorkspace) {
+    writeOwnerWorkspacePreference(target);
+    setOwnerWorkspace(target);
   }
 
   const paired = enrollment?.pairingState === "paired";
@@ -463,6 +315,8 @@ export default function App() {
   const hostDown = connection?.state === "unreachable";
   const identityFailed = connection?.state === "identity_failed";
   const hostAvailable = signedIn && !hostDown && !identityFailed;
+  const accessRole = connection?.accessRole ?? null;
+  const isLocalOwner = Boolean(connection?.isLocalOwner);
   const canManageParties = Boolean(connection?.capabilities.includes("parties.register_edit"));
   const canManageCatalog = Boolean(connection?.capabilities.includes("catalog.manage"));
   const canManageCommission = Boolean(connection?.capabilities.includes("commission.manage"));
@@ -487,8 +341,6 @@ export default function App() {
   );
   const canSupportExport = Boolean(connection?.capabilities.includes("support.export_diagnostics"));
   const canViewAccounts = Boolean(connection?.capabilities.includes("accounts.view"));
-  const canPrepareOpening = Boolean(connection?.capabilities.includes("accounts.opening_prepare"));
-  const canPostOpening = Boolean(connection?.capabilities.includes("accounts.opening_post"));
   const canCreateBill = Boolean(connection?.capabilities.includes("bills.create"));
   const canEditDraft = Boolean(connection?.capabilities.includes("bills.edit_draft"));
   const canFinalizeBill = Boolean(connection?.capabilities.includes("bills.finalize"));
@@ -503,560 +355,327 @@ export default function App() {
   const canViewReports = Boolean(connection?.capabilities.includes("reports.view_financial"));
   const canExportData = Boolean(connection?.capabilities.includes("data.export"));
 
-  function openPayments(context: Omit<PaymentsInitialContext, "nonce">) {
-    paymentsNonceRef.current += 1;
-    setPaymentsContext({ ...context, nonce: paymentsNonceRef.current });
-    setActiveView("payments");
-  }
-
   const staffSessionKey = signedIn ? `${connection?.staffCode ?? "staff"}:${staffEpoch}` : null;
-  const navigation = buildNavigation(activeView);
-  const mountBillingStaffWorkspace = shouldMountBillingStaffWorkspace({
+  const stallName = connection?.verifiedStallDisplayName ?? "Stall";
+  const staffDisplayName = connection?.staffDisplayName ?? "Signed-in staff";
+
+  const resolvedScreen = resolveDesktopScreen({
+    paired,
+    verified,
     signedIn,
-    workspaceEnabled: connection?.billingStaffWorkspaceEnabled === true,
-    accessRole: connection?.accessRole ?? null,
+    accessRole,
+    ownerWorkspacePreference: ownerWorkspace,
   });
+  const screen = setupRequested && !signedIn ? "setup" : resolvedScreen;
+  // The top connection strip only reports pairing / host-reachability progress before
+  // sign-in. Workspaces carry Local/Cloud status and the stall name in their own header.
+  const showConnectionStrip = screen === "setup" || screen === "sign_in";
+  const switchTarget =
+    screen === "billing" || screen === "cashier" ? switchWorkspaceTarget(accessRole, screen) : null;
+  const switchWorkspaceLabel = switchTarget ? WORKSPACE_LABELS[switchTarget] : null;
+  const onSwitchWorkspace = switchTarget ? () => switchOwnerWorkspace(switchTarget) : undefined;
 
   function renderSettingsStack() {
     return (
-      <div className="space-y-6">
-        <CommissionSettingsPanel
+      <SettingsWorkspaceStack
+        hostAvailable={hostAvailable}
+        signedIn={signedIn}
+        staffKey={staffSessionKey}
+        canManageCommission={canManageCommission}
+        canSyncView={canSyncView}
+        canSyncReconcile={canSyncReconcile}
+        canSyncRetry={canSyncRetry}
+        canSyncRecover={canSyncRecover}
+        canSyncExport={canSyncExport}
+        canBackupView={canBackupView}
+        canBackupCreate={canBackupCreate}
+        canBackupVerify={canBackupVerify}
+        canBackupPrune={canBackupPrune}
+        canBackupManagePolicy={canBackupManagePolicy}
+        canBackupRestore={canBackupRestore}
+        canRecoveryPrepare={canRecoveryPrepare}
+        canRecoveryCutover={canRecoveryCutover}
+        canRecoveryCancel={canRecoveryCancel}
+        canMonitoringView={canMonitoringView}
+        canMonitoringAcknowledge={canMonitoringAcknowledge}
+        canSupportExport={canSupportExport}
+      />
+    );
+  }
+
+  function renderScreen() {
+    if (screen === "setup") {
+      return (
+        <SetupScreen
+          enrollment={enrollment}
+          paired={paired}
+          verified={verified}
+          hostDown={hostDown}
+          identityFailed={identityFailed}
+          pending={pending}
+          error={error}
+          info={info}
+          enrollmentSecret={enrollmentSecret}
+          onEnrollmentSecretChange={setEnrollmentSecret}
+          hostAddress={hostAddress}
+          onHostAddressChange={setHostAddress}
+          hostPort={hostPort}
+          onHostPortChange={setHostPort}
+          onEnroll={enroll}
+          onConfigureHost={configureHost}
+          onRetryHost={retryHost}
+          onContinueToSignIn={
+            setupRequested
+              ? () => {
+                  setSetupRequested(false);
+                  queueMicrotask(() => staffCodeRef.current?.focus());
+                }
+              : undefined
+          }
+        />
+      );
+    }
+    if (screen === "sign_in") {
+      return (
+        <SignInScreen
+          verifiedStallDisplayName={connection?.verifiedStallDisplayName ?? null}
+          configuredHostLabel={connection?.configuredHostLabel ?? null}
+          hostDown={hostDown}
+          pending={pending}
+          error={error}
+          info={info}
+          staffCode={staffCode}
+          onStaffCodeChange={setStaffCode}
+          staffSecret={staffSecret}
+          onStaffSecretChange={setStaffSecret}
+          staffCodeRef={staffCodeRef}
+          staffSecretRef={staffSecretRef}
+          onSubmit={submitSignIn}
+          onRetryHost={retryHost}
+          onChangeHost={() => {
+            setError(null);
+            setInfo(null);
+            setSetupRequested(true);
+          }}
+        />
+      );
+    }
+    if (screen === "no_role") {
+      return (
+        <NoRoleScreen
+          stallName={stallName}
+          staffDisplayName={staffDisplayName}
+          pending={pending}
+          onSwitchStaff={switchStaff}
+          onSignOut={signOut}
+        />
+      );
+    }
+    if (screen === "cashier") {
+      return (
+        <CashierWorkspace
           key={staffSessionKey ?? "signed-out"}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canManage={canManageCommission}
-          staffKey={staffSessionKey}
+          stallName={stallName}
+          staffDisplayName={staffDisplayName}
+          accessRole={accessRole === "owner" ? "owner" : "cashier"}
+          connectionState={connection?.state ?? "unconfigured"}
+          canViewSync={canSyncView}
+          staffActionsDisabled={pending}
+          onSwitchStaff={switchStaff}
+          onSignOut={signOut}
+          switchWorkspaceLabel={switchWorkspaceLabel}
+          onSwitchWorkspace={onSwitchWorkspace}
         />
-        <SyncWorkspacePanel
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canView={canSyncView}
-          canReconcile={canSyncReconcile}
-          canRetry={canSyncRetry}
-          canRecover={canSyncRecover}
-          canExport={canSyncExport}
-          staffKey={staffSessionKey}
-        />
-        <BackupWorkspacePanel
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canView={canBackupView}
-          canCreate={canBackupCreate}
-          canVerify={canBackupVerify}
-          canPrune={canBackupPrune}
-          canManagePolicy={canBackupManagePolicy}
-          canRestore={canBackupRestore}
-          canRecoveryPrepare={canRecoveryPrepare}
-          canRecoveryCutover={canRecoveryCutover}
-          canRecoveryCancel={canRecoveryCancel}
-          staffKey={staffSessionKey}
-        />
-        <MonitoringWorkspacePanel
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canView={canMonitoringView}
-          canAcknowledge={canMonitoringAcknowledge}
-          canExport={canSupportExport}
-          staffKey={staffSessionKey}
-        />
-        <PrintingSettingsPanel hostAvailable={hostAvailable} signedIn={signedIn} />
-      </div>
+      );
+    }
+    return (
+      <BillingStaffWorkspace
+        stallName={stallName}
+        staffDisplayName={staffDisplayName}
+        accessRole={accessRole === "owner" ? "owner" : "billing_staff"}
+        capabilities={connection?.capabilities ?? []}
+        connectionState={connection?.state ?? "unconfigured"}
+        canViewSync={canSyncView}
+        staffActionsDisabled={pending}
+        onSwitchStaff={switchStaff}
+        onSignOut={signOut}
+        isLocalOwner={isLocalOwner}
+        switchWorkspaceLabel={switchWorkspaceLabel}
+        onSwitchWorkspace={onSwitchWorkspace}
+        renderExistingPanel={(popupType, context, helpers) => {
+          if (popupType === "buyer_bill") {
+            return (
+              <BuyerBillPopup
+                key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.draftId ?? "new"}`}
+                context={context}
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                canCreate={canCreateBill}
+                canEditDraft={canEditDraft}
+                canFinalize={canFinalizeBill}
+                canPrint={canPrintDocuments}
+                canReceive={canReceivePayment}
+                canCorrect={canCorrectFinalized}
+                canCancel={canCancelFinalized}
+                canManageParties={canManageParties}
+                staffKey={staffSessionKey}
+                packageRulesEpoch={helpers.packageRulesEpoch}
+                onUnsavedChange={helpers.onUnsavedChange}
+                onRegisterSaveClose={helpers.onRegisterSaveClose}
+                onDraftMutated={helpers.onDraftMutated}
+                onRequestClose={helpers.onRequestClose}
+              />
+            );
+          }
+          if (popupType === "farmer_bill") {
+            return (
+              <FarmerBillPopup
+                key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.partyId ?? context.saleLineId ?? "new"}`}
+                context={context}
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                canRead={canCreateBill || canEditDraft || canFinalizeBill}
+                canIssue={canFinalizeBill}
+                canPrint={canPrintDocuments}
+                canPay={canPayFarmer}
+                canCheque={canRecordCheque}
+                canCorrect={canCorrectFinalized}
+                canManageParties={canManageParties}
+                staffKey={staffSessionKey}
+                onUnsavedChange={helpers.onUnsavedChange}
+                onRegisterSaveClose={helpers.onRegisterSaveClose}
+                onDraftMutated={helpers.onDraftMutated}
+                onRequestClose={helpers.onRequestClose}
+              />
+            );
+          }
+          if (popupType === "history") {
+            return (
+              <HistoryDocumentsPopup
+                key={staffSessionKey ?? "signed-out"}
+                context={context}
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                canRead={
+                  canCreateBill ||
+                  canEditDraft ||
+                  canFinalizeBill ||
+                  canCorrectFinalized ||
+                  canCancelFinalized
+                }
+                canCorrect={canCorrectFinalized}
+                canCancel={canCancelFinalized}
+                canReverse={canReversePayment}
+                canReprint={canReprintDocuments}
+                canViewAccounts={canViewAccounts}
+                staffKey={staffSessionKey}
+                onMutated={helpers.onDraftMutated}
+                onRequestClose={helpers.onRequestClose}
+                onOpenReports={helpers.onOpenReports}
+              />
+            );
+          }
+          if (popupType === "farmers") {
+            return (
+              <PartyDetailsPopup
+                kind="farmer"
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                canManage={canManageParties}
+                canViewAccounts={canViewAccounts}
+                staffKey={staffSessionKey}
+                onOpenReports={helpers.onOpenReports}
+              />
+            );
+          }
+          if (popupType === "buyers") {
+            return (
+              <PartyDetailsPopup
+                kind="buyer"
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                canManage={canManageParties}
+                canViewAccounts={canViewAccounts}
+                staffKey={staffSessionKey}
+                onOpenReports={helpers.onOpenReports}
+              />
+            );
+          }
+          if (popupType === "catalog") {
+            return (
+              <BillingStaffCatalogPopup
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                canManage={canManageCatalog}
+                staffKey={staffSessionKey}
+                onRulesChanged={helpers.onPackageRulesChanged}
+              />
+            );
+          }
+          if (popupType === "print_settings") {
+            return renderSettingsStack();
+          }
+          if (popupType === "staff_admin") {
+            return isLocalOwner ? <StaffAdminPanel key={staffSessionKey ?? "signed-out"} /> : null;
+          }
+          if (popupType === "returns") {
+            return (
+              <ReturnsPopup
+                key={staffSessionKey ?? "signed-out"}
+                entry={{
+                  saleLineId: context.saleLineId,
+                  saleId: context.saleId,
+                  billId: context.billId,
+                  partyId: context.partyId,
+                }}
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                staffKey={staffSessionKey}
+                onRequestClose={helpers.onRequestClose}
+                onRequestResaleBuyerBill={helpers.onOpenResaleBuyerBill}
+                onOpenReports={helpers.onOpenReports}
+              />
+            );
+          }
+          if (popupType === "reports") {
+            return (
+              <ReportsStatementsPopup
+                canViewReports={canViewReports}
+                canExport={canExportData}
+                canViewAccounts={canViewAccounts}
+                hostAvailable={hostAvailable}
+                signedIn={signedIn}
+                staffKey={staffSessionKey}
+                reportType={context.reportType ?? null}
+                partyId={context.partyId}
+                statementPartyKind={context.statementPartyKind ?? null}
+                onRequestClose={helpers.onRequestClose}
+              />
+            );
+          }
+          return null;
+        }}
+      />
     );
   }
 
   return (
     <AppShell
       compactNav
-      hideSidebar={mountBillingStaffWorkspace}
+      hideSidebar
       brand={<BrandMark compact markOnly />}
-      navigation={mountBillingStaffWorkspace ? [] : navigation}
-      onNavigate={(item) => {
-        if (isDesktopView(item.id)) {
-          setActiveView(item.id);
-        }
-      }}
-      header={mountBillingStaffWorkspace ? undefined : <AppHeader title="Desktop workspace" />}
+      navigation={[]}
       statusArea={
-        <StatusIndicator
-          tone={statusTone(connection, enrollment)}
-          label={statusLabel(connection, enrollment)}
-          className={
-            mountBillingStaffWorkspace
-              ? "w-full justify-start"
-              : "w-full justify-start bg-white/10 text-text-inverse"
-          }
-        />
+        showConnectionStrip ? (
+          <StatusIndicator
+            tone={statusTone(connection, enrollment)}
+            label={statusLabel(connection, enrollment)}
+            className="w-full justify-start"
+          />
+        ) : undefined
       }
     >
-      {mountBillingStaffWorkspace ? (
-        <BillingStaffWorkspace
-          stallName={connection?.verifiedStallDisplayName ?? "Stall"}
-          accessRole={connection?.accessRole === "owner" ? "owner" : "billing_staff"}
-          capabilities={connection?.capabilities ?? []}
-          connectionState={connection?.state ?? "unconfigured"}
-          canViewSync={canSyncView}
-          renderExistingPanel={(popupType, context, helpers) => {
-            if (popupType === "buyer_bill") {
-              return (
-                <BuyerBillPopup
-                  key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.draftId ?? "new"}`}
-                  context={context}
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canCreate={canCreateBill}
-                  canEditDraft={canEditDraft}
-                  canFinalize={canFinalizeBill}
-                  canPrint={canPrintDocuments}
-                  canReceive={canReceivePayment}
-                  canCorrect={canCorrectFinalized}
-                  canCancel={canCancelFinalized}
-                  canManageParties={canManageParties}
-                  staffKey={staffSessionKey}
-                  packageRulesEpoch={helpers.packageRulesEpoch}
-                  onUnsavedChange={helpers.onUnsavedChange}
-                  onRegisterSaveClose={helpers.onRegisterSaveClose}
-                  onDraftMutated={helpers.onDraftMutated}
-                  onRequestClose={helpers.onRequestClose}
-                />
-              );
-            }
-            if (popupType === "farmer_bill") {
-              return (
-                <FarmerBillPopup
-                  key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.partyId ?? context.saleLineId ?? "new"}`}
-                  context={context}
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canRead={canCreateBill || canEditDraft || canFinalizeBill}
-                  canIssue={canFinalizeBill}
-                  canPrint={canPrintDocuments}
-                  canPay={canPayFarmer}
-                  canCheque={canRecordCheque}
-                  canCorrect={canCorrectFinalized}
-                  canManageParties={canManageParties}
-                  staffKey={staffSessionKey}
-                  onUnsavedChange={helpers.onUnsavedChange}
-                  onRegisterSaveClose={helpers.onRegisterSaveClose}
-                  onDraftMutated={helpers.onDraftMutated}
-                  onRequestClose={helpers.onRequestClose}
-                />
-              );
-            }
-            if (popupType === "history") {
-              return (
-                <HistoryDocumentsPopup
-                  key={staffSessionKey ?? "signed-out"}
-                  context={context}
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canRead={
-                    canCreateBill ||
-                    canEditDraft ||
-                    canFinalizeBill ||
-                    canCorrectFinalized ||
-                    canCancelFinalized
-                  }
-                  canCorrect={canCorrectFinalized}
-                  canCancel={canCancelFinalized}
-                  canReverse={canReversePayment}
-                  canReprint={canReprintDocuments}
-                  canViewAccounts={canViewAccounts}
-                  staffKey={staffSessionKey}
-                  onMutated={helpers.onDraftMutated}
-                  onRequestClose={helpers.onRequestClose}
-                  onOpenReports={helpers.onOpenReports}
-                />
-              );
-            }
-            if (popupType === "farmers") {
-              return (
-                <PartyDetailsPopup
-                  kind="farmer"
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canManage={canManageParties}
-                  canViewAccounts={canViewAccounts}
-                  staffKey={staffSessionKey}
-                  onOpenReports={helpers.onOpenReports}
-                />
-              );
-            }
-            if (popupType === "buyers") {
-              return (
-                <PartyDetailsPopup
-                  kind="buyer"
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canManage={canManageParties}
-                  canViewAccounts={canViewAccounts}
-                  staffKey={staffSessionKey}
-                  onOpenReports={helpers.onOpenReports}
-                />
-              );
-            }
-            if (popupType === "catalog") {
-              return (
-                <BillingStaffCatalogPopup
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canManage={canManageCatalog}
-                  staffKey={staffSessionKey}
-                  onRulesChanged={helpers.onPackageRulesChanged}
-                />
-              );
-            }
-            if (popupType === "print_settings") {
-              return (
-                <PrintSettingsPopup
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  canConfigure={canPrintDocuments}
-                  onSaved={helpers.onDraftMutated}
-                  onRequestClose={helpers.onRequestClose}
-                />
-              );
-            }
-            if (popupType === "returns") {
-              return (
-                <ReturnsPopup
-                  key={staffSessionKey ?? "signed-out"}
-                  entry={{
-                    saleLineId: context.saleLineId,
-                    saleId: context.saleId,
-                    billId: context.billId,
-                    partyId: context.partyId,
-                  }}
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  staffKey={staffSessionKey}
-                  onRequestClose={helpers.onRequestClose}
-                  onRequestResaleBuyerBill={helpers.onOpenResaleBuyerBill}
-                  onOpenReports={helpers.onOpenReports}
-                />
-              );
-            }
-            if (popupType === "reports") {
-              return (
-                <ReportsStatementsPopup
-                  canViewReports={canViewReports}
-                  canExport={canExportData}
-                  canViewAccounts={canViewAccounts}
-                  hostAvailable={hostAvailable}
-                  signedIn={signedIn}
-                  staffKey={staffSessionKey}
-                  reportType={context.reportType ?? null}
-                  partyId={context.partyId}
-                  statementPartyKind={context.statementPartyKind ?? null}
-                  onRequestClose={helpers.onRequestClose}
-                />
-              );
-            }
-            return null;
-          }}
-        />
-      ) : (
-        <>
-          <PageHeader
-            title="Desktop application shell"
-            description="On the host PC, activate the stall database and create the local owner here. Then pair this terminal, verify the stall name, and sign in. Session secrets stay in the main process."
-          />
-
-          {error ? (
-            <Alert variant="destructive" className="mb-4">
-              <AlertTitle>Action failed</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
-          {info ? (
-            <Alert className="mb-4">
-              <AlertTitle>Status</AlertTitle>
-              <AlertDescription>{info}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          {!paired ? <HostSetupPanel /> : null}
-
-          {!paired ? (
-            <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-              <h2 className="text-base font-semibold">Terminal enrollment</h2>
-              <p className="text-sm text-muted-foreground">
-                Paste the one-time secret from the owner Devices page. Pair on the stall host so
-                trust pins can be captured over loopback HTTPS. Accept uses the host address/port
-                below (default 127.0.0.1:3040).
-              </p>
-              {enrollment ? (
-                <p className="text-sm">
-                  Installation {enrollment.installationId.slice(0, 8)}… · state{" "}
-                  {enrollment.pairingState}
-                  {enrollment.stallDisplayName ? ` · ${enrollment.stallDisplayName}` : ""}
-                </p>
-              ) : null}
-              <div className="space-y-1">
-                <Label htmlFor="enrollment-secret">Enrollment secret</Label>
-                <Input
-                  id="enrollment-secret"
-                  value={enrollmentSecret}
-                  onChange={(event) => setEnrollmentSecret(event.target.value)}
-                  autoComplete="off"
-                  disabled={pending}
-                />
-              </div>
-              <Button
-                type="button"
-                disabled={pending || enrollmentSecret.trim().length < 32}
-                onClick={enroll}
-              >
-                Pair this terminal
-              </Button>
-            </section>
-          ) : null}
-
-          {paired ? (
-            <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-              <h2 className="text-base font-semibold">1. Configure host</h2>
-              <p className="text-sm text-muted-foreground">
-                Paired stall:{" "}
-                <span className="font-medium text-foreground">
-                  {enrollment?.stallDisplayName ?? "unknown stall"}
-                </span>
-                {enrollment?.hostDeviceId ? ` (${enrollment.hostDeviceId})` : ""}. Confirm this name
-                after Verify host. Enter the editable network address only — credentials are never
-                stored here. Same-PC default is 127.0.0.1:3040.
-              </p>
-              {!enrollment?.hasHostTrustPins ? (
-                <Alert variant="destructive">
-                  <AlertTitle>Trust pins missing</AlertTitle>
-                  <AlertDescription>
-                    Re-pair this terminal on the stall host after upgrading the service. Do not send
-                    staff credentials until host identity can be verified.
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-              <div className="grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
-                <div className="space-y-1">
-                  <Label htmlFor="host-address">Host address</Label>
-                  <Input
-                    id="host-address"
-                    value={hostAddress}
-                    onChange={(event) => setHostAddress(event.target.value)}
-                    autoComplete="off"
-                    disabled={pending}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="host-port">Port</Label>
-                  <Input
-                    id="host-port"
-                    value={hostPort}
-                    onChange={(event) => setHostPort(event.target.value)}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    disabled={pending}
-                  />
-                </div>
-                <Button
-                  type="button"
-                  disabled={
-                    pending || !enrollment?.hasHostTrustPins || hostAddress.trim().length === 0
-                  }
-                  onClick={configureHost}
-                >
-                  Verify host
-                </Button>
-              </div>
-              {(hostDown || identityFailed) && (
-                <Button type="button" variant="secondary" disabled={pending} onClick={retryHost}>
-                  Retry connection
-                </Button>
-              )}
-            </section>
-          ) : null}
-
-          {signedIn && connection?.isLocalOwner ? <StaffAdminPanel /> : null}
-
-          {paired && verified && !identityFailed ? (
-            <section className="mb-6 space-y-3 rounded-md border border-border p-4">
-              <h2 className="text-base font-semibold">2. Staff sign-in</h2>
-              {connection?.verifiedStallDisplayName ? (
-                <p className="text-sm">
-                  Verified stall: <strong>{connection.verifiedStallDisplayName}</strong>
-                </p>
-              ) : null}
-              {signedIn ? (
-                <div className="space-y-3">
-                  <p className="text-sm">
-                    Signed in as {connection?.staffDisplayName}
-                    {connection?.staffCode ? ` (${connection.staffCode})` : ""}
-                    {connection?.isLocalOwner ? " · local owner" : ""}.
-                    {connection?.verifiedStallDisplayName
-                      ? ` Stall: ${connection.verifiedStallDisplayName}.`
-                      : ""}
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={pending}
-                      onClick={switchStaff}
-                    >
-                      Switch staff
-                    </Button>
-                    <Button type="button" variant="secondary" disabled={pending} onClick={signOut}>
-                      Sign out
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <form
-                  className="space-y-3"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (!pending) {
-                      submitSignIn();
-                    }
-                  }}
-                >
-                  <div className="space-y-1">
-                    <Label htmlFor="staff-code">Staff code</Label>
-                    <Input
-                      id="staff-code"
-                      ref={staffCodeRef}
-                      value={staffCode}
-                      onChange={(event) => setStaffCode(event.target.value)}
-                      autoComplete="username"
-                      disabled={pending || hostDown}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="staff-secret">Secret</Label>
-                    <Input
-                      id="staff-secret"
-                      ref={staffSecretRef}
-                      type="password"
-                      value={staffSecret}
-                      onChange={(event) => setStaffSecret(event.target.value)}
-                      autoComplete="current-password"
-                      disabled={pending || hostDown}
-                    />
-                  </div>
-                  <Button
-                    type="submit"
-                    disabled={
-                      pending ||
-                      hostDown ||
-                      staffCode.trim().length === 0 ||
-                      staffSecret.length === 0
-                    }
-                  >
-                    Sign in
-                  </Button>
-                </form>
-              )}
-            </section>
-          ) : null}
-
-          {activeView === "farmer-bills" ? (
-            <FarmerBillingPanel
-              key={staffSessionKey ?? "signed-out"}
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canRead={canCreateBill || canEditDraft || canFinalizeBill}
-              canIssue={canFinalizeBill}
-              staffKey={staffSessionKey}
-            />
-          ) : activeView === "bill-history" ? (
-            <BillHistoryPanel
-              key={staffSessionKey ?? "signed-out"}
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canRead={
-                canCreateBill ||
-                canEditDraft ||
-                canFinalizeBill ||
-                canCorrectFinalized ||
-                canCancelFinalized
-              }
-              canCorrect={canCorrectFinalized}
-              canCancel={canCancelFinalized}
-              staffKey={staffSessionKey}
-              paymentKinds={[
-                ...(canReceivePayment ? (["trader"] as const) : []),
-                ...(canPayFarmer ? (["farmer"] as const) : []),
-              ]}
-              onRecordPayment={(context) =>
-                openPayments({
-                  partyKind: context.partyKind,
-                  party: { ...context.party, active: true },
-                  bill: context.bill,
-                })
-              }
-            />
-          ) : activeView === "reports" ? (
-            <ReportsPanel canView={canViewReports} canExport={canExportData} />
-          ) : activeView === "payments" ? (
-            <PaymentsPanel
-              key={staffSessionKey ?? "signed-out"}
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canReceive={canReceivePayment}
-              canPay={canPayFarmer}
-              canReverse={canReversePayment}
-              staffKey={staffSessionKey}
-              initialContext={paymentsContext}
-              onInitialContextConsumed={() => setPaymentsContext(null)}
-            />
-          ) : activeView === "farmers" ? (
-            <FarmersPanel
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canManage={canManageParties}
-              canViewAccounts={canViewAccounts}
-              canPrepareOpening={canPrepareOpening}
-              canPostOpening={canPostOpening}
-              staffKey={staffSessionKey}
-              onRecordPayout={
-                canPayFarmer
-                  ? (farmer) => openPayments({ partyKind: "farmer", party: farmer })
-                  : undefined
-              }
-            />
-          ) : activeView === "buyers" ? (
-            <BuyersPanel
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canManage={canManageParties}
-              canViewAccounts={canViewAccounts}
-              canPrepareOpening={canPrepareOpening}
-              canPostOpening={canPostOpening}
-              staffKey={staffSessionKey}
-              onReceivePayment={
-                canReceivePayment
-                  ? (buyer) => openPayments({ partyKind: "trader", party: buyer })
-                  : undefined
-              }
-            />
-          ) : activeView === "catalog" ? (
-            <CatalogPanel
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canManage={canManageCatalog}
-              staffKey={staffSessionKey}
-            />
-          ) : activeView === "settings" ? (
-            renderSettingsStack()
-          ) : (
-            <BillingPanel
-              key={staffSessionKey ?? "signed-out"}
-              hostAvailable={hostAvailable}
-              signedIn={signedIn}
-              canCreate={canCreateBill}
-              canEditDraft={canEditDraft}
-              canFinalize={canFinalizeBill}
-              staffKey={staffSessionKey}
-            />
-          )}
-        </>
-      )}
+      {renderScreen()}
     </AppShell>
   );
 }

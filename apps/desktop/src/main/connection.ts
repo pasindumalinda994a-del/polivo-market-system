@@ -2,7 +2,6 @@ import { createPublicKey, verify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app } from "electron";
-import { isBillingStaffWorkspaceEnabled } from "@polivo/domain";
 import {
   buildHostIdentityMessage,
   configureHostAddressRequestSchema,
@@ -41,14 +40,6 @@ type StaffSessionState = {
   capabilities: string[];
   absoluteExpiresAt: string;
 };
-
-/** Reads the Phase 43A flag. The renderer never sees the environment variable. */
-export function readBillingStaffWorkspaceEnabled(): boolean {
-  if (process.env.POLIVO_BILLING_STAFF_WORKSPACE === "1") {
-    return isBillingStaffWorkspaceEnabled(true);
-  }
-  return isBillingStaffWorkspaceEnabled();
-}
 
 type ConnectionRuntime = {
   settings: ConnectionSettings | null;
@@ -300,7 +291,6 @@ export function getConnectionStatus(): DesktopConnectionStatus {
     isLocalOwner: runtime.staff?.isLocalOwner ?? false,
     accessRole: runtime.staff?.accessRole ?? null,
     capabilities: runtime.staff?.capabilities ?? [],
-    billingStaffWorkspaceEnabled: readBillingStaffWorkspaceEnabled(),
   };
   return desktopConnectionStatusSchema.parse(status);
 }

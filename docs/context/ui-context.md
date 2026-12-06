@@ -54,7 +54,7 @@ Define these CSS custom properties centrally. All components must reference toke
 - Use navy text on Fresh Lime. Never use white text on Fresh Lime.
 - Use decorative borders for panel separation and stronger control borders for input boundaries.
 - Show keyboard focus with a 2 px blue outline and a 2 px white gap.
-- Pair every status color with a readable label and an appropriate icon.
+- Pair every status color with a readable label and an appropriate icon. Exception (2026-12-06): the desktop workspace header shows Local billing and Cloud sync as compact icon-only indicators; each icon must be state-specific, keyboard-focusable, carry the full status text as its accessible name, and show that text plus the detail in a hover/focus tooltip.
 - Do not use red for every unpaid balance. Reserve red for errors, destructive actions, or clearly defined exceptional conditions.
 - Keep local-save status and cloud-sync status distinct. “Saved locally · Pending sync” must not imply a failed local save.
 - Show service connectivity separately from internet connectivity. A disconnected cloud does not necessarily prevent local billing.
@@ -100,8 +100,8 @@ Use this proposed application scale consistently. Map the classes to shared radi
 
 | Context | Class |
 | ------- | ----- |
-| Compact badges / shortcut hints | `rounded-sm` |
-| Inputs / buttons / dropdown items | `rounded-md` |
+| Compact badges / shortcut hints / buttons | `rounded-sm` |
+| Inputs / dropdown items | `rounded-md` |
 | Cards / panels / dropdown menus | `rounded-lg` |
 | Modals / overlays | `rounded-xl` |
 | Circular avatars / status dots | `rounded-full` |
@@ -130,11 +130,13 @@ Use shadcn/ui with Tailwind CSS, as defined in the shared architecture.
 
 ## Layout Patterns
 
-- **Application shell:** Use a left navigation sidebar, a top task header, and a light main workspace. A navy sidebar may provide brand structure while operational content remains on white or pale gray.
+- **Application shell (web):** Use a left navigation sidebar, a top task header, and a light main workspace. A navy sidebar may provide brand structure while operational content remains on white or pale gray.
+
+- **Application shell (desktop):** No left rail ([ADR 0028](../decisions/0028-role-based-desktop-workspaces.md)). The desktop renders one of: a Setup screen (host activation, terminal enrollment, host verification), a Sign-in screen, a "No role assigned" screen, or a full-width role workspace. The stall role from the local session selects the workspace: Owner → Billing (may switch to Cashier), Billing Staff → Billing only, Cashier → Cashier only. A slim top strip carries the connection status on the Setup and Sign-in screens only; once a workspace is shown the strip is hidden. Setup and Sign-in share a split layout: a navy brand panel (logo in its white plate, stall identity, setup steps or host address) beside one white task card; Setup shows one step at a time (Prepare host PC, Pair this terminal, Verify stall host). Each workspace header carries its main menu, the working date with a live 24-hour local clock (Billing: `Working date · YYYY-MM-DD · HH:mm`; Cashier: clock only until a cashier-readable working date exists), Local/Cloud status icons (server and cloud icons, full text in a hover/focus tooltip), and a profile account menu whose trigger shows the profile icon, the stall name above the role label (Owner / Billing Staff / Cashier), and a chevron; the open menu lists staff, role, owner-only Staff and Switch workspace, Switch staff, Sign out (the stall name is not repeated inside the menu).
 
 - **Navigation:** Keep destinations stable and label them clearly. Indicate the active page through shape, text, and color. Use consistent terminology for buyers/traders throughout the application.
 
-- **Desktop billing:** Keep party selection, line entry, transaction rows, totals, and final actions within a stable workspace inside the Phase 07 left-rail `AppShell` ([ADR 0015](../decisions/0015-desktop-billing-chrome.md)). Make farmer ownership, vegetable, package weights, price, and amount easy to inspect. Use [`desktop-billing-layout.md`](desktop-billing-layout.md) and the wireframe at `inspiration Layouts/Seller Bill Wireframr.png` as **content-density** references only — do not require top-module navigation or paid/unpaid side lists until payment workflows revisit chrome.
+- **Desktop billing:** Keep party selection, line entry, transaction rows, totals, and final actions within a stable workspace. Billing lives in the Billing workspace F-key popups (F10 Buyer bill, F9 Farmer bill, F8 History, F7 Farmers, F6 Buyers, F5 Vegetables, F4 Settings, Returns, Reports); ADR 0015 §1's left-rail placement is superseded by [ADR 0028](../decisions/0028-role-based-desktop-workspaces.md). Make farmer ownership, vegetable, package weights, price, and amount easy to inspect. Use [`desktop-billing-layout.md`](desktop-billing-layout.md) and the wireframe at `inspiration Layouts/Seller Bill Wireframr.png` as **content-density** references only — do not require top-module navigation or paid/unpaid side lists until payment workflows revisit chrome.
 
 - **Billing table:** Use default row heights of 44–48 px. Keep numeric columns aligned and headers visible for long lists. Allow Sinhala text or zoom to increase row height instead of clipping content.
 
@@ -167,7 +169,7 @@ Use Lucide React as the proposed shared interface icon set.
 - Use consistent stroke-based icons rather than mixing icon families.
 - Use `h-4 w-4` for inline indicators and `h-5 w-5` for standard buttons and navigation.
 - Maintain an adequate interactive target around small icons; icon dimensions are not button dimensions.
-- Pair icons with text for financial actions, connection states, and synchronization statuses.
+- Pair icons with text for financial actions, connection states, and synchronization statuses. The only exception is the desktop workspace header Local/Cloud indicator described under Usage Rules.
 - Give icon-only buttons accessible names and visible tooltips.
 - Mark purely decorative icons as hidden from assistive technology.
 - Never use an icon alone to distinguish “saved locally,” “pending sync,” and “synced.”
