@@ -6,7 +6,6 @@ export const BUYER_BILL_LINE_FIELDS = [
   "gross",
   "price",
   "quantity",
-  "rent",
 ] as const;
 
 export type BuyerBillLineField = (typeof BUYER_BILL_LINE_FIELDS)[number];

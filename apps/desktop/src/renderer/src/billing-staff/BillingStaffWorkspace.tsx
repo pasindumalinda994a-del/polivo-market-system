@@ -195,20 +195,47 @@ export function BillingStaffWorkspace({
   const requestId = useRef(0);
   const invokingRef = useRef<string | null>(null);
   const identityEscapeRef = useRef<((layer: PartyExtraLayer) => void) | null>(null);
+  const identityLayerOwnerRef = useRef<string | null>(null);
+  const identityEscapeOwnerRef = useRef<string | null>(null);
   const unsavedRef = useRef(false);
   const saveCloseRef = useRef<(() => Promise<boolean>) | null>(null);
   const partyLayers = useMemo(
     () => ({
-      setLayer(layer: PartyExtraLayer | null) {
+      setLayer(layer: PartyExtraLayer | null, ownerId: string) {
+        if (layer === null) {
+          if (identityLayerOwnerRef.current !== ownerId) {
+            return;
+          }
+          identityLayerOwnerRef.current = null;
+          setPopup((current) => {
+            if (current.lifecycle === "closed") {
+              return current;
+            }
+            return {
+              ...current,
+              layers: current.layers.filter((item) => item === "primary"),
+            };
+          });
+          return;
+        }
+        identityLayerOwnerRef.current = ownerId;
         setPopup((current) => {
           if (current.lifecycle === "closed") {
             return current;
           }
           const base = current.layers.filter((item) => item === "primary");
-          return { ...current, layers: layer === null ? base : [...base, layer] };
+          return { ...current, layers: [...base, layer] };
         });
       },
-      registerEscape(handler: ((layer: PartyExtraLayer) => void) | null) {
+      registerEscape(handler: ((layer: PartyExtraLayer) => void) | null, ownerId: string) {
+        if (handler === null) {
+          if (identityEscapeOwnerRef.current === ownerId) {
+            identityEscapeOwnerRef.current = null;
+            identityEscapeRef.current = null;
+          }
+          return;
+        }
+        identityEscapeOwnerRef.current = ownerId;
         identityEscapeRef.current = handler;
       },
     }),
@@ -785,11 +812,35 @@ export function BillingStaffWorkspace({
 }
 
 const ROW_BUTTON_CLASS =
-  "w-full rounded-md border border-border bg-bg-surface px-2.5 py-2 text-left text-sm transition-colors hover:border-accent-primary/40 hover:bg-bg-selected";
+  "group w-full rounded-lg border border-border bg-bg-surface px-2.5 py-2 text-left text-sm shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition-[color,background-color,border-color,box-shadow,transform] duration-150 hover:-translate-y-px hover:border-accent-primary/40 hover:bg-bg-selected hover:shadow-[0_2px_6px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1";
 
 function blankToUndefined(value: string): string | undefined {
   const trimmed = value.trim();
   return trimmed.length === 0 ? undefined : trimmed;
+}
+
+function DashboardRowContent({
+  partyShortCode,
+  documentNumber,
+}: {
+  partyShortCode: string;
+  documentNumber?: string | null;
+}) {
+  return (
+    <span className="flex w-full items-center justify-between gap-2">
+      <span className="inline-flex shrink-0 items-center rounded-sm bg-state-neutral-bg px-1.5 py-0.5 text-xs font-semibold tracking-wide text-text-primary transition-colors group-hover:bg-bg-selected">
+        {partyShortCode}
+      </span>
+      {documentNumber ? (
+        <>
+          {" "}
+          <span className="min-w-0 truncate font-mono text-sm font-semibold tabular-nums text-text-primary">
+            {documentNumber}
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
 }
 
 function DashboardCard({
@@ -859,8 +910,7 @@ function PaidButton({
         })
       }
     >
-      <span className="font-semibold text-text-primary">{row.partyShortCode}</span>{" "}
-      <span className="tabular-nums text-text-muted">{row.billNumber}</span>
+      <DashboardRowContent partyShortCode={row.partyShortCode} documentNumber={row.billNumber} />
     </button>
   );
 }
@@ -891,8 +941,7 @@ function RemainingButton({
         })
       }
     >
-      <span className="font-semibold text-text-primary">{row.partyShortCode}</span>{" "}
-      <span className="tabular-nums text-text-muted">{row.billNumber}</span>
+      <DashboardRowContent partyShortCode={row.partyShortCode} documentNumber={row.billNumber} />
     </button>
   );
 }
@@ -930,13 +979,7 @@ function OpenButton({
         })
       }
     >
-      <span className="font-semibold text-text-primary">{row.partyShortCode}</span>
-      {documentNumber ? (
-        <>
-          {" "}
-          <span className="tabular-nums text-text-muted">{documentNumber}</span>
-        </>
-      ) : null}
+      <DashboardRowContent partyShortCode={row.partyShortCode} documentNumber={documentNumber} />
     </button>
   );
 }

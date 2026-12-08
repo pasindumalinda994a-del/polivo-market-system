@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  EnterSubmitGuard,
-  isPlusRecallKey,
-  nextLineField,
-} from "./buyer-bill-keyboard";
+import { EnterSubmitGuard, isPlusRecallKey, nextLineField } from "./buyer-bill-keyboard";
 
 describe("buyer-bill-keyboard", () => {
-  it("advances fields then submits from rent", () => {
+  it("advances fields then submits from quantity", () => {
     expect(nextLineField("farmer")).toBe("vegetable");
-    expect(nextLineField("quantity")).toBe("rent");
-    expect(nextLineField("rent")).toBe("submit");
+    expect(nextLineField("price")).toBe("quantity");
+    expect(nextLineField("quantity")).toBe("submit");
   });
 
   it("ignores held Enter and overlapping submits", () => {

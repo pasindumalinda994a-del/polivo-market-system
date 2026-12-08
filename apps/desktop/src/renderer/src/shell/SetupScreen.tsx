@@ -131,12 +131,14 @@ export function SetupScreen({
 
   const aside = (
     <>
-      <div className="space-y-1">
-        <p className="text-xs font-medium uppercase tracking-wide text-text-inverse/70">Setup</p>
-        <p className="text-xl font-semibold">Set up this PC</p>
+      <div className="space-y-1.5">
+        <p className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-text-inverse/60">
+          Setup
+        </p>
+        <p className="text-xl font-semibold tracking-tight lg:text-2xl">Set up this PC</p>
       </div>
       <nav aria-label="Setup steps">
-        <ol className="space-y-2">
+        <ol className="space-y-1.5">
           {STEPS.map((step, index) => {
             const state = stepState(step.id);
             const selectable = !paired && step.id !== "verify";
@@ -146,25 +148,25 @@ export function SetupScreen({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "flex size-7 shrink-0 items-center justify-center rounded-full border text-sm font-semibold",
+                    "flex size-7 shrink-0 items-center justify-center rounded-full border text-sm font-semibold transition-colors",
                     state === "done" && "border-transparent bg-state-success-bg text-state-success",
                     state === "current" && "border-transparent bg-bg-surface text-text-primary",
-                    state === "upcoming" && "border-white/30 text-text-inverse/80",
+                    state === "upcoming" && "border-white/25 text-text-inverse/70",
                   )}
                 >
                   {state === "done" ? <Check className="h-4 w-4" /> : index + 1}
                 </span>
                 <span className="min-w-0 text-left">
-                  <span className="block text-[0.9375rem] font-medium">{step.title}</span>
-                  <span className="block text-xs text-text-inverse/70">
+                  <span className="block text-[0.9375rem] font-medium leading-5">{step.title}</span>
+                  <span className="mt-0.5 block text-xs leading-4 text-text-inverse/65">
                     {state === "done" ? "Done" : step.hint}
                   </span>
                 </span>
               </>
             );
             const rowClass = cn(
-              "flex w-full items-center gap-4 rounded-md px-2 py-2",
-              isActive && "bg-white/10",
+              "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 transition-colors",
+              isActive && "bg-white/12 ring-1 ring-inset ring-white/15",
             );
             return (
               <li key={step.id}>
@@ -191,8 +193,11 @@ export function SetupScreen({
         </ol>
       </nav>
       {enrollment ? (
-        <p className="mt-auto text-xs text-text-inverse/70">
-          Terminal ID <span className="font-mono">{enrollment.installationId.slice(0, 8)}…</span>
+        <p className="mt-auto text-xs leading-5 text-text-inverse/55">
+          Terminal ID{" "}
+          <span className="font-mono text-text-inverse/80">
+            {enrollment.installationId.slice(0, 8)}…
+          </span>
         </p>
       ) : null}
     </>
@@ -253,10 +258,10 @@ export function SetupScreen({
             description="Create a one-time pairing secret on the owner Devices page, then paste it here."
           />
           {screenAlerts}
-          <p className="text-sm text-muted-foreground">
-            Status:{" "}
-            <span className="font-medium text-text-primary">{pairingStateLabel(enrollment)}</span>
-          </p>
+          <div className="rounded-lg border border-border bg-bg-base px-3.5 py-2.5">
+            <p className="type-label">Status</p>
+            <p className="type-value mt-0.5">{pairingStateLabel(enrollment)}</p>
+          </div>
           <form
             className="space-y-4"
             aria-label="Pair this terminal"
@@ -277,9 +282,9 @@ export function SetupScreen({
                 spellCheck={false}
                 disabled={pending}
               />
-              <p className="text-sm text-muted-foreground">
+              <p className="type-meta">
                 Pairing connects to the stall host at{" "}
-                <span className="font-mono">
+                <span className="font-mono text-text-primary">
                   {hostAddress || "127.0.0.1"}:{hostPort || "3040"}
                 </span>
                 . Pair on the host PC first.
@@ -305,13 +310,15 @@ export function SetupScreen({
             title="Verify stall host"
             description="Enter the network address of the stall host PC. On the host PC itself, use 127.0.0.1."
           />
-          <div className="rounded-md border border-border bg-bg-base px-4 py-3">
-            <p className="text-xs font-medium text-muted-foreground">Paired stall</p>
-            <p className="text-base font-semibold text-text-primary">
+          <div className="rounded-lg border border-border bg-bg-base px-4 py-3">
+            <p className="type-label">Paired stall</p>
+            <p className="mt-0.5 text-base font-semibold tracking-tight text-text-primary">
               {enrollment?.stallDisplayName ?? "Unknown stall"}
             </p>
             {enrollment?.hostDeviceId ? (
-              <p className="font-mono text-xs text-muted-foreground">{enrollment.hostDeviceId}</p>
+              <p className="mt-1 font-mono text-xs text-muted-foreground">
+                {enrollment.hostDeviceId}
+              </p>
             ) : null}
           </div>
           {screenAlerts}
@@ -434,12 +441,14 @@ function StepHeading({
   description: string;
 }) {
   return (
-    <div className="space-y-1">
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+    <div className="space-y-1.5">
+      <p className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-muted-foreground">
         Step {step} of 3
       </p>
-      <h1 className="text-[1.75rem] font-semibold leading-9 text-text-primary">{title}</h1>
-      <p className="text-sm text-muted-foreground">{description}</p>
+      <h1 className="text-[1.625rem] font-semibold leading-8 tracking-tight text-text-primary sm:text-[1.75rem] sm:leading-9">
+        {title}
+      </h1>
+      <p className="text-sm leading-6 text-muted-foreground">{description}</p>
     </div>
   );
 }

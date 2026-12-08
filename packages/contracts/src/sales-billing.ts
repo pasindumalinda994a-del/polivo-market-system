@@ -129,6 +129,8 @@ export const listSaleDraftsQuerySchema = z.strictObject({
   limit: paginationLimitQuerySchema.default(PAGINATION_DEFAULT_LIMIT),
   cursor: paginationCursorSchema.optional(),
   traderId: opaqueIdSchema.optional(),
+  /** When set, only open drafts stored on this working date are returned. */
+  businessDate: calendarDateSchema.optional(),
 });
 export type ListSaleDraftsQuery = z.infer<typeof listSaleDraftsQuerySchema>;
 

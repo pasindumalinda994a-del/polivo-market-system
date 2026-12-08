@@ -298,11 +298,11 @@ describe("stall-service sales and buyer billing", () => {
     const app = trackApp(buildTestApp({ database: local }));
     const ids = await seedCatalog(app);
 
-    const createDraft = (key: string) =>
+    const createDraft = (key: string, businessDate = "2026-11-10") =>
       app.inject({
         method: "POST",
         url: "/sales/drafts",
-        payload: { traderId: ids.traderId, businessDate: "2026-11-10", lines: [] },
+        payload: { traderId: ids.traderId, businessDate, lines: [] },
         headers: mutationHeaders(key),
       });
 
@@ -315,7 +315,7 @@ describe("stall-service sales and buyer billing", () => {
     expect(replay.json().id).toBe(first.json().id);
     expect(replay.json().draftReference).toBe("D-00001");
 
-    const second = await createDraft("draft-ref-2");
+    const second = await createDraft("draft-ref-2", "2026-11-11");
     expect(second.statusCode).toBe(201);
     expect(second.json().draftReference).toBe("D-00002");
 
@@ -327,7 +327,7 @@ describe("stall-service sales and buyer billing", () => {
     });
     expect(abandoned.statusCode).toBe(200);
 
-    const third = await createDraft("draft-ref-3");
+    const third = await createDraft("draft-ref-3", "2026-11-11");
     expect(third.statusCode).toBe(201);
     expect(third.json().draftReference).toBe("D-00003");
 
@@ -350,6 +350,90 @@ describe("stall-service sales and buyer billing", () => {
       .items.map((item: { draftReference: string | null }) => item.draftReference)
       .sort();
     expect(listedReferences).toEqual(["D-00001", "D-00003"]);
+  });
+
+  it("keeps one open draft per buyer per working date", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-sales-", "one-open-draft.sqlite"));
+    const app = trackApp(buildTestApp({ database: local }));
+    const ids = await seedCatalog(app);
+    const buyer2 = await app.inject({
+      method: "POST",
+      url: "/buyers",
+      payload: { shortCode: "B2", displayName: "Buyer Two" },
+      headers: mutationHeaders("one-open-buyer-2"),
+    });
+    expect(buyer2.statusCode).toBe(201);
+    const trader2Id = buyer2.json().id as string;
+
+    const create = (key: string, traderId: string, businessDate: string) =>
+      app.inject({
+        method: "POST",
+        url: "/sales/drafts",
+        payload: { traderId, businessDate, lines: [] },
+        headers: mutationHeaders(key),
+      });
+
+    const first = await create("one-open-1", ids.traderId, "2026-12-08");
+    expect(first.statusCode).toBe(201);
+    expect(first.json().draftReference).toBe("D-00001");
+
+    const duplicate = await create("one-open-dup", ids.traderId, "2026-12-08");
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json().message).toMatch(/open bill for this working date/);
+
+    const otherDay = await create("one-open-day", ids.traderId, "2026-12-07");
+    expect(otherDay.statusCode).toBe(201);
+    expect(otherDay.json().draftReference).toBe("D-00002");
+
+    const secondBuyer = await create("one-open-2", trader2Id, "2026-12-08");
+    expect(secondBuyer.statusCode).toBe(201);
+    expect(secondBuyer.json().draftReference).toBe("D-00003");
+
+    const retarget = await app.inject({
+      method: "PUT",
+      url: `/sales/drafts/${secondBuyer.json().id}`,
+      payload: {
+        expectedRevision: secondBuyer.json().revision,
+        traderId: ids.traderId,
+        businessDate: "2026-12-08",
+        lines: [],
+      },
+      headers: mutationHeaders("one-open-retarget"),
+    });
+    expect(retarget.statusCode).toBe(409);
+    expect(retarget.json().message).toMatch(/open bill for this working date/);
+
+    const sameDraft = await app.inject({
+      method: "PUT",
+      url: `/sales/drafts/${first.json().id}`,
+      payload: {
+        expectedRevision: first.json().revision,
+        traderId: ids.traderId,
+        businessDate: "2026-12-08",
+        lines: [],
+      },
+      headers: mutationHeaders("one-open-keep"),
+    });
+    expect(sameDraft.statusCode).toBe(200);
+    expect(sameDraft.json().id).toBe(first.json().id);
+
+    const openForBuyer = local.db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM sales
+         WHERE trader_id = ? AND business_date = ? AND status = 'draft'`,
+      )
+      .get(ids.traderId, "2026-12-08") as { c: number };
+    expect(openForBuyer.c).toBe(1);
+
+    const listed = await app.inject({
+      method: "GET",
+      url: `/sales/drafts?traderId=${ids.traderId}&businessDate=2026-12-08`,
+      headers: AUTH_HEADERS,
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().items).toHaveLength(1);
+    expect(listed.json().items[0].id).toBe(first.json().id);
+    expect(listed.json().items[0].businessDate).toBe("2026-12-08");
   });
 
   it("rejects finalize when accounts are not opened", async () => {

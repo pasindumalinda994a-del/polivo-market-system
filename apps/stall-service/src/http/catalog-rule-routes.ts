@@ -11,6 +11,7 @@ import {
   getPackageTypeById,
   getVegetableById,
   getVegetablePackageRule,
+  listPackageTypeVegetableRules,
   listVegetablePackageRules,
 } from "@polivo/db-local";
 import { calculatePackageRulePreview, DomainError } from "@polivo/domain";
@@ -123,6 +124,39 @@ export function registerCatalogRuleRoutes(app: FastifyInstance, deps: ServiceDep
       throw notFoundError("Vegetable not found for this stall.");
     }
     const items = listVegetablePackageRules(database, binding.stallId, vegetableId).map(
+      toVegetablePackageRuleDto,
+    );
+    const body = listVegetablePackageRulesResponseSchema.parse({ items });
+    return reply.status(200).header("x-request-id", requestId).send(body);
+  });
+
+  app.get("/package-types/:packageTypeId/vegetable-rules", async (request, reply) => {
+    const database = requireDatabase(deps);
+    const requestId = resolveRequestId(request);
+    const packageTypeId = parseWithSchema(
+      opaqueIdSchema,
+      (request.params as { packageTypeId: string }).packageTypeId,
+      "package type id",
+    );
+    const authMaterial = readRequestAuthMaterial(request, { requireSession: true });
+    if (authMaterial instanceof AppError) {
+      throw authMaterial;
+    }
+    authorizeCatalogAccess(deps, {
+      requestId,
+      deviceProof: authMaterial.deviceProof,
+      sessionSecret: authMaterial.sessionSecret!,
+      method: "GET",
+      path: `/package-types/${packageTypeId}/vegetable-rules`,
+    });
+    const binding = resolveBoundStall(database);
+    if (binding instanceof AppError) {
+      throw binding;
+    }
+    if (getPackageTypeById(database, binding.stallId, packageTypeId) === null) {
+      throw notFoundError("Package type not found for this stall.");
+    }
+    const items = listPackageTypeVegetableRules(database, binding.stallId, packageTypeId).map(
       toVegetablePackageRuleDto,
     );
     const body = listVegetablePackageRulesResponseSchema.parse({ items });

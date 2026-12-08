@@ -205,6 +205,9 @@ declare global {
     };
     polivoPackageRules?: {
       list: (vegetableId: string) => Promise<import("../../preload/index").PackageRuleListResult>;
+      listByPackageType: (
+        packageTypeId: string,
+      ) => Promise<import("../../preload/index").PackageRuleListResult>;
       save: (
         vegetableId: string,
         packageTypeId: string,

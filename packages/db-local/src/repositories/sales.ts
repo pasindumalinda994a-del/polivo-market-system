@@ -626,6 +626,33 @@ export function abandonSaleDraftWithExpectedRevision(
   return abandoned;
 }
 
+/**
+ * Latest other open draft for this buyer and working date, if one exists.
+ * Finalized and cancelled sales do not count. Pass `excludeSaleId` when updating
+ * the draft that already occupies the slot.
+ */
+export function findOpenSaleDraftId(
+  executor: DbExecutor,
+  input: {
+    stallId: string;
+    traderId: string;
+    businessDate: string;
+    excludeSaleId?: string;
+  },
+): string | null {
+  const row = executor.db
+    .prepare(
+      `SELECT id FROM sales
+       WHERE stall_id = ? AND trader_id = ? AND business_date = ? AND status = 'draft'
+         AND id <> COALESCE(?, '')
+       ORDER BY updated_at DESC, id DESC
+       LIMIT 1`,
+    )
+    .get(input.stallId, input.traderId, input.businessDate, input.excludeSaleId ?? null) as
+    { id: string } | undefined;
+  return row?.id ?? null;
+}
+
 export function listSaleDrafts(
   executor: DbExecutor,
   input: {
@@ -633,6 +660,7 @@ export function listSaleDrafts(
     limit: number;
     offset: number;
     traderId?: string;
+    businessDate?: string;
   },
 ): { items: SaleDraftListItem[]; totalCount: number } {
   const params: Array<string | number> = [input.stallId];
@@ -640,6 +668,10 @@ export function listSaleDrafts(
   if (input.traderId !== undefined) {
     where += ` AND s.trader_id = ?`;
     params.push(input.traderId);
+  }
+  if (input.businessDate !== undefined) {
+    where += ` AND s.business_date = ?`;
+    params.push(input.businessDate);
   }
 
   const totalRow = executor.db

@@ -58,6 +58,24 @@ export function listVegetablePackageRules(
   return rows.map((row) => mapVegetablePackageRuleRow(row));
 }
 
+/** Rules for one package type across vegetables (F5 Packaging-side editor). */
+export function listPackageTypeVegetableRules(
+  executor: DbExecutor,
+  stallId: string,
+  packageTypeId: string,
+): VegetablePackageRuleRecord[] {
+  const rows = executor.db
+    .prepare(
+      `SELECT ${RULE_COLUMNS}
+       FROM vegetable_package_rules
+       WHERE stall_id = ? AND package_type_id = ?
+       ORDER BY vegetable_id ASC
+       LIMIT 200`,
+    )
+    .all(stallId, packageTypeId) as Record<string, unknown>[];
+  return rows.map((row) => mapVegetablePackageRuleRow(row));
+}
+
 export type InsertVegetablePackageRuleInput = {
   id: string;
   stallId: string;

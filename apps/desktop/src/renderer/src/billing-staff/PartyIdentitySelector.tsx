@@ -1,5 +1,14 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Button, Input, Label } from "@polivo/ui";
+import { useEffect, useId, useRef, useState, type Ref } from "react";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Label,
+} from "@polivo/ui";
 
 import type { BuyerRecord, FarmerRecord } from "../../../preload/index";
 
@@ -24,11 +33,24 @@ type IdentityClient = {
   ) => Promise<{ ok: true; data: PartyRecord } | { ok: false; message: string }>;
 };
 
+export type PartyIdentityRegistrationMode = "inline" | "popup";
+
 type PartyIdentitySelectorProps = {
   kind: "buyer" | "farmer";
   client: IdentityClient | null;
   disabled: boolean;
   onCommit: (party: PartyRecord) => void;
+  /** F10 buyer uses popup + Esc cancel; other surfaces keep Phase 43C inline/temporary. */
+  registrationMode?: PartyIdentityRegistrationMode;
+  /** Called when popup registration is dismissed without saving. */
+  onCancelRegistration?: () => void;
+  /** Parent can focus the short-code input (e.g. after buyer commit → farmer). */
+  inputRef?: Ref<HTMLInputElement>;
+  /**
+   * Seed the short-code field on mount (remount via `key` to re-apply).
+   * Used after F10 accept / draft continue so previous farmer code is editable and selectable.
+   */
+  initialQuery?: string;
 };
 
 function isTemporaryCode(value: string): boolean {
@@ -41,11 +63,16 @@ export function PartyIdentitySelector({
   client,
   disabled,
   onCommit,
+  registrationMode = "inline",
+  onCancelRegistration,
+  inputRef,
+  initialQuery = "",
 }: PartyIdentitySelectorProps) {
   const labelId = useId();
   const listId = useId();
+  const ownerId = useId();
   const layers = usePartyLayers();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [items, setItems] = useState<PartyRecord[]>([]);
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
@@ -54,46 +81,103 @@ export function PartyIdentitySelector({
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const requestId = useRef(0);
-  const inlineRef = useRef(false);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
   const openRef = useRef(false);
   const queryRef = useRef("");
   const nameRef = useRef("");
-  inlineRef.current = inline;
-  openRef.current = open;
-  queryRef.current = query;
-  nameRef.current = name;
+  const registrationModeRef = useRef(registrationMode);
+  const onCancelRegistrationRef = useRef(onCancelRegistration);
+  const prepareTemporaryRef = useRef<(code: string, displayName: string) => Promise<void>>(
+    async () => undefined,
+  );
+  const cancelRegistrationRef = useRef<() => void>(() => undefined);
+  const skipCancelOnCloseRef = useRef(false);
+  const clientRef = useRef(client);
+
+  function dismissRegistration() {
+    setInline(false);
+    setName("");
+    setMessage(null);
+  }
+
+  function cancelRegistration() {
+    dismissRegistration();
+    onCancelRegistrationRef.current?.();
+  }
+
+  async function prepareTemporary(code: string, displayName: string) {
+    if (client === null || busy) {
+      return;
+    }
+    setBusy(true);
+    const result = await client.createTemporary(
+      { shortCode: code, displayName: displayName.trim() || undefined },
+      crypto.randomUUID(),
+    );
+    setBusy(false);
+    if (!result.ok) {
+      setMessage(result.message);
+      return;
+    }
+    setMessage(null);
+    setOpen(false);
+    onCommit(result.data);
+  }
 
   useEffect(() => {
+    openRef.current = open;
+    queryRef.current = query;
+    nameRef.current = name;
+    registrationModeRef.current = registrationMode;
+    onCancelRegistrationRef.current = onCancelRegistration;
+    prepareTemporaryRef.current = prepareTemporary;
+    cancelRegistrationRef.current = cancelRegistration;
+    clientRef.current = client;
+  });
+
+  useEffect(() => {
+    if (!inline && !open) {
+      return;
+    }
+    layers.setLayer(inline ? "inline" : "suggestion", ownerId);
     layers.registerEscape((layer: PartyExtraLayer) => {
       if (layer === "suggestion") {
         setOpen(false);
         return;
       }
-      setInline(false);
-      const code = queryRef.current.trim();
-      if (code.length === 0 || client === null) {
+      if (registrationModeRef.current === "popup") {
+        cancelRegistrationRef.current();
         return;
       }
-      void prepareTemporary(code, nameRef.current);
-    });
-    return () => layers.registerEscape(null);
-  }, [client, layers]);
+      dismissRegistration();
+      const code = queryRef.current.trim();
+      if (code.length === 0 || clientRef.current === null) {
+        return;
+      }
+      void prepareTemporaryRef.current(code, nameRef.current);
+    }, ownerId);
+    return () => {
+      layers.registerEscape(null, ownerId);
+      layers.setLayer(null, ownerId);
+    };
+    // client is read via clientRef so a fresh adapter identity cannot retrigger setLayer.
+  }, [inline, open, layers, ownerId]);
 
   useEffect(() => {
-    if (inline) {
-      layers.setLayer("inline");
+    if (!inline || registrationMode !== "popup") {
       return;
     }
-    if (open) {
-      layers.setLayer("suggestion");
-      return;
-    }
-    layers.setLayer(null);
-  }, [inline, open, layers]);
+    const timer = window.setTimeout(() => {
+      nameInputRef.current?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [inline, registrationMode]);
 
   useEffect(() => {
     const trimmed = query.trim();
     if (client === null || trimmed.length < 2 || inline) {
+      // Reset suggestion list when the query is too short or registration is open.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clear derived suggestion UI
       setItems([]);
       setOpen(false);
       return;
@@ -117,27 +201,14 @@ export function PartyIdentitySelector({
         setIndex(0);
       });
     }, 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      // Invalidate in-flight suggest so a late response cannot reopen the list.
+      if (requestId.current === current) {
+        requestId.current = current + 1;
+      }
+    };
   }, [query, client, inline]);
-
-  async function prepareTemporary(code: string, displayName: string) {
-    if (client === null || busy) {
-      return;
-    }
-    setBusy(true);
-    const result = await client.createTemporary(
-      { shortCode: code, displayName: displayName.trim() || undefined },
-      crypto.randomUUID(),
-    );
-    setBusy(false);
-    if (!result.ok) {
-      setMessage(result.message);
-      return;
-    }
-    setMessage(null);
-    setOpen(false);
-    onCommit(result.data);
-  }
 
   async function confirmQuery() {
     if (client === null || busy) {
@@ -182,24 +253,57 @@ export function PartyIdentitySelector({
       return;
     }
     const trimmedName = name.trim();
-    if (trimmedName.length === 0) {
+    const shortCode = query.trim();
+    const displayName =
+      trimmedName.length > 0 ? trimmedName : registrationMode === "popup" ? shortCode : "";
+    if (displayName.length === 0) {
       setMessage("Enter the party name.");
       return;
     }
     setBusy(true);
-    const result = await client.create(
-      { shortCode: query.trim(), displayName: trimmedName },
-      crypto.randomUUID(),
-    );
+    const result = await client.create({ shortCode, displayName }, crypto.randomUUID());
     setBusy(false);
     if (!result.ok) {
       setMessage(result.message);
       return;
     }
-    setInline(false);
-    setMessage(null);
+    skipCancelOnCloseRef.current = true;
+    dismissRegistration();
     onCommit(result.data);
   }
+
+  const registrationFields = (
+    <>
+      <p className="text-sm">Short code: {query.trim()}</p>
+      <div className="space-y-2">
+        <Label htmlFor={`${labelId}-name`}>Name</Label>
+        <Input
+          id={`${labelId}-name`}
+          ref={nameInputRef}
+          value={name}
+          disabled={busy}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void saveInline();
+            }
+          }}
+        />
+      </div>
+      {message ? <p className="text-sm text-state-error">{message}</p> : null}
+      <div className="flex gap-2">
+        <Button type="button" disabled={busy} onClick={() => void saveInline()}>
+          Save
+        </Button>
+        {registrationMode === "inline" ? (
+          <span className="self-center text-sm text-muted-foreground">Temporary / Esc</span>
+        ) : (
+          <span className="self-center text-sm text-muted-foreground">Esc cancels</span>
+        )}
+      </div>
+    </>
+  );
 
   return (
     <div className="space-y-2 rounded-lg border border-border p-3">
@@ -208,6 +312,7 @@ export function PartyIdentitySelector({
       </Label>
       <Input
         id={`${labelId}-input`}
+        ref={inputRef}
         value={query}
         disabled={disabled || busy}
         aria-autocomplete="list"
@@ -262,32 +367,46 @@ export function PartyIdentitySelector({
           ))}
         </ul>
       ) : null}
-      {inline ? (
+      {inline && registrationMode === "inline" ? (
         <div className="space-y-2 rounded-lg border border-border p-3" aria-label="Party not found">
           <p className="text-sm font-medium">Party not found</p>
-          <p className="text-sm">Short code: {query.trim()}</p>
-          <Label htmlFor={`${labelId}-name`}>Name</Label>
-          <Input
-            id={`${labelId}-name`}
-            value={name}
-            disabled={busy}
-            onChange={(event) => setName(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void saveInline();
-              }
-            }}
-          />
-          <div className="flex gap-2">
-            <Button type="button" disabled={busy} onClick={() => void saveInline()}>
-              Save
-            </Button>
-            <span className="self-center text-sm text-muted-foreground">Temporary / Esc</span>
-          </div>
+          {registrationFields}
         </div>
       ) : null}
-      {message ? <p className="text-sm text-state-error">{message}</p> : null}
+      {registrationMode === "popup" ? (
+        <Dialog
+          open={inline}
+          onOpenChange={(nextOpen) => {
+            if (nextOpen) {
+              return;
+            }
+            if (skipCancelOnCloseRef.current) {
+              skipCancelOnCloseRef.current = false;
+              dismissRegistration();
+              return;
+            }
+            cancelRegistration();
+          }}
+        >
+          <DialogContent
+            className="max-w-md gap-3 p-5"
+            aria-label="Party not found"
+            onEscapeKeyDown={(event) => {
+              event.preventDefault();
+              cancelRegistration();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Party not found</DialogTitle>
+              <DialogDescription>
+                Save this short code as a registered party, or press Esc to cancel.
+              </DialogDescription>
+            </DialogHeader>
+            {registrationFields}
+          </DialogContent>
+        </Dialog>
+      ) : null}
+      {message && !inline ? <p className="text-sm text-state-error">{message}</p> : null}
     </div>
   );
 }

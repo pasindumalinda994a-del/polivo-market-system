@@ -45,4 +45,34 @@ describe("ReferenceCombobox", () => {
     );
     expect(screen.queryByText("No matches")).not.toBeInTheDocument();
   });
+
+  it("skips built-in Enter handling when onKeyDown preventDefault", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onKeyDown = vi.fn((event: { key: string; preventDefault: () => void }) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+      }
+    });
+    const items: ReferenceOption[] = [
+      { id: "1", shortCode: "V1", displayName: "Veg One", active: true },
+    ];
+    const search = vi.fn(async () => ({ ok: true as const, items }));
+    render(
+      <ReferenceCombobox
+        label="Vegetable"
+        value={null}
+        onChange={onChange}
+        search={search}
+        onKeyDown={onKeyDown}
+      />,
+    );
+    const input = screen.getByRole("combobox", { name: "Vegetable" });
+    await user.click(input);
+    await user.type(input, "V");
+    await waitFor(() => expect(screen.getByRole("option", { name: /V1/ })).toBeInTheDocument());
+    await user.keyboard("{Enter}");
+    expect(onKeyDown).toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

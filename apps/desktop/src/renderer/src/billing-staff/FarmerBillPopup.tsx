@@ -82,12 +82,9 @@ function identityClient() {
   if (!bridge?.suggest || !bridge.resolve || !bridge.create || !bridge.createTemporary) {
     return null;
   }
-  return {
-    suggest: bridge.suggest.bind(bridge),
-    resolve: bridge.resolve.bind(bridge),
-    create: bridge.create.bind(bridge),
-    createTemporary: bridge.createTemporary.bind(bridge),
-  };
+  // Return the stable preload bridge. A fresh bound adapter each render
+  // retriggers PartyIdentitySelector's layer effect → infinite setLayer loop.
+  return bridge;
 }
 
 function formatNetPrice(line: {

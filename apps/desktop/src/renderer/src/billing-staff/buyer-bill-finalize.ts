@@ -1,7 +1,16 @@
-import type { PaymentStatus, SalePreviewResponse, TraderBillRecordDto } from "@polivo/contracts";
+import type {
+  EligibleObligationsResponse,
+  PaymentPreviewResponse,
+  PaymentStatus,
+  SalePreviewResponse,
+  TraderBillRecordDto,
+} from "@polivo/contracts";
 
+import { commitWithRecovery } from "../payments/payment-commit";
+import { allocationsFromPreview } from "../payments/payment-format";
 import type { BuyerBillAcceptedLine } from "./buyer-bill-draft";
 import { isTemporaryParty } from "./buyer-bill-draft";
+import { findObligationForBill, parseEnteredAmountMinor } from "./bill-to-bill-settlement";
 
 /** Layout B modes for Phase 43F finalization and posted view. */
 export type BuyerBillViewMode = "draft" | "confirm" | "pending" | "posted" | "outcome_unknown";
@@ -20,14 +29,13 @@ export type FinalizePreconditionInput = {
   busy: boolean;
 };
 
-export type FinalizePreconditionResult =
-  | { ok: true }
-  | { ok: false; message: string };
+export type FinalizePreconditionResult = { ok: true } | { ok: false; message: string };
 
 export const TEMPORARY_FINALIZE_BLOCKED_MESSAGE =
   "Temporary parties cannot be finalized yet. Use a registered buyer and farmer, or wait for temporary financial linkage.";
 
-export const EMPTY_DRAFT_FINALIZE_MESSAGE = "Add at least one accepted draft line before finishing.";
+export const EMPTY_DRAFT_FINALIZE_MESSAGE =
+  "Add at least one accepted draft line before finishing.";
 
 export const UNSAVED_LINE_FINALIZE_MESSAGE =
   "Finish or clear the in-progress line before finalizing.";
@@ -82,7 +90,8 @@ export type FinalizeConfirmSummary = {
   unroundedTotalMinor: number | null;
   roundingAdjustmentMinor: number | null;
   finalTotalMinor: number;
-  receivedNowMinor: 0;
+  /** Snapshot before the operator types. The confirm field overrides this. */
+  receivedNowMinor: number;
   outstandingAfterFinalizationMinor: number;
   readyToFinalize: boolean;
   issues: string[];
@@ -130,6 +139,129 @@ export function buildFinalizeConfirmSummary(input: {
     calculationFingerprint: input.preview.calculationFingerprint,
     draftRevision: input.preview.draftRevision,
   };
+}
+
+export const AMOUNT_RECEIVED_ABOVE_TOTAL_MESSAGE =
+  "Amount received today cannot be more than the bill total. Use Receive payment for extra money.";
+
+export const AMOUNT_RECEIVED_INVALID_MESSAGE =
+  "Enter the amount received today as rupees, such as 80 or 80.50.";
+
+export type AmountReceivedToday =
+  | { ok: true; receivedNowMinor: number; outstandingAfterFinalizationMinor: number }
+  | { ok: false; message: string };
+
+/** Blank or zero means the bill stays unpaid. A positive amount cannot exceed the ADR total. */
+export function resolveAmountReceivedToday(
+  text: string,
+  finalTotalMinor: number,
+): AmountReceivedToday {
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed === "0" || trimmed === "0.0" || trimmed === "0.00") {
+    return {
+      ok: true,
+      receivedNowMinor: 0,
+      outstandingAfterFinalizationMinor: finalTotalMinor,
+    };
+  }
+  const receivedNowMinor = parseEnteredAmountMinor(trimmed);
+  if (receivedNowMinor === null) {
+    return { ok: false, message: AMOUNT_RECEIVED_INVALID_MESSAGE };
+  }
+  if (receivedNowMinor > finalTotalMinor) {
+    return { ok: false, message: AMOUNT_RECEIVED_ABOVE_TOTAL_MESSAGE };
+  }
+  return {
+    ok: true,
+    receivedNowMinor,
+    outstandingAfterFinalizationMinor: finalTotalMinor - receivedNowMinor,
+  };
+}
+
+/**
+ * After the buyer bill exists, post a cash receipt allocated only to that bill.
+ * Does not finalize the sale and does not print.
+ */
+export async function postCurrentBillCashReceipt(input: {
+  partyId: string;
+  billId: string;
+  amountMinor: number;
+  businessDate: string;
+  idempotencyKey: string;
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!window.polivoPayments) {
+    return { ok: false, message: "Payments bridge is unavailable." };
+  }
+  const listed = await window.polivoPayments.listObligations({
+    partyKind: "trader",
+    partyId: input.partyId,
+    direction: "receive",
+  });
+  if (!listed.ok) {
+    return { ok: false, message: listed.message };
+  }
+  const obligations = (listed.data as EligibleObligationsResponse).obligations ?? [];
+  const obligation = findObligationForBill(obligations, input.billId);
+  if (!obligation) {
+    return {
+      ok: false,
+      message:
+        "The new bill is not ready to receive against yet. Use Receive payment on the posted bill.",
+    };
+  }
+  if (input.amountMinor > obligation.remainingMinor) {
+    return {
+      ok: false,
+      message:
+        "Amount received today is more than this bill still owes. Use Receive payment to split it.",
+    };
+  }
+  const previewResult = await window.polivoPayments.preview({
+    partyKind: "trader",
+    partyId: input.partyId,
+    direction: "receive",
+    method: "cash",
+    amountMinor: input.amountMinor,
+    businessDate: input.businessDate,
+    allocations: [
+      {
+        obligationKind: obligation.obligationKind,
+        targetId: obligation.targetId,
+        appliedAmountMinor: input.amountMinor,
+      },
+    ],
+  });
+  if (!previewResult.ok) {
+    return { ok: false, message: previewResult.message };
+  }
+  const preview = previewResult.data as PaymentPreviewResponse;
+  if (preview.blockingErrors.length > 0) {
+    return { ok: false, message: preview.blockingErrors.join(" ") };
+  }
+  const outcome = await commitWithRecovery({
+    kind: "post",
+    idempotencyKey: input.idempotencyKey,
+    startedAt: new Date().toISOString(),
+    partyKind: preview.partyKind,
+    partyId: preview.partyId,
+    direction: preview.direction,
+    paymentId: null,
+    previewFingerprint: preview.previewFingerprint,
+    payload: {
+      partyKind: preview.partyKind,
+      partyId: preview.partyId,
+      direction: preview.direction,
+      method: preview.method,
+      amountMinor: preview.amountMinor,
+      businessDate: preview.businessDate,
+      allocations: allocationsFromPreview(preview.allocations),
+      previewFingerprint: preview.previewFingerprint,
+    },
+  });
+  if (outcome.status === "ok" || outcome.status === "recovered") {
+    return { ok: true };
+  }
+  return { ok: false, message: outcome.message };
 }
 
 /** Map authoritative paymentStatus to Layout B settlement labels. */

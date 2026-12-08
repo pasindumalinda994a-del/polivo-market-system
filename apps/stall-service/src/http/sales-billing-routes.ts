@@ -219,6 +219,7 @@ export function registerSalesBillingRoutes(app: FastifyInstance, deps: ServiceDe
       limit: query.limit,
       offset,
       traderId: query.traderId,
+      businessDate: query.businessDate,
     });
     const nextOffset = offset + result.items.length;
     const response = listSaleDraftsResponseSchema.parse({

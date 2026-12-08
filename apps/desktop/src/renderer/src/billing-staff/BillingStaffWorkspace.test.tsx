@@ -1,14 +1,21 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BillingStaffDashboardResponse } from "@polivo/contracts";
 
 import { BillingStaffWorkspace } from "./BillingStaffWorkspace";
+import { BuyerBillPopup } from "./BuyerBillPopup";
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  delete (window as { polivoBuyers?: unknown }).polivoBuyers;
+  delete (window as { polivoFarmers?: unknown }).polivoFarmers;
+  delete (window as { polivoVegetables?: unknown }).polivoVegetables;
+  delete (window as { polivoPackageTypes?: unknown }).polivoPackageTypes;
+  delete (window as { polivoPackageRules?: unknown }).polivoPackageRules;
+  delete (window as { polivoSalesBilling?: unknown }).polivoSalesBilling;
 });
 
 /** Matches the header working-date paragraph, whose time sits in a nested `<time>`. */
@@ -225,6 +232,8 @@ describe("BillingStaffWorkspace", () => {
     const remainingCard = document.getElementById("billing-staff-row-tb-partial-remaining");
     expect(paidCard?.textContent).toBe("KA T-444445");
     expect(remainingCard?.textContent).toBe("KA T-444445");
+    expect(paidCard?.className).toMatch(/rounded-lg/);
+    expect(paidCard?.querySelector(".font-mono")?.textContent).toBe("T-444445");
     expect(paidCard?.textContent).not.toMatch(/Partially Paid|Rs\./);
     expect(remainingCard?.textContent).not.toMatch(/Partially Paid|Rs\.|Remaining/);
     const rentHeader = screen.getByRole("columnheader", { name: "Rent" });
@@ -345,5 +354,454 @@ describe("BillingStaffWorkspace", () => {
     const body = screen.getByText("Existing panel").parentElement as HTMLElement;
     expect(body.className).toContain("flex-col");
     expect(body.className).toContain("min-h-0");
+  });
+});
+
+describe("BillingStaffWorkspace F10 Party not found stability", () => {
+  const permanentBuyer = {
+    id: "buyer-ka",
+    shortCode: "KA",
+    displayName: "Kamal",
+    contactNumber: null,
+    locality: null,
+    isActive: true,
+    revision: 1,
+    registrationClassification: "permanent" as const,
+    normalizedCode: "KA",
+    createdAt: "2026-12-02T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  };
+
+  function renderBuyerBillWorkspace(options?: {
+    panelRenders?: { current: number };
+    buyers?: {
+      suggest: ReturnType<typeof vi.fn>;
+      resolve: ReturnType<typeof vi.fn>;
+      create: ReturnType<typeof vi.fn>;
+      createTemporary: ReturnType<typeof vi.fn>;
+    };
+    farmers?: {
+      suggest: ReturnType<typeof vi.fn>;
+      resolve: ReturnType<typeof vi.fn>;
+      create: ReturnType<typeof vi.fn>;
+      createTemporary: ReturnType<typeof vi.fn>;
+    };
+  }) {
+    const panelRenders = options?.panelRenders ?? { current: 0 };
+    const buyers = options?.buyers ?? {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({
+        ok: false as const,
+        code: "NOT_FOUND",
+        message: "missing",
+      })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+    };
+    const farmers = options?.farmers ?? {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({
+        ok: false as const,
+        code: "NOT_FOUND",
+        message: "missing",
+      })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+    };
+    (window as { polivoBuyers?: unknown }).polivoBuyers = buyers;
+    (window as { polivoFarmers?: unknown }).polivoFarmers = farmers;
+    (window as { polivoVegetables?: unknown }).polivoVegetables = {
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      get: vi.fn(),
+    };
+
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data: dashboardFixture() })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context, helpers) => {
+          panelRenders.current += 1;
+          if (panelRenders.current > 40) {
+            throw new Error(`runaway BuyerBillPopup renders: ${panelRenders.current}`);
+          }
+          return (
+            <BuyerBillPopup
+              context={context}
+              hostAvailable
+              signedIn
+              canCreate
+              canEditDraft
+              canFinalize={false}
+              canPrint={false}
+              canReceive={false}
+              canCorrect={false}
+              canCancel={false}
+              canManageParties
+              staffKey="staff-1"
+              packageRulesEpoch={helpers.packageRulesEpoch}
+              onUnsavedChange={helpers.onUnsavedChange}
+              onRegisterSaveClose={helpers.onRegisterSaveClose}
+              onDraftMutated={helpers.onDraftMutated}
+              onRequestClose={helpers.onRequestClose}
+            />
+          );
+        }}
+      />,
+    );
+    return { panelRenders, buyers, farmers };
+  }
+
+  it("opens Party not found without runaway renders and focuses Farmer on repeated Esc", async () => {
+    const user = userEvent.setup();
+    const panelRenders = { current: 0 };
+    renderBuyerBillWorkspace({ panelRenders });
+
+    await screen.findAllByText("T-444445");
+    await user.click(document.getElementById("billing-staff-nav-buyer_bill") as HTMLElement);
+    const buyerInput = await screen.findByLabelText("Buyer short code");
+
+    for (const code of ["ZX", "QY"]) {
+      await user.clear(buyerInput);
+      await user.type(buyerInput, code);
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("dialog", { name: "Party not found" })).toBeTruthy();
+      expect(panelRenders.current).toBeLessThanOrEqual(40);
+      await user.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Party not found" })).toBeNull();
+      });
+      await waitFor(() => {
+        expect(screen.getByLabelText("Farmer short code")).toHaveFocus();
+      });
+    }
+  });
+
+  it("opens farmer Party not found like buyer and focuses Vegetable on Esc", async () => {
+    const user = userEvent.setup();
+    const panelRenders = { current: 0 };
+    const farmers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({
+        ok: false as const,
+        code: "NOT_FOUND",
+        message: "missing",
+      })),
+      create: vi.fn(async (input: { shortCode: string; displayName: string }) => ({
+        ok: true as const,
+        data: {
+          ...permanentBuyer,
+          id: "farmer-1",
+          shortCode: input.shortCode,
+          displayName: input.displayName,
+          normalizedCode: input.shortCode,
+        },
+      })),
+      createTemporary: vi.fn(),
+    };
+    renderBuyerBillWorkspace({
+      panelRenders,
+      buyers: {
+        suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+        resolve: vi.fn(async () => ({ ok: true as const, data: permanentBuyer })),
+        create: vi.fn(),
+        createTemporary: vi.fn(),
+      },
+      farmers,
+    });
+
+    await screen.findAllByText("T-444445");
+    await user.click(document.getElementById("billing-staff-nav-buyer_bill") as HTMLElement);
+    await user.type(await screen.findByLabelText("Buyer short code"), "KA");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Farmer short code")).toBeTruthy();
+    });
+
+    const farmerInput = screen.getByLabelText("Farmer short code");
+    await user.type(farmerInput, "FM");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "Party not found" })).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Name")).toHaveFocus();
+    });
+    expect(panelRenders.current).toBeLessThanOrEqual(40);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Party not found" })).toBeNull();
+    });
+    expect(farmers.create).not.toHaveBeenCalled();
+    expect(farmers.createTemporary).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Vegetable")).toHaveFocus();
+    });
+
+    await user.click(farmerInput);
+    await user.clear(farmerInput);
+    await user.type(farmerInput, "FN");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "Party not found" })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(farmers.create).toHaveBeenCalledWith(
+        { shortCode: "FN", displayName: "FN" },
+        expect.any(String),
+      );
+    });
+  });
+});
+
+describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
+  const permanentBuyer = {
+    id: "buyer-ka",
+    shortCode: "KA",
+    displayName: "Kamal",
+    contactNumber: null,
+    locality: null,
+    isActive: true,
+    revision: 1,
+    registrationClassification: "permanent" as const,
+    normalizedCode: "KA",
+    createdAt: "2026-12-02T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  };
+
+  const permanentFarmer = {
+    id: "farmer-su",
+    shortCode: "SU",
+    displayName: "Sunil",
+    contactNumber: null,
+    locality: null,
+    isActive: true,
+    revision: 1,
+    registrationClassification: "permanent" as const,
+    normalizedCode: "SU",
+    createdAt: "2026-12-02T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  };
+
+  const vegetable = {
+    id: "veg-tv19",
+    shortCode: "TV19",
+    displayName: "Tomato",
+    isActive: true,
+    revision: 1,
+  };
+
+  const packageType = {
+    id: "pkg-bg1",
+    shortCode: "bg1",
+    displayName: "Bag",
+    isActive: true,
+    revision: 1,
+  };
+
+  it("after Add line focuses farmer short-code input with previous code selected (no chip)", async () => {
+    const user = userEvent.setup();
+    let revision = 1;
+    const draftBase = {
+      id: "sale-1",
+      draftReference: "D-00001",
+      traderId: permanentBuyer.id,
+      businessDate: "2026-12-02",
+      status: "draft" as const,
+      createdAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    };
+
+    (window as { polivoBuyers?: unknown }).polivoBuyers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [permanentBuyer] } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: permanentBuyer })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+      get: vi.fn(async () => ({ ok: true as const, data: permanentBuyer })),
+    };
+    (window as { polivoFarmers?: unknown }).polivoFarmers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [permanentFarmer] } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: permanentFarmer })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+      get: vi.fn(async () => ({ ok: true as const, data: permanentFarmer })),
+    };
+    (window as { polivoVegetables?: unknown }).polivoVegetables = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [vegetable], nextCursor: null },
+      })),
+      get: vi.fn(async () => ({ ok: true as const, data: vegetable })),
+    };
+    (window as { polivoPackageTypes?: unknown }).polivoPackageTypes = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [packageType], nextCursor: null },
+      })),
+    };
+    (window as { polivoPackageRules?: unknown }).polivoPackageRules = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          items: [
+            {
+              packageTypeId: packageType.id,
+              vegetableId: vegetable.id,
+              deductionWeightHundredths: 50,
+              rentPerPackageMinor: 1000,
+              revision: 1,
+              isActive: true,
+            },
+          ],
+        },
+      })),
+    };
+    (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = {
+      createDraft: vi.fn(async () => ({
+        ok: true as const,
+        data: { ...draftBase, revision: 1, lines: [] },
+      })),
+      updateDraft: vi.fn(async () => {
+        revision += 1;
+        return {
+          ok: true as const,
+          data: { ...draftBase, revision, lines: [{ lineId: "line-1" }] },
+        };
+      }),
+      previewDraft: vi.fn(async () => ({
+        ok: false as const,
+        code: "SKIP",
+        message: "preview skipped",
+      })),
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+      getDraft: vi.fn(),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    };
+
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create", "bills.edit_draft"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data: dashboardFixture() })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context, helpers) => (
+          <BuyerBillPopup
+            context={context}
+            hostAvailable
+            signedIn
+            canCreate
+            canEditDraft
+            canFinalize={false}
+            canPrint={false}
+            canReceive={false}
+            canCorrect={false}
+            canCancel={false}
+            canManageParties
+            staffKey="staff-1"
+            packageRulesEpoch={helpers.packageRulesEpoch}
+            onUnsavedChange={helpers.onUnsavedChange}
+            onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onDraftMutated={helpers.onDraftMutated}
+            onRequestClose={helpers.onRequestClose}
+          />
+        )}
+      />,
+    );
+
+    await screen.findAllByText("T-444445");
+    await user.click(document.getElementById("billing-staff-nav-buyer_bill") as HTMLElement);
+
+    expect(screen.queryByRole("button", { name: /Recall vegetable/i })).toBeNull();
+
+    await user.type(await screen.findByLabelText("Buyer short code"), "KA");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Farmer short code")).toBeTruthy();
+    });
+
+    await user.type(screen.getByLabelText("Farmer short code"), "SU");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByText(/Farmer:/)).toBeTruthy();
+    });
+
+    const vegInput = screen.getByLabelText("Vegetable");
+    await user.click(vegInput);
+    await user.keyboard("+");
+    expect(await screen.findByText("No previous vegetable to recall.")).toBeTruthy();
+
+    await user.type(vegInput, "TV");
+    expect(await screen.findByRole("option", { name: /TV19/ })).toBeTruthy();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Gross kg")).toHaveFocus();
+    });
+
+    await user.type(screen.getByLabelText("Gross kg"), "10");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Price / kg")).toHaveFocus();
+    });
+    await user.keyboard("+");
+    expect(await screen.findByText("No previous price to recall.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Price / kg"), "100");
+    await user.keyboard("{Enter}");
+    await user.clear(screen.getByLabelText("Package qty"));
+    await user.type(screen.getByLabelText("Package qty"), "1");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.getByText("Line accepted. Draft saved.")).toBeTruthy();
+    });
+    expect(screen.queryByText(/Farmer:/)).toBeNull();
+    const farmerInput = screen.getByLabelText("Farmer short code") as HTMLInputElement;
+    await waitFor(() => {
+      expect(farmerInput).toHaveFocus();
+      expect(farmerInput).toHaveValue("SU");
+    });
+    expect(farmerInput.selectionStart).toBe(0);
+    expect(farmerInput.selectionEnd).toBe(2);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByText(/Farmer:/)).toBeTruthy();
+    });
+    const vegAfterAccept = screen.getByLabelText("Vegetable");
+    await user.click(vegAfterAccept);
+    await user.keyboard("+");
+    await waitFor(() => {
+      expect(screen.getByText(/Selected: TV19/)).toBeTruthy();
+      expect(screen.getByLabelText("Gross kg")).toHaveFocus();
+    });
+    expect(screen.queryByRole("button", { name: /Recall vegetable/i })).toBeNull();
+
+    await user.type(screen.getByLabelText("Gross kg"), "10");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Price / kg")).toHaveFocus();
+    });
+    await user.keyboard("+");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Price / kg")).toHaveValue("100.00");
+      expect(screen.getByLabelText("Package qty")).toHaveFocus();
+    });
   });
 });

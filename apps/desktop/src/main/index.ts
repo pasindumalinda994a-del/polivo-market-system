@@ -74,6 +74,7 @@ import {
 } from "./package-types.js";
 import {
   changeVegetablePackageRuleStatus,
+  listPackageTypeVegetableRules,
   listVegetablePackageRules,
   previewCatalogCalculation,
   saveVegetablePackageRule,
@@ -996,6 +997,15 @@ app.whenReady().then(() => {
     }
     return listVegetablePackageRules(vegetableId);
   });
+  ipcMain.handle("packageRules:listByPackageType", async (event, packageTypeId: unknown) => {
+    if (!isTrustedIpcSender(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+    if (typeof packageTypeId !== "string" || packageTypeId.trim().length === 0) {
+      throw new Error("Package type id is required.");
+    }
+    return listPackageTypeVegetableRules(packageTypeId);
+  });
   ipcMain.handle(
     "packageRules:save",
     async (
@@ -1424,7 +1434,12 @@ app.whenReady().then(() => {
     }
     return listSaleDrafts(
       input && typeof input === "object"
-        ? (input as { limit?: number; cursor?: string; traderId?: string })
+        ? (input as {
+            limit?: number;
+            cursor?: string;
+            traderId?: string;
+            businessDate?: string;
+          })
         : undefined,
     );
   });

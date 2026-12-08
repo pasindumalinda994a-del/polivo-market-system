@@ -49,9 +49,8 @@ export type BuyerBillLineDraftInput = {
   quantityText: string;
   grossWeightText: string;
   unitPriceText: string;
-  /** Explicit rent override text; blank means use configured rent for preview. */
-  rentText: string;
   deductionPerPackageHundredths: number;
+  /** F5 vegetable×package rule rent; preview-only while Decision 02 is open. */
   configuredRentPerPackageMinor: number;
 };
 
@@ -74,32 +73,15 @@ function parseNonNegativeInt(value: string, label: string): number {
   return parsed;
 }
 
-function resolveRentPerPackageMinor(
-  rentText: string,
-  configuredRentPerPackageMinor: number,
-): { rentPerPackageMinor: number; usedConfiguredDefault: boolean } {
-  const trimmed = rentText.trim();
-  if (trimmed.length === 0) {
-    return {
-      rentPerPackageMinor: configuredRentPerPackageMinor,
-      usedConfiguredDefault: true,
-    };
-  }
-  return {
-    rentPerPackageMinor: moneyMinorFromMajorDecimalString(trimmed),
-    usedConfiguredDefault: false,
-  };
-}
-
 /**
  * Build an accepted Layout B line and the Phase 22 sale-draft payload.
- * Packaging rent stays preview-only; durable storage uses weight + price only.
+ * Packaging rent stays preview-only from the F5 rule; durable storage uses weight + price only.
+ * There is no line-level rent override on Buyer Bill.
  */
 export function buildBuyerBillLine(input: BuyerBillLineDraftInput): BuyerBillLineBuildResult {
   let packageQuantity: number;
   let grossWeightHundredths: number;
   let unitPricePerKgMinor: number;
-  let rentPerPackageMinor: number;
   try {
     packageQuantity = parseNonNegativeInt(input.quantityText, "package quantity");
     if (packageQuantity < 1) {
@@ -107,20 +89,21 @@ export function buildBuyerBillLine(input: BuyerBillLineDraftInput): BuyerBillLin
     }
     grossWeightHundredths = weightHundredthsFromMajorDecimalString(input.grossWeightText.trim());
     unitPricePerKgMinor = moneyMinorFromMajorDecimalString(input.unitPriceText.trim());
-    rentPerPackageMinor = resolveRentPerPackageMinor(
-      input.rentText,
-      input.configuredRentPerPackageMinor,
-    ).rentPerPackageMinor;
   } catch (error) {
     const message = error instanceof DomainError ? error.message : "Invalid line input.";
     return { ok: false, message };
   }
 
+  const rentPerPackageMinor = input.configuredRentPerPackageMinor;
   if (unitPricePerKgMinor < 0) {
     return { ok: false, message: "Price cannot be negative.", field: "price" };
   }
   if (rentPerPackageMinor < 0) {
-    return { ok: false, message: "Rent cannot be negative.", field: "rent" };
+    return {
+      ok: false,
+      message: "Configured packaging rent cannot be negative.",
+      field: "package",
+    };
   }
 
   let preview: PackageRulePreviewResult;
@@ -208,7 +191,7 @@ export function acceptedLineFromSaleDraftLine(
     line.weights.reduce((sum, row) => sum + row.grossWeightHundredths, 0) || 0;
   const packageQuantity = Math.max(line.weights.length, 1);
   const netWeightHundredths = Math.max(0, grossWeightHundredths - line.packagingWeightHundredths);
-  let vegetableValueMinor = 0;
+  let vegetableValueMinor: number;
   try {
     const preview = calculatePackageRulePreview({
       grossWeightHundredths,
@@ -306,13 +289,6 @@ export function isTemporaryParty(party: {
 export const TEMPORARY_DRAFT_BLOCKED_MESSAGE =
   "Temporary parties cannot be linked to buyer drafts yet. Register a permanent identity or wait for temporary draft linkage.";
 
-export function blankRentNeedsConfirm(
-  rentText: string,
-  configuredRentPerPackageMinor: number,
-): boolean {
-  return rentText.trim().length === 0 && configuredRentPerPackageMinor > 0;
-}
-
 /** Fail-closed Layout B copy when veg×package has no active packaging rule. */
 export function missingPackagingRuleMessage(input: {
   vegetableShortCode: string;
@@ -325,6 +301,31 @@ export function missingPackagingRuleMessage(input: {
   );
 }
 
+/** Empty package picker when the selected vegetable has no active rules yet. */
+export function noPackagingRulesForVegetableMessage(vegetableShortCode: string): string {
+  return (
+    `No packaging rules for ${vegetableShortCode}. ` +
+    "Open F5 Catalog, select this vegetable, enter deduction and rent for each package, " +
+    "then click Save rule on that package row (not Save name)."
+  );
+}
+
+/** Package ids that have an active vegetable×package rule. */
+export function activePackageTypeIdsFromRules(
+  rules: readonly { packageTypeId: string; isActive: boolean }[],
+): Set<string> {
+  return new Set(rules.filter((rule) => rule.isActive).map((rule) => rule.packageTypeId));
+}
+
+/** Keep only packages that have an active rule for the selected vegetable. */
+export function filterPackagesByActiveRules<T extends { id: string }>(
+  packages: readonly T[],
+  rules: readonly { packageTypeId: string; isActive: boolean }[],
+): T[] {
+  const allowed = activePackageTypeIdsFromRules(rules);
+  return packages.filter((item) => allowed.has(item.id));
+}
+
 /** Distinct from a true missing rule when GET package-rules fails. */
 export function packagingRulesLoadFailedMessage(detail?: string): string {
   const trimmed = detail?.trim() ?? "";
@@ -335,6 +336,35 @@ export function packagingRulesLoadFailedMessage(detail?: string): string {
 }
 
 export const UNSAVED_DRAFT_REFERENCE_LABEL = "Unsaved draft";
+
+export type OpenWorkingDraftCandidate = {
+  id: string;
+  businessDate: string;
+  lineCount: number;
+  updatedAt: string;
+};
+
+/**
+ * One open draft per buyer per working date.
+ * Prefer the latest draft that already has lines. If every match is empty, use the latest empty one.
+ */
+export function pickOpenWorkingDraft(
+  items: readonly OpenWorkingDraftCandidate[],
+  businessDate: string,
+): OpenWorkingDraftCandidate | null {
+  const matching = items.filter((item) => item.businessDate === businessDate);
+  if (matching.length === 0) {
+    return null;
+  }
+  const withLines = matching.filter((item) => item.lineCount > 0);
+  const pool = withLines.length > 0 ? withLines : matching;
+  return pool.reduce((best, item) => {
+    if (item.updatedAt !== best.updatedAt) {
+      return item.updatedAt > best.updatedAt ? item : best;
+    }
+    return item.id > best.id ? item : best;
+  });
+}
 
 /**
  * Header label for the read-only draft reference (ADR 0029).

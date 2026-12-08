@@ -40,6 +40,7 @@ import {
   getFarmerById,
   getPackageTypeById,
   getPartyAccount,
+  findOpenSaleDraftId,
   getSaleById,
   getTraderBillById,
   getTraderBillBySaleId,
@@ -82,6 +83,9 @@ import {
   type CommandDefinition,
   type CommandDeps,
 } from "./command-runner.js";
+
+export const OPEN_WORKING_BILL_CONFLICT_MESSAGE =
+  "This buyer already has an open bill for this working date.";
 
 export const BILLS_CREATE_CAPABILITY = "bills.create";
 export const BILLS_EDIT_DRAFT_CAPABILITY = "bills.edit_draft";
@@ -468,19 +472,26 @@ function createDraftDefinition(
     scopeToPrincipal: true,
     execute: ({ tx, context, input }) => {
       validateDraftReferences(tx, context.stallId, input.traderId, input.lines);
+      const now = deps.now();
+      const businessDate = input.businessDate ?? todayUtcCalendarDate(now);
+      const openDraftId = findOpenSaleDraftId(tx, {
+        stallId: context.stallId,
+        traderId: input.traderId,
+        businessDate,
+      });
+      if (openDraftId !== null) {
+        throw conflictError(OPEN_WORKING_BILL_CONFLICT_MESSAGE);
+      }
       ensureBillSequencesForStall(tx, context.stallId);
       // ADR 0029: human-readable draft reference from the per-stall draft counter.
       // Allocated inside this transaction; never consumes a trader (T-) bill number.
       ensureDraftSequenceForStall(tx, context.stallId);
-      const draftReference = formatDraftReference(
-        allocateNextDraftSequence(tx, context.stallId),
-      );
-      const now = deps.now();
+      const draftReference = formatDraftReference(allocateNextDraftSequence(tx, context.stallId));
       const created = insertSaleDraft(tx, {
         id: deps.createId(),
         stallId: context.stallId,
         traderId: input.traderId,
-        businessDate: input.businessDate ?? todayUtcCalendarDate(now),
+        businessDate,
         draftReference,
         lines: mapDraftLinesForInsert(deps, input.lines),
         createdAt: now,
@@ -510,6 +521,19 @@ function updateDraftDefinition(
       }
       if (existing.status !== "draft") {
         throw conflictError("Only draft sales can be updated.");
+      }
+      const buyerOrDateChanged =
+        existing.traderId !== input.traderId || existing.businessDate !== input.businessDate;
+      if (buyerOrDateChanged) {
+        const openDraftId = findOpenSaleDraftId(tx, {
+          stallId: context.stallId,
+          traderId: input.traderId,
+          businessDate: input.businessDate,
+          excludeSaleId: existing.id,
+        });
+        if (openDraftId !== null) {
+          throw conflictError(OPEN_WORKING_BILL_CONFLICT_MESSAGE);
+        }
       }
       validateDraftReferences(tx, context.stallId, input.traderId, input.lines);
       try {

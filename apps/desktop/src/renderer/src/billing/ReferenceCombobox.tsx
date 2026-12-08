@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Input, Label } from "@polivo/ui";
 
 export type ReferenceOption = {
@@ -23,6 +23,8 @@ type ReferenceComboboxProps = {
   /** Keep showing an inactive selection that is no longer searchable. */
   allowInactiveSelection?: boolean;
   inputRef?: RefObject<HTMLInputElement | null>;
+  /** Called before built-in keys; if defaultPrevented, built-in handling is skipped. */
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 };
 
 function formatOption(option: ReferenceOption): string {
@@ -39,6 +41,7 @@ export function ReferenceCombobox({
   placeholder = "Short code or name",
   allowInactiveSelection = true,
   inputRef: externalInputRef,
+  onKeyDown: onKeyDownProp,
 }: ReferenceComboboxProps) {
   const reactId = useId();
   const fieldId = idProp ?? reactId;
@@ -171,6 +174,10 @@ export function ReferenceCombobox({
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) {
+              return;
+            }
+            onKeyDownProp?.(event);
+            if (event.defaultPrevented) {
               return;
             }
             if (event.key === "ArrowDown") {

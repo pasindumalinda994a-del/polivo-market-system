@@ -95,6 +95,7 @@ export async function listSaleDrafts(input?: {
   limit?: number;
   cursor?: string;
   traderId?: string;
+  businessDate?: string;
 }): Promise<SalesBillingApiResult<ListSaleDraftsResponse>> {
   if (!isStaffSignedIn()) {
     return { ok: false, code: "UNAUTHENTICATED", message: "Staff session required." };
@@ -108,6 +109,7 @@ export async function listSaleDrafts(input?: {
         limit: input?.limit !== undefined ? String(input.limit) : undefined,
         cursor: input?.cursor,
         traderId: input?.traderId,
+        businessDate: input?.businessDate,
       },
     });
     if (response.requestGeneration !== generation) {

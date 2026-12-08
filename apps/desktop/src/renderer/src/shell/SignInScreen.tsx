@@ -60,29 +60,31 @@ export function SignInScreen({
 
   const aside = (
     <>
-      <div className="space-y-1">
-        <p className="text-xs font-medium uppercase tracking-wide text-text-inverse/70">Stall</p>
-        <p className="text-xl font-semibold">{stallName}</p>
+      <div className="space-y-1.5">
+        <p className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-text-inverse/60">
+          Stall
+        </p>
+        <p className="text-xl font-semibold tracking-tight lg:text-2xl">{stallName}</p>
       </div>
       {configuredHostLabel ? (
-        <div className="space-y-1">
-          <p className="text-xs font-medium uppercase tracking-wide text-text-inverse/70">
+        <div className="space-y-1.5">
+          <p className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-text-inverse/60">
             Stall host
           </p>
-          <p className="flex items-center gap-2 text-sm">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-5">
             {hostDown ? (
-              <ServerOff className="h-4 w-4" aria-hidden="true" />
+              <ServerOff className="h-4 w-4 shrink-0" aria-hidden="true" />
             ) : (
-              <Server className="h-4 w-4" aria-hidden="true" />
+              <Server className="h-4 w-4 shrink-0" aria-hidden="true" />
             )}
-            <span className="font-mono">{configuredHostLabel}</span>
-            <span className="text-text-inverse/70">
+            <span className="font-mono text-text-inverse/90">{configuredHostLabel}</span>
+            <span className="text-text-inverse/55">
               {hostDown ? "· Not reachable" : "· Verified"}
             </span>
           </p>
         </div>
       ) : null}
-      <p className="mt-auto text-sm text-text-inverse/70">
+      <p className="mt-auto text-sm leading-6 text-text-inverse/65">
         Sign in with your staff code. Your role decides which workspace opens.
       </p>
     </>
@@ -107,7 +109,7 @@ export function SignInScreen({
       >
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-base font-semibold text-text-primary">{stallName}</p>
+            <p className="type-card-title">{stallName}</p>
             {hostDown ? (
               <Badge variant="warning" className="gap-1">
                 <ServerOff aria-hidden="true" className="h-3.5 w-3.5" />
@@ -120,7 +122,9 @@ export function SignInScreen({
               </Badge>
             )}
           </div>
-          <h1 className="text-[1.75rem] font-semibold leading-9 text-text-primary">Sign in</h1>
+          <h1 className="text-[1.625rem] font-semibold leading-8 tracking-tight text-text-primary sm:text-[1.75rem] sm:leading-9">
+            Sign in
+          </h1>
         </div>
 
         <form

@@ -1403,3 +1403,398 @@ A 43E buyer draft is a `sales` row with `status='draft'` and no human-readable n
 ### Verification so far
 
 - db-local vitest (runner backfill test, repositories draft sequence + unique index, sales) 17/17; domain bill-numbers 4/4; contracts 30 files / 171 tests; integration `sales-billing` + `billing-staff-dashboard` 6/6 (D-00001 on create, idempotent replay, no reuse after abandon, preserved on finalized row, dashboard `D-` + legacy fallback); desktop buyer-bill-draft / buyer-bill-finalize / BillingStaffWorkspace / popup-controller 30/30; contracts, domain, db-local build; stall-service + desktop typecheck. Live Electron click-through pending operator. 
+
+## F10 Party not found keyboard flow (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Implemented in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B buyer short code
+
+### Symptom (observed)
+
+Unknown buyer short code should open a **Party not found** popup with Name autofocused; Enter should save a permanent buyer even with a blank name (short code only; details later via F6); Esc should cancel without saving and move focus to Farmer short code.
+
+### Root cause
+
+Phase 43C `PartyIdentitySelector` opened an inline panel (no autofocus), required a non-blank name for permanent create, and mapped Esc to temporary create (broken for undotted codes and blocked on F10 drafts). Farmer stayed disabled without a buyer, and `focusTarget("farmer")` never focused the farmer input. Two selectors also raced over a single Escape handler/layer slot.
+
+### Fix (code, 2026-12-08)
+
+- F10 buyer selector uses `registrationMode="popup"`: Dialog titled Party not found, Name autofocused; blank Name saves with `displayName = short code` (no contract/DB change); Esc cancels with no create and calls `onCancelRegistration` → focus Farmer.
+- Farmer short-code input is focusable without a selected buyer; draft/line guards still require a permanent buyer. Explicit trailing-dot temporary path unchanged; F6/F7/F9 keep inline/Esc-temporary.
+- Party layer Escape/layer registration is owner-scoped so a sibling selector cannot steal or clear the active registration handler.
+
+### Operator retest (do this next)
+
+1. Restart Desktop; F10 → type an unused buyer short code → Enter → Party not found popup with Name focused.
+2. Enter with blank Name → buyer saved (name equals short code); focus moves to Farmer. Edit name later in F6 if needed.
+3. Repeat with another unused code → Esc → no buyer created; focus on Farmer short code; draft still cannot save without a buyer.
+4. Confirm F6/F7/F9 unknown-code flow still uses the inline panel / Esc temporary behavior.
+
+### Verification so far
+
+- PartyIdentitySelector unit tests (suggestions, inline Save, inline Esc temporary, popup blank-name Save, popup Esc cancel, sibling Escape ownership). Live Electron click-through pending operator.
+
+## F10 Party not found white screen — Maximum update depth (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B; unknown buyer short code → Party not found
+
+### Symptom (observed)
+
+Open Buyer Bill, type an unknown buyer short code, Enter → white screen. Console: `Maximum update depth exceeded` (Radix `compose-refs` / `setRef` during mutation).
+
+### Root cause
+
+`identityClient()` in BuyerBillPopup (and FarmerBillPopup) allocated a new bound adapter object every render. Opening Party not found called `layers.setLayer("inline")`, which updated workspace popup state and re-rendered the bill. The new `client` identity retriggered the selector layer effect (cleanup `setLayer(null)` + re-register), looping until React aborted. Esc→Farmer also failed on a second cancel because `setFocusTarget("farmer")` was a no-op when already `"farmer"`.
+
+### Fix (code, 2026-12-08)
+
+- Return the stable preload bridge from `identityClient` (F10 + F9).
+- Selector layer effect no longer depends on `client` identity (reads via ref); suggest cleanup invalidates in-flight requests.
+- Esc cancel imperatively focuses Farmer after Radix dialog close (deferred `focus()`).
+
+### Operator retest (do this next)
+
+1. Restart Desktop; F10 → unused buyer code → Enter → Party not found (no white screen); Name focused.
+2. Esc → Farmer short code focused; repeat with another unused code → Esc → Farmer focused again.
+3. Blank-name Enter still saves permanent buyer with displayName = short code.
+
+### Verification so far
+
+- BillingStaffWorkspace F10 stability regression (Party not found + repeated Esc focus, render cap); PartyIdentitySelector suite; desktop typecheck. Live Electron confirmation pending operator.
+
+
+## F10 Farmer Party not found like buyer (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B farmer short code
+
+### Symptom (observed)
+
+Buyer Party not found popup worked on F10. Farmer unknown short code still used the old inline panel; operator wanted the same popup behavior as buyer.
+
+### Root cause
+
+Only the buyer `PartyIdentitySelector` was wired with `registrationMode="popup"`. Farmer kept Phase 43C inline registration. `commitFarmer` set `focusTarget("vegetable")` but the focus effect never focused Vegetable.
+
+### Fix (code, 2026-12-08)
+
+- F10 farmer selector uses `registrationMode="popup"` (Name autofocus, blank name → short code as displayName, Esc cancels with no create).
+- Esc cancel focuses Vegetable via `vegetableInputRef` (deferred past Radix close).
+- Focus effect handles `vegetable` so successful farmer commit also lands on Vegetable.
+
+### Operator retest (do this next)
+
+1. Restart Desktop; F10 → known or new buyer → Farmer short code unknown → Enter → Party not found popup with Name focused (same as buyer).
+2. Esc → no farmer created; Vegetable focused.
+3. Unknown farmer + blank Name Enter → farmer saved with displayName = short code; focus moves to Vegetable.
+
+### Verification so far
+
+- BillingStaffWorkspace F10 farmer Party not found regression (dialog, Esc→Vegetable, blank-name create) + prior buyer Esc suite; desktop typecheck. Live Electron confirmation pending operator.
+
+
+## F10 packaging rules follow vegetable × package type (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B + F5 Catalog packaging rules
+
+### Symptom (observed)
+
+Owner: rules should change according to packaging type (Deduction/package · Rent/package · Rule); package choice should follow each vegetable so vegetable and rule align; especially the rule must change with packaging type.
+
+### Root cause
+
+F10 listed **all** active package types, not only packages with an active `vegetable_package_rules` row for the selected vegetable. Typed rent was not cleared when vegetable/package changed, so a previous package’s override could stick. Package-rule list responses had no generation guard, so a slow prior vegetable fetch could overwrite the current vegetable’s rules. Configured deduction/rent were not shown as readable values when the package changed. F5 Rule column only showed the Save button, not Missing vs Saved.
+
+### Fix (code, 2026-12-08)
+
+- F10 package picker offers only active package types that have an **active** rule for the selected vegetable; empty state points at F5 Save rule.
+- Changing vegetable or package clears rent override / rent-confirm; configured **Deduction/package** and **Rent/package** display from the active rule and update immediately with package selection.
+- Package-rule fetch clears prior rules, tracks the vegetable id the rules belong to, and ignores stale list responses.
+- F5 Rule column shows **Missing** or **Saved rev N** beside Save (no schema / no auto-seeded defaults; Decision 02 unchanged).
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F5 → select a vegetable → save two package rows with **different** deduction/rent → Rule shows Saved rev N.
+2. F10 → select that vegetable → package list shows only those saved packages (not every active package type).
+3. Switch package → Deduction/package and Rent/package labels change; blank rent uses the new package’s configured rent (old typed rent does not stick).
+4. Select another vegetable that has different values for the same package type → no cross-vegetable leak; vegetable with no rules shows the F5 empty hint.
+
+### Verification so far
+
+- buyer-bill-draft 9/9 (filter helpers + empty-veg message); desktop typecheck; eslint/prettier on touched files. Live Electron confirmation pending operator.
+
+## F5 vegetable tab packaging drafts leak + visibility (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F5 Vegetables packaging rules + F10 Layout B
+
+### Symptom (observed)
+
+Owner: cannot see packaging rules change on the vegetable tab; vegetable → packaging type → rule should map clearly; buyer billing should pick vegetable then only packages that have a rule for that vegetable.
+
+### Root cause
+
+F5 merged `ruleDrafts` across vegetables (`{ ...current, ...drafts }`), so switching vegetable A → B kept A’s deduction/rent values on packages that were Missing for B. The Rule status text could say Missing while the fields still showed A’s numbers. Configured count / Saved-first ordering were absent. F10 already filtered packages by active rules but did not show a packages-with-rules hint until the combobox was opened.
+
+### Fix (code, 2026-12-08)
+
+- F5: clear and **replace** rule drafts on vegetable select/reload (no merge); clear preview and selected package row.
+- F5: show `Configured: N / M packages`; sort Saved rules before Missing rows.
+- F10: after vegetable rules load, show `Packages with rules: bg1, bx1` (or the empty→F5 message). Existing package filter + Deduction/Rent labels unchanged.
+- Helpers in `vegetable-package-rule-ui.ts` (build drafts, sort, count, hint label). Decision 02 unchanged (no auto-seed, no rent posting).
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F5 → veg A → Save rule on bg1 with distinct deduction/rent → Configured count increases; row shows Saved.
+2. Switch to veg B (no bg1 rule) → bg1 shows blank Missing (not veg A’s numbers); Configured count updates; Saved rows (if any) appear first.
+3. F10 → select veg A → see `Packages with rules: …`; package picker only those codes; switch package → Deduction/Rent labels change.
+
+### Verification so far
+
+- vegetable-package-rule-ui 4/4 + buyer-bill-draft 9/9; desktop typecheck; eslint/prettier on touched files. Live Electron confirmation pending operator.
+
+## F5 dual-side rules + F10 no rent override (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F5 Vegetables/Packaging + F10 Layout B
+
+### Symptom (observed)
+
+Owner: F5 Packaging should create packages and add/edit/remove rules; Vegetables should assign packaging per vegetable; F10 should map package+rule from vegetable code and must not enter Packaging rent on the bill.
+
+### Root cause
+
+Rules UI lived only under F5 Vegetables; Packaging was master CRUD only; Remove rule was never wired (status API unused). F10 still had a Packaging rent override input and always required a manual package pick even when only one active rule existed. Decision 02 proposed no line-level override.
+
+### Fix (code, 2026-12-08)
+
+- F5 Vegetables: assign packaging matrix unchanged + **Remove** (deactivate via rule status); Saved = active only; re-save reactivates inactive rows.
+- F5 Packaging: edit package → vegetable×rule matrix (Save/Remove) via new `GET /package-types/:id/vegetable-rules` + `listByPackageType` bridge; package master CRUD unchanged.
+- F10: removed Packaging rent input/confirm; preview always uses F5 rule rent; qty Enter accepts; auto-select package when exactly one active rule; picker kept for 2+. Decision 02 posting unchanged (rent preview-only).
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F5 Packaging → New package → edit → Save rule on a vegetable → Configured count updates; Remove → Missing.
+2. F5 Vegetables → same vegetable shows Saved for that package; Remove there clears F10 eligibility.
+3. F10 → vegetable with one rule → package auto-fills; Deduction/Rent labels show; no Packaging rent field; qty Enter accepts.
+4. F10 → vegetable with two rules → pick package; rent still from rule only.
+
+### Verification so far
+
+- db-local package-rules 2/2; vegetable-package-rule-ui 6/6 + buyer-bill-draft 8/8 + buyer-bill-keyboard 3/3; desktop typecheck; eslint/prettier on touched files. Live Electron confirmation pending operator.
+
+## Stall-service missing listPackageTypeVegetableRules export (2026-12-08) — fixed
+
+**Status** Fixed (2026-12-08)  
+**Environment** `pnpm dev:service` after F5 dual-side packaging rules
+
+### Symptom (observed)
+
+`pnpm dev:service` crashed at `catalog-rule-routes.ts:14` with  
+`SyntaxError: The requested module '@polivo/db-local' does not provide an export named 'listPackageTypeVegetableRules'`.
+
+### Root cause
+
+Source already exported `listPackageTypeVegetableRules`, but `@polivo/db-local` resolves only through stale `dist/`. Stall-service `tsx` loaded the old build.
+
+### Fix (2026-12-08)
+
+- Rebuilt `@polivo/db-local` so dist exports the symbol.
+- Confirmed stall-service boots past the import and listens on HTTPS `127.0.0.1:3040`.
+- Hardened `apps/stall-service` `dev` script to run `pnpm --filter @polivo/db-local build` before `tsx watch`.
+
+### Operator note
+
+Restart `pnpm dev:service` (and Desktop) if a previous crash left the terminal stopped. F5/F10 packaging operator retest from the dual-side rules section above remains pending.
+
+## F5 Vegetables & Packaging UX split (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F5 Vegetables / Packaging catalog popup
+
+### Symptom (observed)
+
+Owner: Packaging and Vegetables both showed the same full Missing/Saved matrix + preview, so workflows felt conflicting. Wanted package-first (add packaging + add vegetable rules) vs vegetable-first (add vegetable + select package types) without duplicate editors.
+
+### Root cause
+
+Dual-side rule panels listed every peer as Missing/Saved with identical chrome; footer said generic New; preview appeared on both sides.
+
+### Fix (code, 2026-12-08)
+
+- Vegetables edit: **Packages for this vegetable** — configured rows only + **Add package type** select; preview only when a saved rule row is selected.
+- Packaging edit: **Vegetables for this package** — configured rows only + **Add vegetable** select; no preview block; note that rules are the same veg×package edge.
+- Footer: **New vegetable** / **New package type**; stopPropagation on rule inputs/actions. Helpers `configuredPeers` / `peersWithoutActiveRule`. APIs unchanged.
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F5 Vegetables → edit veg → Add package type → Save rule → only that package in the table; Configured count updates.
+2. Switch to Packaging → same package → vegetable appears Saved; Add vegetable for another veg.
+3. Remove on either side → other category / F10 eligibility updates. Preview only on Vegetables after selecting a Saved row.
+
+### Verification so far
+
+- vegetable-package-rule-ui 7/7; desktop typecheck; eslint/prettier on touched files. Live Electron confirmation pending operator.
+
+
+## F10 focus farmer input after Add line (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B line entry
+
+### Symptom (observed)
+
+After Enter on Package qty / Add line, focus did not return to the farmer short-code input. Keyboard stayed on qty (or nowhere useful).
+
+### Root cause
+
+`acceptLine` called `setFocusTarget("farmer")` but `clearLineEntry(true)` kept the committed farmer **chip**, so `PartyIdentitySelector` (and `farmerInputRef`) were unmounted. Phase 43E §25 expects the previous farmer **code in an editable input**, selected, with focus moved there.
+
+### Fix (code, 2026-12-08)
+
+- After successful accept (and draft reopen with lines): clear farmer chip, remount farmer selector with `initialQuery` = previous short code, focus + `select()`.
+- Mid-line chip after `commitFarmer` unchanged. Buyer chip unchanged.
+
+### Operator retest (do this next)
+
+1. Restart Desktop; F10 → complete a line → Enter on Package qty.
+2. Expect farmer short-code input focused with previous code selected (no Farmer chip); Enter reuses farmer → Vegetable; typing replaces farmer.
+
+### Verification so far
+
+- PartyIdentitySelector initialQuery + BillingStaffWorkspace post-accept farmer focus; desktop typecheck. Live Electron confirmation pending operator.
+
+## F10 vegetable + recall — remove button (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B vegetable entry
+
+### Symptom (observed)
+
+Owner: remove "Recall vegetable (+)" button; typing `+` in the vegetable input should recall the previous vegetable.
+
+### Root cause
+
+Phase 43E §26 already specifies `+` in Vegetable; recall lived only on a ghost button. `ReferenceCombobox` had no parent key hook, so `+` typed into the query.
+
+### Fix (code, 2026-12-08)
+
+- `ReferenceCombobox` optional `onKeyDown` (honors `defaultPrevented`).
+- Vegetable field: `+` / `=` → `handlePlusInVegetable`; empty recall shows non-error info.
+- Removed "Recall vegetable (+)" button.
+
+### Operator retest (do this next)
+
+1. Restart Desktop; F10 → accept one line → farmer reuse → Vegetable focused.
+2. Press `+` → previous vegetable (and package) restore; Gross focused. No Recall button.
+3. Before any accepted line, `+` in Vegetable → "No previous vegetable to recall."
+
+### Verification so far
+
+- ReferenceCombobox onKeyDown + BillingStaffWorkspace vegetable + recall; desktop typecheck. Live Electron pending operator.
+
+## F10 Price / kg recall parity (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Price / kg
+
+### Symptom (observed)
+
+Owner: Price / kg recall should work like vegetable (`+` with clear feedback).
+
+### Root cause
+
+Price already filled from session recall on `+`, but empty `+` was silent and no previous-price hint was shown (43E §27 wants a displayed suggestion that `+` accepts).
+
+### Fix (code, 2026-12-08)
+
+- Empty price `+` → "No previous price to recall."
+- Successful `+` fills price and focuses Package qty; no auto-fill on vegetable select.
+- Owner follow-up: do **not** show `Previous: … — press +` under the Price input (hint removed).
+
+### Operator retest (do this next)
+
+1. Restart Desktop; F10 → before any line, Price `+` → info only; no Previous text under the field.
+2. Accept a line with price 100 → next line Price `+` fills `100.00` and focuses qty.
+
+### Verification so far
+
+- BillingStaffWorkspace price fill/empty (no under-field hint); desktop typecheck. Live Electron pending operator.
+
+## One open buyer bill per working date (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B, working date 2026-12-08
+
+### Symptom (owner)
+
+One working buyer bill per buyer on a working date. Example: bill for `ks` with 2 lines, Shift back to buyer select, bill for `hh` with 1 line, Shift and select `ks` again. `ks` must reopen the same bill with the 2 lines, not start a new empty bill.
+
+### Root cause
+
+No Shift action. Change was disabled once a line existed, and selecting a buyer only stored the party in memory. Draft create did not look for an open draft for that buyer and business date, so F10 New bill always started another draft.
+
+### Fix (code, 2026-12-08)
+
+- Shift on the buyer chip saves accepted lines, leaves that draft in the database, and returns to buyer select. It does not move those lines onto another buyer. A half-typed line is dropped. No draft is created when there are no accepted lines.
+- Selecting a buyer loads the open draft for that buyer and the popup working date (prefer the latest draft that already has lines). Otherwise the bill stays blank until the first accepted line.
+- `GET /sales/drafts` accepts optional `businessDate`.
+- Draft create conflicts when an open draft already exists for that buyer and date, and does not insert. Draft update conflicts only when the buyer or date would land on a different open draft. A create conflict in the popup loads that draft and does not write the new lines over it.
+
+### Assumption
+
+This rule is for **open drafts**. A Finished (posted) bill is not reopened by Shift, and a new draft can still be started for that buyer on the same date. Lines are not merged across drafts. A posted bill is not overwritten.
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F10 → select `ks` → add 2 lines → Shift. Buyer short-code input is back. `ks` still has an open draft with those 2 lines.
+2. Select `hh` → add 1 line. That draft is `hh` only.
+3. Shift → type `ks` → select `ks`. The same `ks` bill opens with the 2 lines. No second `ks` draft for this working date.
+4. Finish is unchanged: a posted bill is not reopened by this Shift path.
+
+### Verification so far
+
+- db-local sales repository 3/3 (list by date + findOpenSaleDraftId ignores finalized).
+- Desktop buyer-bill-draft + BuyerBillPopup Shift/reopen/conflict + BillingStaffWorkspace 24/24.
+- stall-service sales-billing integration 5/5 (second create conflicts, retarget conflicts, same-draft update stays, date filter).
+- Desktop and stall-service typecheck. ESLint and Prettier on touched files.
+- Live Electron confirmation pending operator.
+
+## Amount received today, before print (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B, Confirm Finish and Confirm Finish + Print
+
+### Symptom (owner)
+
+No field to enter Amount received today on the buyer bill before the bill prints. Confirm showed Received now stuck at Rs.0.
+
+### Root cause
+
+The confirm screen rendered Received now as text from `receivedNowMinor: 0`. The amount box existed only after the bill was posted, on Receive payment. Finish did not post a receipt.
+
+### Fix (code, 2026-12-08)
+
+- Confirm replaces that frozen figure with **Amount received today**. Outstanding after finalization is the ADR bill total minus the typed amount.
+- Blank or 0 finishes the bill unpaid. Finish + Print still prints. No payment call.
+- A positive amount must be at most the ADR bill total. Partial amounts are allowed. More than the bill total is rejected on this screen.
+- When the amount is greater than 0: finalize with the existing sale command, post a cash receipt allocated only to the new bill (business date is the bill date), then open the posted bill and print for Finish + Print.
+- If the receipt fails, the bill stays posted, print does not run, and the error stays on the posted bill so Receive payment can be used.
+- If `payments.receive_trader` is missing, the field is visible and disabled with the existing missing-capability message. Finish and print still work at Rs.0. This change does not grant the capability.
+- The printed buyer bill still shows the bill total only.
+
+### Operator retest (do this next)
+
+1. Restart Desktop. Open a buyer bill with lines and choose Finish + Print.
+2. Leave Amount received today blank or 0 and confirm. The bill posts unpaid and prints. The paper still shows the bill total only.
+3. On another bill, enter a partial cash amount at or under the bill total and confirm. The bill posts, a cash receipt is recorded against that bill, then it prints.
+4. An amount above the bill total cannot be confirmed. Extra money still goes through Receive payment after the bill exists.
+
+### Verification so far
+
+- `resolveAmountReceivedToday`: blank and 0 stay unpaid; a partial amount reduces outstanding; an amount above the bill total is rejected.
+- Confirm screen renders the input. Finish + Print with 0 does not call payments. A valid amount finalizes, posts cash for this bill, then prints. Without `payments.receive_trader` the field is disabled and finish still prints at Rs.0.
+- Desktop buyer-bill-finalize + amount-received confirm 17/17. Desktop typecheck. ESLint and Prettier on touched files.
+- Live Electron confirmation pending operator. 

@@ -1,14 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SalePreviewResponse, TraderBillRecordDto } from "@polivo/contracts";
 
 import {
+  AMOUNT_RECEIVED_ABOVE_TOTAL_MESSAGE,
+  AMOUNT_RECEIVED_INVALID_MESSAGE,
   EMPTY_DRAFT_FINALIZE_MESSAGE,
   TEMPORARY_FINALIZE_BLOCKED_MESSAGE,
   UNSAVED_LINE_FINALIZE_MESSAGE,
   buildFinalizeConfirmSummary,
   checkFinalizePreconditions,
+  postCurrentBillCashReceipt,
   postedBillOutstandingMinor,
   postedBillSettledMinor,
+  resolveAmountReceivedToday,
   settlementLabelFromPaymentStatus,
 } from "./buyer-bill-finalize";
 import type { BuyerBillAcceptedLine } from "./buyer-bill-draft";
@@ -115,6 +119,170 @@ describe("buildFinalizeConfirmSummary", () => {
     expect(summary.readyToFinalize).toBe(true);
     expect(summary.unroundedTotalMinor).toBeNull();
     expect(summary.roundingAdjustmentMinor).toBeNull();
+  });
+});
+
+describe("resolveAmountReceivedToday", () => {
+  const total = 200_000;
+
+  it("keeps the bill unpaid for a blank or zero amount", () => {
+    for (const text of ["", "   ", "0", "0.0", "0.00"]) {
+      expect(resolveAmountReceivedToday(text, total)).toEqual({
+        ok: true,
+        receivedNowMinor: 0,
+        outstandingAfterFinalizationMinor: total,
+      });
+    }
+  });
+
+  it("reduces outstanding by a partial amount and allows the full bill total", () => {
+    expect(resolveAmountReceivedToday("80", total)).toEqual({
+      ok: true,
+      receivedNowMinor: 8_000,
+      outstandingAfterFinalizationMinor: 192_000,
+    });
+    expect(resolveAmountReceivedToday("80.50", total)).toEqual({
+      ok: true,
+      receivedNowMinor: 8_050,
+      outstandingAfterFinalizationMinor: 191_950,
+    });
+    expect(resolveAmountReceivedToday("2000.00", total)).toEqual({
+      ok: true,
+      receivedNowMinor: total,
+      outstandingAfterFinalizationMinor: 0,
+    });
+  });
+
+  it("rejects an amount above the bill total and text that is not rupees", () => {
+    expect(resolveAmountReceivedToday("2000.01", total)).toEqual({
+      ok: false,
+      message: AMOUNT_RECEIVED_ABOVE_TOTAL_MESSAGE,
+    });
+    expect(resolveAmountReceivedToday("abc", total)).toEqual({
+      ok: false,
+      message: AMOUNT_RECEIVED_INVALID_MESSAGE,
+    });
+  });
+});
+
+describe("postCurrentBillCashReceipt", () => {
+  afterEach(() => {
+    delete (window as { polivoPayments?: unknown }).polivoPayments;
+  });
+
+  it("posts cash allocated only to the new bill", async () => {
+    const preview = vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        partyKind: "trader",
+        partyId: "buyer-1",
+        direction: "receive",
+        method: "cash",
+        amountMinor: 8_000,
+        businessDate: "2026-12-08",
+        allocations: [
+          {
+            obligationKind: "trader_bill",
+            targetId: "obl-target",
+            appliedAmountMinor: 8_000,
+            remainingAfterMinor: 192_000,
+            label: "T-444444",
+            farmerBillId: null,
+          },
+        ],
+        previewFingerprint: "a".repeat(64),
+        blockingErrors: [],
+      },
+    }));
+    const post = vi.fn(async () => ({
+      ok: true as const,
+      data: { payment: { id: "pay-1" } },
+    }));
+    (window as { polivoPayments?: unknown }).polivoPayments = {
+      listObligations: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          obligations: [
+            {
+              documentId: "bill-1",
+              targetId: "obl-target",
+              obligationKind: "trader_bill",
+              remainingMinor: 200_000,
+            },
+          ],
+        },
+      })),
+      preview,
+      post,
+      setRecovery: vi.fn(async () => ({ ok: true as const, data: {} })),
+      clearRecovery: vi.fn(async () => ({ ok: true as const, data: null })),
+    };
+
+    const result = await postCurrentBillCashReceipt({
+      partyId: "buyer-1",
+      billId: "bill-1",
+      amountMinor: 8_000,
+      businessDate: "2026-12-08",
+      idempotencyKey: "receipt-1",
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(preview).toHaveBeenCalledWith({
+      partyKind: "trader",
+      partyId: "buyer-1",
+      direction: "receive",
+      method: "cash",
+      amountMinor: 8_000,
+      businessDate: "2026-12-08",
+      allocations: [
+        {
+          obligationKind: "trader_bill",
+          targetId: "obl-target",
+          appliedAmountMinor: 8_000,
+        },
+      ],
+    });
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "cash",
+        amountMinor: 8_000,
+        businessDate: "2026-12-08",
+        previewFingerprint: "a".repeat(64),
+        allocations: [
+          {
+            obligationKind: "trader_bill",
+            targetId: "obl-target",
+            appliedAmountMinor: 8_000,
+          },
+        ],
+      }),
+      "receipt-1",
+    );
+  });
+
+  it("does not post when the new bill is missing from obligations", async () => {
+    const preview = vi.fn();
+    (window as { polivoPayments?: unknown }).polivoPayments = {
+      listObligations: vi.fn(async () => ({
+        ok: true as const,
+        data: { obligations: [] },
+      })),
+      preview,
+      post: vi.fn(),
+      setRecovery: vi.fn(),
+      clearRecovery: vi.fn(),
+    };
+
+    const result = await postCurrentBillCashReceipt({
+      partyId: "buyer-1",
+      billId: "bill-1",
+      amountMinor: 8_000,
+      businessDate: "2026-12-08",
+      idempotencyKey: "receipt-1",
+    });
+
+    expect(result.ok).toBe(false);
+    expect(preview).not.toHaveBeenCalled();
   });
 });
 

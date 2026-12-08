@@ -9,6 +9,7 @@ import { insertPackageType, insertVegetable } from "./catalog.js";
 import {
   getVegetablePackageRule,
   insertVegetablePackageRule,
+  listPackageTypeVegetableRules,
   updateVegetablePackageRuleWithExpectedRevision,
 } from "./package-rules.js";
 
@@ -101,5 +102,62 @@ describe("vegetable package rules", () => {
       count: number;
     };
     expect(saleCount.count).toBe(0);
+  });
+
+  it("lists rules for a package type across vegetables", () => {
+    const local = createBoundDb();
+    const now = "2026-12-03T00:00:00.000Z";
+    const vegetableA = insertVegetable(local, {
+      id: "veg-a",
+      stallId: "stall-1",
+      shortCode: "TA",
+      displayName: "Tomato A",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const vegetableB = insertVegetable(local, {
+      id: "veg-b",
+      stallId: "stall-1",
+      shortCode: "TB",
+      displayName: "Tomato B",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const packageType = insertPackageType(local, {
+      id: "pkg-1",
+      stallId: "stall-1",
+      shortCode: "BOX",
+      displayName: "Box",
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    insertVegetablePackageRule(local, {
+      id: "rule-a",
+      stallId: "stall-1",
+      vegetableId: vegetableA.id,
+      packageTypeId: packageType.id,
+      deductionWeightHundredths: 100,
+      rentPerPackageMinor: 1000,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    insertVegetablePackageRule(local, {
+      id: "rule-b",
+      stallId: "stall-1",
+      vegetableId: vegetableB.id,
+      packageTypeId: packageType.id,
+      deductionWeightHundredths: 200,
+      rentPerPackageMinor: 2000,
+      isActive: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const listed = listPackageTypeVegetableRules(local, "stall-1", packageType.id);
+    expect(listed.map((rule) => rule.vegetableId).sort()).toEqual(["veg-a", "veg-b"]);
+    expect(listed.find((rule) => rule.vegetableId === "veg-b")?.isActive).toBe(false);
   });
 });

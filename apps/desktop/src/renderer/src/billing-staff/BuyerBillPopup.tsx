@@ -25,12 +25,6 @@ import {
   TableHeader,
   TableRow,
 } from "@polivo/ui";
-import {
-  calculatePackageRulePreview,
-  moneyMinorFromMajorDecimalString,
-  weightHundredthsFromMajorDecimalString,
-} from "@polivo/domain";
-
 import type { BuyerRecord, FarmerRecord } from "../../../preload/index";
 import { formatMoneyMinor, formatWeightHundredths, newClientId } from "../billing/billing-format";
 import { classifyFinalizeFailure, shouldResolveFinalizeOutcome } from "../billing/finalize-failure";
@@ -43,22 +37,28 @@ import { PrintActions } from "../printing/PrintActions";
 import {
   TEMPORARY_DRAFT_BLOCKED_MESSAGE,
   acceptedLineFromSaleDraftLine,
-  blankRentNeedsConfirm,
   buildBuyerBillLine,
+  filterPackagesByActiveRules,
   formatWeightMajor,
   isTemporaryParty,
   missingPackagingRuleMessage,
+  noPackagingRulesForVegetableMessage,
   packagingRulesLoadFailedMessage,
+  pickOpenWorkingDraft,
   resolveDraftReferenceLabel,
+  type OpenWorkingDraftCandidate,
   summarizeBuyerBillLines,
   toSaleDraftLines,
   type BuyerBillAcceptedLine,
 } from "./buyer-bill-draft";
+import { formatPackagesWithRulesLabel } from "./vegetable-package-rule-ui";
 import {
   buildFinalizeConfirmSummary,
   checkFinalizePreconditions,
+  postCurrentBillCashReceipt,
   postedBillOutstandingMinor,
   postedBillSettledMinor,
+  resolveAmountReceivedToday,
   settlementLabelFromPaymentStatus,
   type BuyerBillViewMode,
   type FinalizeConfirmSummary,
@@ -71,7 +71,11 @@ import {
   type BuyerBillRecallMemory,
 } from "./buyer-bill-keyboard";
 import { BillToBillAllocation } from "./BillToBillAllocation";
-import { findObligationForBill, type SettlementMode } from "./bill-to-bill-settlement";
+import {
+  findObligationForBill,
+  MISSING_RECEIVE_CAPABILITY_MESSAGE,
+  type SettlementMode,
+} from "./bill-to-bill-settlement";
 import { CorrectionReversalPopup } from "./CorrectionReversalPopup";
 import { ReturnsPopup } from "./ReturnsPopup";
 import { formatDashboardMoney } from "./format";
@@ -120,20 +124,16 @@ export type BuyerBillPopupProps = {
   onRequestClose: () => void;
 };
 
-type FocusTarget =
-  "buyer" | "farmer" | "vegetable" | "package" | "gross" | "price" | "quantity" | "rent";
+type FocusTarget = "buyer" | "farmer" | "vegetable" | "package" | "gross" | "price" | "quantity";
 
 function identityClient(kind: "buyer" | "farmer") {
   const bridge = kind === "buyer" ? window.polivoBuyers : window.polivoFarmers;
   if (!bridge?.suggest || !bridge.resolve || !bridge.create || !bridge.createTemporary) {
     return null;
   }
-  return {
-    suggest: bridge.suggest.bind(bridge),
-    resolve: bridge.resolve.bind(bridge),
-    create: bridge.create.bind(bridge),
-    createTemporary: bridge.createTemporary.bind(bridge),
-  };
+  // Return the stable preload bridge. A fresh bound adapter each render
+  // retriggers PartyIdentitySelector's layer effect → infinite setLayer loop.
+  return bridge;
 }
 
 export function BuyerBillPopup({
@@ -169,6 +169,7 @@ export function BuyerBillPopup({
   const [conflict, setConflict] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<BuyerBillViewMode>(context.billId ? "posted" : "draft");
   const [confirmSummary, setConfirmSummary] = useState<FinalizeConfirmSummary | null>(null);
+  const [amountReceivedText, setAmountReceivedText] = useState("");
   const [finalizeIntent, setFinalizeIntent] = useState<FinalizeIntent>("finish");
   const [postedBill, setPostedBill] = useState<TraderBillRecordDto | null>(null);
   const [settlementMode, setSettlementMode] = useState<SettlementMode | null>(null);
@@ -191,7 +192,6 @@ export function BuyerBillPopup({
   const [dirty, setDirty] = useState(false);
   const [entryDirty, setEntryDirty] = useState(false);
   const [discardConfirm, setDiscardConfirm] = useState(false);
-  const [rentConfirmPending, setRentConfirmPending] = useState(false);
   const [adrPreview, setAdrPreview] = useState<SalePreviewResponse | null>(null);
   const [history, setHistory] = useState<TraderBillListItem[]>([]);
   const [recall, setRecall] = useState<BuyerBillRecallMemory>(emptyRecallMemory());
@@ -200,34 +200,43 @@ export function BuyerBillPopup({
   const [vegetable, setVegetable] = useState<ReferenceOption | null>(null);
   const [packageType, setPackageType] = useState<ReferenceOption | null>(null);
   const [packageRules, setPackageRules] = useState<PackageRuleSnapshot[]>([]);
+  const [packageRulesVegetableId, setPackageRulesVegetableId] = useState<string | null>(null);
   const [packageRulesLoadError, setPackageRulesLoadError] = useState<string | null>(null);
+  const [packagesWithRulesLabel, setPackagesWithRulesLabel] = useState<string | null>(null);
   const [grossText, setGrossText] = useState("");
   const [priceText, setPriceText] = useState("");
   const [quantityText, setQuantityText] = useState("1");
-  const [rentText, setRentText] = useState("");
-  const [linePreview, setLinePreview] = useState<{
-    netWeightHundredths: number;
-    vegetableValueMinor: number;
-    totalPackagingRentMinor: number;
-    buyerLineTotalMinor: number;
-  } | null>(null);
-  const [previewMessage, setPreviewMessage] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<FocusTarget>("buyer");
+  /** Remount farmer selector after accept / draft continue so initialQuery applies. */
+  const [farmerSeedKey, setFarmerSeedKey] = useState(0);
+  const [farmerSeedQuery, setFarmerSeedQuery] = useState("");
 
+  const buyerInputRef = useRef<HTMLInputElement | null>(null);
+  const farmerInputRef = useRef<HTMLInputElement | null>(null);
+  const vegetableInputRef = useRef<HTMLInputElement | null>(null);
   const grossRef = useRef<HTMLInputElement | null>(null);
   const priceRef = useRef<HTMLInputElement | null>(null);
   const quantityRef = useRef<HTMLInputElement | null>(null);
-  const rentRef = useRef<HTMLInputElement | null>(null);
   const requestGen = useRef(0);
+  const packageRulesRequestGen = useRef(0);
+  const packagesWithRulesRequestGen = useRef(0);
+  const autoMapPackageRequestGen = useRef(0);
 
   const draftMutationsAllowed = viewMode === "draft";
   const canMutate =
     hostAvailable && signedIn && (canCreate || canEditDraft) && !busy && draftMutationsAllowed;
+  const rulesReadyForVegetable =
+    vegetable !== null &&
+    packageRulesVegetableId === vegetable.id &&
+    packageRulesLoadError === null;
   const activeRule =
-    vegetable && packageType
+    vegetable && packageType && rulesReadyForVegetable
       ? (packageRules.find((rule) => rule.packageTypeId === packageType.id && rule.isActive) ??
         null)
       : null;
+  const activeRulesForVegetable = rulesReadyForVegetable
+    ? packageRules.filter((rule) => rule.isActive)
+    : [];
 
   useEffect(() => {
     onUnsavedChange(viewMode === "draft" && (dirty || entryDirty));
@@ -256,7 +265,6 @@ export function BuyerBillPopup({
       void refreshBuyerSettlementReads(bill);
     });
     // Load once per posted bill open.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [context.billId, staffKey]);
 
   async function refreshBuyerSettlementReads(bill: TraderBillRecordDto) {
@@ -325,7 +333,6 @@ export function BuyerBillPopup({
       const draft = result.data as SaleDraftRecordDto;
       await applyLoadedDraft(draft);
       setLoading(false);
-      setFocusTarget("farmer");
     });
     // Load once per draft open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -333,19 +340,33 @@ export function BuyerBillPopup({
 
   useEffect(() => {
     if (!vegetable || !window.polivoPackageRules) {
+      packageRulesRequestGen.current += 1;
+      packagesWithRulesRequestGen.current += 1;
       setPackageRules([]);
+      setPackageRulesVegetableId(null);
       setPackageRulesLoadError(null);
+      setPackagesWithRulesLabel(null);
       return;
     }
-    void window.polivoPackageRules.list(vegetable.id).then((result) => {
+    const vegetableId = vegetable.id;
+    const gen = ++packageRulesRequestGen.current;
+    setPackageRules([]);
+    setPackageRulesVegetableId(null);
+    setPackageRulesLoadError(null);
+    setPackagesWithRulesLabel(null);
+    void window.polivoPackageRules.list(vegetableId).then((result) => {
+      if (gen !== packageRulesRequestGen.current) {
+        return;
+      }
       if (!result.ok) {
         setPackageRules([]);
+        setPackageRulesVegetableId(null);
         const message = packagingRulesLoadFailedMessage(result.message);
         setPackageRulesLoadError(message);
-        setPreviewMessage(message);
         return;
       }
       setPackageRulesLoadError(null);
+      setPackageRulesVegetableId(vegetableId);
       setPackageRules(
         result.data.items.map((item) => ({
           packageTypeId: item.packageTypeId,
@@ -359,67 +380,99 @@ export function BuyerBillPopup({
   }, [vegetable, packageRulesEpoch]);
 
   useEffect(() => {
-    if (!vegetable || !packageType || !activeRule) {
-      setLinePreview(null);
-      if (vegetable && packageType && !activeRule) {
-        setPreviewMessage(
-          packageRulesLoadError ??
-            missingPackagingRuleMessage({
-              vegetableShortCode: vegetable.shortCode,
-              packageTypeShortCode: packageType.shortCode,
-            }),
-        );
-      }
+    if (!vegetable || !rulesReadyForVegetable) {
+      packagesWithRulesRequestGen.current += 1;
+      setPackagesWithRulesLabel(null);
       return;
     }
-    try {
-      const gross = grossText.trim() ? weightHundredthsFromMajorDecimalString(grossText.trim()) : 0;
-      const price = priceText.trim() ? moneyMinorFromMajorDecimalString(priceText.trim()) : 0;
-      const quantity = /^\d+$/.test(quantityText.trim())
-        ? Number.parseInt(quantityText.trim(), 10)
-        : 0;
-      const rent =
-        rentText.trim().length === 0
-          ? activeRule.rentPerPackageMinor
-          : moneyMinorFromMajorDecimalString(rentText.trim());
-      if (quantity < 1 || gross <= 0 || price < 0) {
-        setLinePreview(null);
-        setPreviewMessage(null);
+    const activeRules = packageRules.filter((rule) => rule.isActive);
+    if (activeRules.length === 0) {
+      packagesWithRulesRequestGen.current += 1;
+      setPackagesWithRulesLabel(null);
+      return;
+    }
+    if (!window.polivoPackageTypes) {
+      setPackagesWithRulesLabel(null);
+      return;
+    }
+    const gen = ++packagesWithRulesRequestGen.current;
+    const allowedIds = new Set(activeRules.map((rule) => rule.packageTypeId));
+    void window.polivoPackageTypes.list({ active: "active", limit: 100 }).then((result) => {
+      if (gen !== packagesWithRulesRequestGen.current) {
         return;
       }
-      const preview = calculatePackageRulePreview({
-        grossWeightHundredths: gross,
-        packageQuantity: quantity,
-        deductionPerPackageHundredths: activeRule.deductionWeightHundredths,
-        rentPerPackageMinor: rent,
-        pricePerKgMinor: price,
-      });
-      setLinePreview({
-        netWeightHundredths: preview.netBillingWeightHundredths,
-        vegetableValueMinor: preview.vegetableValueMinor,
-        totalPackagingRentMinor: preview.totalPackagingRentMinor,
-        buyerLineTotalMinor: preview.buyerLineTotalMinor,
-      });
-      setPreviewMessage(
-        preview.postingEnabled
-          ? null
-          : "Package-rule and nearest-rupee totals are preview-only (not posted).",
-      );
-    } catch (caught) {
-      setLinePreview(null);
-      setPreviewMessage(caught instanceof Error ? caught.message : "Invalid calculation input.");
-    }
-  }, [vegetable, packageType, activeRule, grossText, priceText, quantityText, rentText]);
+      if (!result.ok) {
+        setPackagesWithRulesLabel(null);
+        return;
+      }
+      const matched = result.data.items
+        .filter((item) => allowedIds.has(item.id))
+        .map((item) => ({ shortCode: item.shortCode }));
+      setPackagesWithRulesLabel(formatPackagesWithRulesLabel(matched));
+    });
+  }, [vegetable, rulesReadyForVegetable, packageRules]);
 
   useEffect(() => {
-    if (focusTarget === "gross") {
+    if (!packageType || !vegetable || !rulesReadyForVegetable) {
+      return;
+    }
+    const stillValid = packageRules.some(
+      (rule) => rule.packageTypeId === packageType.id && rule.isActive,
+    );
+    if (!stillValid) {
+      setPackageType(null);
+    }
+  }, [packageType, vegetable, packageRules, rulesReadyForVegetable]);
+
+  useEffect(() => {
+    if (!vegetable || !rulesReadyForVegetable || packageType !== null) {
+      autoMapPackageRequestGen.current += 1;
+      return;
+    }
+    const activeRules = packageRules.filter((rule) => rule.isActive);
+    if (activeRules.length !== 1) {
+      autoMapPackageRequestGen.current += 1;
+      return;
+    }
+    if (!window.polivoPackageTypes) {
+      return;
+    }
+    const onlyRule = activeRules[0]!;
+    const gen = ++autoMapPackageRequestGen.current;
+    void window.polivoPackageTypes.list({ active: "active", limit: 100 }).then((result) => {
+      if (gen !== autoMapPackageRequestGen.current) {
+        return;
+      }
+      if (!result.ok) {
+        return;
+      }
+      const match = result.data.items.find((item) => item.id === onlyRule.packageTypeId);
+      if (!match) {
+        return;
+      }
+      setPackageType({
+        id: match.id,
+        shortCode: match.shortCode,
+        displayName: match.displayName,
+        active: match.isActive,
+      });
+      setFocusTarget("gross");
+    });
+  }, [vegetable, rulesReadyForVegetable, packageRules, packageType]);
+
+  useEffect(() => {
+    if (focusTarget === "buyer") {
+      buyerInputRef.current?.focus();
+    } else if (focusTarget === "farmer") {
+      farmerInputRef.current?.focus();
+    } else if (focusTarget === "vegetable") {
+      vegetableInputRef.current?.focus();
+    } else if (focusTarget === "gross") {
       grossRef.current?.focus();
     } else if (focusTarget === "price") {
       priceRef.current?.focus();
     } else if (focusTarget === "quantity") {
       quantityRef.current?.focus();
-    } else if (focusTarget === "rent") {
-      rentRef.current?.focus();
     }
   }, [focusTarget]);
 
@@ -497,18 +550,12 @@ export function BuyerBillPopup({
         farmerShortCode: last.farmerShortCode,
         farmerDisplayName: last.farmerDisplayName,
       });
-      setFarmer({
-        id: last.farmerId,
-        shortCode: last.farmerShortCode,
-        displayName: last.farmerDisplayName,
-        isActive: true,
-        revision: 1,
-        contactNumber: null,
-        locality: null,
-        createdAt: draft.createdAt,
-        updatedAt: draft.updatedAt,
-        registrationClassification: "permanent",
-      });
+      // §25: next line starts on seeded farmer short-code input, not a committed chip.
+      prepareNextLineFarmerEntry(last.farmerShortCode);
+    } else {
+      setFarmer(null);
+      setFarmerSeedQuery("");
+      setFocusTarget("farmer");
     }
   }
 
@@ -538,12 +585,24 @@ export function BuyerBillPopup({
     setGrossText("");
     setPriceText("");
     setQuantityText("1");
-    setRentText("");
-    setRentConfirmPending(false);
-    setLinePreview(null);
-    setPreviewMessage(null);
     setEditingLineId(null);
     setEntryDirty(false);
+  }
+
+  /** Phase 43E §25: remount farmer input with previous code selected and focused. */
+  function prepareNextLineFarmerEntry(previousFarmerShortCode: string): void {
+    setFarmer(null);
+    setFarmerSeedQuery(previousFarmerShortCode);
+    setFarmerSeedKey((key) => key + 1);
+    setFocusTarget("farmer");
+    window.setTimeout(() => {
+      const input = farmerInputRef.current;
+      if (!input) {
+        return;
+      }
+      input.focus();
+      input.select();
+    }, 0);
   }
 
   function markEntryDirty(): void {
@@ -577,6 +636,15 @@ export function BuyerBillPopup({
     );
     setBusy(false);
     if (!result.ok) {
+      if (result.conflict && buyer) {
+        const lookup = await lookupWorkingDraft(buyer.id, businessDate ?? context.workingDate);
+        if (lookup === "opened") {
+          setInfo("Opened the existing working bill. Its lines were not changed.");
+          setError(null);
+          setConflict(null);
+          return null;
+        }
+      }
       setError(result.message);
       return null;
     }
@@ -592,6 +660,7 @@ export function BuyerBillPopup({
 
   async function persistLines(
     nextLines: BuyerBillAcceptedLine[],
+    options?: { ignoreOpenEntry?: boolean },
   ): Promise<SaleDraftRecordDto | null> {
     if (!canEditDraft && !(saleId === null && canCreate)) {
       setError("Missing bills.edit_draft capability.");
@@ -601,7 +670,7 @@ export function BuyerBillPopup({
       setError("Stall service unreachable. Durable save is disabled.");
       return null;
     }
-    if (farmer && isTemporaryParty(farmer)) {
+    if (!options?.ignoreOpenEntry && farmer && isTemporaryParty(farmer)) {
       setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
       return null;
     }
@@ -745,14 +814,6 @@ export function BuyerBillPopup({
         );
         return;
       }
-      if (blankRentNeedsConfirm(rentText, activeRule.rentPerPackageMinor) && !rentConfirmPending) {
-        setRentConfirmPending(true);
-        setInfo(
-          `Press Enter again to accept configured rent Rs.${formatMoneyMinor(activeRule.rentPerPackageMinor)}.`,
-        );
-        setFocusTarget("rent");
-        return;
-      }
       const built = buildBuyerBillLine({
         lineId: editingLineId ?? undefined,
         farmerId: farmer.id,
@@ -767,7 +828,6 @@ export function BuyerBillPopup({
         quantityText,
         grossWeightText: grossText,
         unitPriceText: priceText,
-        rentText,
         deductionPerPackageHundredths: activeRule.deductionWeightHundredths,
         configuredRentPerPackageMinor: activeRule.rentPerPackageMinor,
       });
@@ -795,12 +855,11 @@ export function BuyerBillPopup({
         farmerShortCode: built.line.farmerShortCode,
         farmerDisplayName: built.line.farmerDisplayName,
       });
-      clearLineEntry(true);
+      clearLineEntry(false);
       setSelectedLineId(built.line.lineId);
       setInfo("Line accepted. Draft saved.");
-      setFocusTarget("farmer");
+      prepareNextLineFarmerEntry(built.line.farmerShortCode);
       setError(null);
-      setRentConfirmPending(false);
       void refreshAdrPreview(saved.id);
     } finally {
       enterGuard.current.end();
@@ -860,20 +919,30 @@ export function BuyerBillPopup({
     finalizeKeyRef.current = null;
   }
 
-  function enterPostedMode(bill: TraderBillRecordDto, shouldPrint: boolean): void {
+  function enterPostedMode(
+    bill: TraderBillRecordDto,
+    shouldPrint: boolean,
+    receiptPosted = false,
+  ): void {
     setPostedBill(bill);
     setConfirmSummary(null);
+    setAmountReceivedText("");
     setAdrPreview(null);
     setDirty(false);
     setEntryDirty(false);
     setViewMode("posted");
-    setInfo(`Issued buyer bill ${bill.billNumber}. No payment was posted.`);
+    const issued = receiptPosted
+      ? `Issued buyer bill ${bill.billNumber}. Cash received today was recorded.`
+      : `Issued buyer bill ${bill.billNumber}. No payment was posted.`;
+    setInfo(issued);
     onDraftMutated();
     if (shouldPrint && canPrint) {
       printAfterFinalizeRef.current = false;
       setAutoPrintPending(true);
       setInfo(
-        `Issued buyer bill ${bill.billNumber}. Print uses the committed document and does not re-finalize.`,
+        receiptPosted
+          ? `Issued buyer bill ${bill.billNumber}. Cash received today was recorded. Print uses the committed document and does not re-finalize.`
+          : `Issued buyer bill ${bill.billNumber}. Print uses the committed document and does not re-finalize.`,
       );
     }
   }
@@ -939,11 +1008,12 @@ export function BuyerBillPopup({
       packagingRentPreviewMinor: summarizeBuyerBillLines(lines).packagingRentMinor,
     });
     setConfirmSummary(summary);
+    setAmountReceivedText("");
     setFinalizeIntent(intent);
     printAfterFinalizeRef.current = intent === "finish_and_print";
     setViewMode("confirm");
     setInfo(
-      "Confirm finalization. Received Now stays Rs.0. Packaging rent and nearest-rupee remain preview-only until Decisions 02/03 are accepted.",
+      "Confirm finalization. Leave Amount received today blank to finish unpaid. Packaging rent and nearest-rupee remain preview-only until Decisions 02/03 are accepted.",
     );
   }
 
@@ -960,6 +1030,15 @@ export function BuyerBillPopup({
         setViewMode("draft");
         return;
       }
+      const amountReceived = resolveAmountReceivedToday(
+        canReceive ? amountReceivedText : "",
+        confirmSummary.finalTotalMinor,
+      );
+      if (!amountReceived.ok) {
+        setError(amountReceived.message);
+        return;
+      }
+      const receivedNowMinor = amountReceived.receivedNowMinor;
       if (finalizeInFlightRef.current && finalizeKeyRef.current) {
         setViewMode("pending");
         await resolveFinalization(finalizeKeyRef.current, saleId);
@@ -1012,8 +1091,39 @@ export function BuyerBillPopup({
         }
         const data = result.data as FinalizeSaleResponse;
         await clearFinalizeInFlight();
+        const shouldPrint = printAfterFinalizeRef.current;
+        let bill = data.bill;
+        if (receivedNowMinor > 0) {
+          const receipt = await postCurrentBillCashReceipt({
+            partyId: buyer?.id ?? bill.traderId,
+            billId: bill.id,
+            amountMinor: receivedNowMinor,
+            businessDate: confirmSummary.workingDate,
+            idempotencyKey: newClientId("receipt"),
+          });
+          if (!receipt.ok) {
+            printAfterFinalizeRef.current = false;
+            setBusy(false);
+            enterPostedMode(bill, false);
+            setError(
+              `${receipt.message} The bill is posted. Print was not started. Use Receive payment on this bill.`,
+            );
+            return;
+          }
+          try {
+            const refreshed = await window.polivoSalesBilling.getTraderBill(bill.id);
+            if (refreshed.ok) {
+              bill = refreshed.data as TraderBillRecordDto;
+            }
+          } catch {
+            // The receipt posted. Keep the bill returned by finalization if the refresh fails.
+          }
+        }
         setBusy(false);
-        enterPostedMode(data.bill, printAfterFinalizeRef.current);
+        enterPostedMode(bill, shouldPrint, receivedNowMinor > 0);
+        if (receivedNowMinor > 0) {
+          void refreshBuyerSettlementReads(bill);
+        }
       } catch {
         setBusy(false);
         setViewMode("outcome_unknown");
@@ -1033,6 +1143,7 @@ export function BuyerBillPopup({
       return;
     }
     setConfirmSummary(null);
+    setAmountReceivedText("");
     setViewMode("draft");
     setInfo(null);
   }
@@ -1167,15 +1278,105 @@ export function BuyerBillPopup({
     setGrossText(formatWeightMajor(line.grossWeightHundredths));
     setPriceText(formatMoneyMinor(line.unitPricePerKgMinor));
     setQuantityText(String(line.packageQuantity));
-    setRentText(line.rentPerPackageMinor > 0 ? formatMoneyMinor(line.rentPerPackageMinor) : "");
     setEntryDirty(true);
     setFocusTarget("gross");
   }
 
-  function commitBuyer(party: PartyRecord): void {
+  type WorkingDraftLookup = "opened" | "none" | "unavailable";
+
+  async function lookupWorkingDraft(
+    traderId: string,
+    date: string | null,
+  ): Promise<WorkingDraftLookup> {
+    if (!date || !window.polivoSalesBilling?.listDrafts || !window.polivoSalesBilling.getDraft) {
+      return "none";
+    }
+    const listed = await window.polivoSalesBilling.listDrafts({
+      traderId,
+      businessDate: date,
+      limit: 20,
+    });
+    if (!listed.ok) {
+      setError(listed.message);
+      return "unavailable";
+    }
+    const data = listed.data as { items?: OpenWorkingDraftCandidate[] };
+    const picked = pickOpenWorkingDraft(data.items ?? [], date);
+    if (!picked) {
+      return "none";
+    }
+    const loaded = await window.polivoSalesBilling.getDraft(picked.id);
+    if (!loaded.ok) {
+      setError(loaded.message);
+      return "unavailable";
+    }
+    await applyLoadedDraft(loaded.data as SaleDraftRecordDto);
+    return "opened";
+  }
+
+  function resetToBuyerSelect(): void {
+    setBuyer(null);
+    setHistory([]);
+    setLines([]);
+    setSelectedLineId(null);
+    setEditingLineId(null);
+    setSaleId(null);
+    setDraftReferenceValue(null);
+    setRevision(null);
+    setBusinessDate(context.workingDate);
+    setDirty(false);
+    setEntryDirty(false);
+    setRecall(emptyRecallMemory());
+    setFarmer(null);
+    setFarmerSeedQuery("");
+    setVegetable(null);
+    setPackageType(null);
+    setGrossText("");
+    setPriceText("");
+    setQuantityText("1");
+    setAdrPreview(null);
+    setConflict(null);
+    setError(null);
+    setInfo(null);
+    setFocusTarget("buyer");
+  }
+
+  async function shiftBuyer(): Promise<void> {
+    if (!buyer || busy || !draftMutationsAllowed) {
+      return;
+    }
+    const hadLines = lines.length > 0;
+    clearLineEntry(false);
+    if (hadLines) {
+      const saved = await persistLines(lines, { ignoreOpenEntry: true });
+      if (!saved) {
+        return;
+      }
+    }
+    resetToBuyerSelect();
+    if (hadLines) {
+      setInfo("Working bill saved. Select the next buyer.");
+    }
+  }
+
+  async function commitBuyer(party: PartyRecord): Promise<void> {
     if (isTemporaryParty(party)) {
       setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
       return;
+    }
+    const date = businessDate ?? context.workingDate;
+    if (date && window.polivoSalesBilling) {
+      setBusy(true);
+      const lookup = await lookupWorkingDraft(party.id, date);
+      setBusy(false);
+      if (lookup === "opened") {
+        setInfo("Opened the working bill for this buyer.");
+        setError(null);
+        return;
+      }
+      if (lookup === "unavailable") {
+        return;
+      }
     }
     setBuyer(party);
     setDirty(true);
@@ -1219,30 +1420,44 @@ export function BuyerBillPopup({
   }
 
   async function searchPackages(query: string): Promise<ReferenceSearchResult> {
+    if (!vegetable) {
+      return { ok: true, items: [] };
+    }
+    if (packageRulesLoadError) {
+      return { ok: false, code: "ERROR", message: packageRulesLoadError };
+    }
+    if (!rulesReadyForVegetable) {
+      return { ok: true, items: [] };
+    }
+    if (activeRulesForVegetable.length === 0) {
+      return { ok: true, items: [] };
+    }
     if (!window.polivoPackageTypes) {
       return { ok: false, code: "UNAVAILABLE", message: "Package types bridge missing." };
     }
     const result = await window.polivoPackageTypes.list({
       q: query || undefined,
       active: "active",
-      limit: 20,
+      limit: 50,
     });
     if (!result.ok) {
       return { ok: false, code: "ERROR", message: result.message };
     }
+    const mapped = result.data.items.map((item) => ({
+      id: item.id,
+      shortCode: item.shortCode,
+      displayName: item.displayName,
+      active: item.isActive,
+    }));
     return {
       ok: true,
-      items: result.data.items.map((item) => ({
-        id: item.id,
-        shortCode: item.shortCode,
-        displayName: item.displayName,
-        active: item.isActive,
-      })),
+      items: filterPackagesByActiveRules(mapped, packageRules).slice(0, 20),
     };
   }
 
   function handlePlusInVegetable(): void {
     if (!recall.vegetableId || !recall.vegetableShortCode || !recall.vegetableDisplayName) {
+      setInfo("No previous vegetable to recall.");
       return;
     }
     setVegetable({
@@ -1258,17 +1473,22 @@ export function BuyerBillPopup({
         displayName: recall.packageTypeDisplayName,
         active: true,
       });
+    } else {
+      setPackageType(null);
     }
     markEntryDirty();
+    setInfo(null);
     setFocusTarget("gross");
   }
 
   function handlePlusInPrice(): void {
     if (!recall.unitPriceText) {
+      setInfo("No previous price to recall.");
       return;
     }
     setPriceText(recall.unitPriceText);
     markEntryDirty();
+    setInfo(null);
     setFocusTarget("quantity");
   }
 
@@ -1552,6 +1772,16 @@ export function BuyerBillPopup({
   }
 
   if (viewMode === "confirm" || viewMode === "pending" || viewMode === "outcome_unknown") {
+    const amountReceived = confirmSummary
+      ? resolveAmountReceivedToday(
+          canReceive ? amountReceivedText : "",
+          confirmSummary.finalTotalMinor,
+        )
+      : null;
+    const outstandingAfterMinor =
+      amountReceived && amountReceived.ok
+        ? amountReceived.outstandingAfterFinalizationMinor
+        : (confirmSummary?.outstandingAfterFinalizationMinor ?? 0);
     return (
       <div className="space-y-4" aria-label="Buyer bill finalization confirmation">
         <header>
@@ -1565,7 +1795,8 @@ export function BuyerBillPopup({
                   : "Confirm Finish"}
           </h3>
           <p className="text-sm text-muted-foreground">
-            Authoritative ADR 0003 totals will be posted. Received Now remains Rs.0.
+            Authoritative ADR 0003 totals will be posted. Enter cash received today, or leave it
+            blank to finish unpaid.
           </p>
         </header>
         {error ? (
@@ -1628,15 +1859,35 @@ export function BuyerBillPopup({
               <p className="type-label">Final total (ADR 0003)</p>
               <p className="type-total">{formatDashboardMoney(confirmSummary.finalTotalMinor)}</p>
             </div>
-            <div>
-              <p className="type-label">Received now</p>
-              <p className="type-figure">{formatDashboardMoney(confirmSummary.receivedNowMinor)}</p>
+            <div className="space-y-1">
+              <Label htmlFor={`${baseId}-received-today`}>Amount received today</Label>
+              <Input
+                id={`${baseId}-received-today`}
+                inputMode="decimal"
+                autoComplete="off"
+                disabled={!canReceive || viewMode !== "confirm" || busy}
+                value={amountReceivedText}
+                placeholder="0"
+                onChange={(event) => {
+                  setAmountReceivedText(event.target.value);
+                  setError(null);
+                }}
+              />
+              {!canReceive ? (
+                <p className="text-xs text-muted-foreground">
+                  {MISSING_RECEIVE_CAPABILITY_MESSAGE}
+                </p>
+              ) : amountReceived && !amountReceived.ok ? (
+                <p className="text-xs text-destructive">{amountReceived.message}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Blank or 0 finishes the bill unpaid.
+                </p>
+              )}
             </div>
             <div>
               <p className="type-label">Outstanding after finalization</p>
-              <p className="type-figure">
-                {formatDashboardMoney(confirmSummary.outstandingAfterFinalizationMinor)}
-              </p>
+              <p className="type-figure">{formatDashboardMoney(outstandingAfterMinor)}</p>
             </div>
           </section>
         ) : null}
@@ -1659,7 +1910,12 @@ export function BuyerBillPopup({
           ) : (
             <Button
               type="button"
-              disabled={viewMode === "pending" || busy || !confirmSummary?.readyToFinalize}
+              disabled={
+                viewMode === "pending" ||
+                busy ||
+                !confirmSummary?.readyToFinalize ||
+                (amountReceived !== null && !amountReceived.ok)
+              }
               onClick={() => void confirmFinalize()}
             >
               {finalizeIntent === "finish_and_print" ? "Confirm Finish + Print" : "Confirm Finish"}
@@ -1736,13 +1992,32 @@ export function BuyerBillPopup({
                   >
                     Change
                   </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="ml-2"
+                    disabled={mutationsBlocked || busy}
+                    onClick={() => void shiftBuyer()}
+                  >
+                    Shift
+                  </Button>
                 </div>
               ) : canManageParties ? (
                 <PartyIdentitySelector
                   kind="buyer"
                   client={identityClient("buyer")}
-                  disabled={mutationsBlocked || !canCreate}
+                  inputRef={buyerInputRef}
+                  disabled={mutationsBlocked || !canCreate || busy}
+                  registrationMode="popup"
                   onCommit={commitBuyer}
+                  onCancelRegistration={() => {
+                    setFocusTarget("farmer");
+                    // Imperative focus: setFocusTarget is a no-op when already "farmer".
+                    // Defer past Radix dialog focus restore on close.
+                    window.setTimeout(() => {
+                      farmerInputRef.current?.focus();
+                    }, 0);
+                  }}
                 />
               ) : (
                 <p className="text-sm text-muted-foreground">
@@ -1797,10 +2072,20 @@ export function BuyerBillPopup({
                 </div>
               ) : canManageParties ? (
                 <PartyIdentitySelector
+                  key={`farmer-seed-${farmerSeedKey}`}
                   kind="farmer"
                   client={identityClient("farmer")}
-                  disabled={mutationsBlocked || !buyer}
+                  disabled={mutationsBlocked}
+                  registrationMode="popup"
+                  inputRef={farmerInputRef}
+                  initialQuery={farmerSeedQuery}
                   onCommit={commitFarmer}
+                  onCancelRegistration={() => {
+                    setFocusTarget("vegetable");
+                    window.setTimeout(() => {
+                      vegetableInputRef.current?.focus();
+                    }, 0);
+                  }}
                 />
               ) : (
                 <p className="text-sm">Farmer selection unavailable.</p>
@@ -1810,6 +2095,7 @@ export function BuyerBillPopup({
                 label="Vegetable"
                 value={vegetable}
                 disabled={mutationsBlocked || !buyer}
+                inputRef={vegetableInputRef}
                 search={searchVegetables}
                 onChange={(value) => {
                   setVegetable(value);
@@ -1817,6 +2103,16 @@ export function BuyerBillPopup({
                   markEntryDirty();
                   if (value) {
                     setFocusTarget("package");
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.repeat) {
+                    event.preventDefault();
+                    return;
+                  }
+                  if (isPlusRecallKey(event.key)) {
+                    event.preventDefault();
+                    handlePlusInVegetable();
                   }
                 }}
               />
@@ -1847,17 +2143,31 @@ export function BuyerBillPopup({
                     Cancel edit
                   </Button>
                 ) : null}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={!recall.vegetableId}
-                  onClick={handlePlusInVegetable}
-                >
-                  Recall vegetable (+)
-                </Button>
               </div>
             </div>
-            <div className="grid grid-cols-6 items-end gap-3">
+            {packageRulesLoadError ||
+            packagesWithRulesLabel ||
+            (vegetable && rulesReadyForVegetable && activeRulesForVegetable.length === 0) ||
+            activeRule ? (
+              <div className="space-y-0.5 text-xs text-muted-foreground">
+                {packageRulesLoadError ? <p>{packageRulesLoadError}</p> : null}
+                {packagesWithRulesLabel ? (
+                  <p data-testid="packages-with-rules-hint">{packagesWithRulesLabel}</p>
+                ) : vegetable && rulesReadyForVegetable && activeRulesForVegetable.length === 0 ? (
+                  <p data-testid="packages-with-rules-hint">
+                    {noPackagingRulesForVegetableMessage(vegetable.shortCode)}
+                  </p>
+                ) : null}
+                {activeRule ? (
+                  <p data-testid="configured-packaging-rule">
+                    Deduction/package: {formatWeightMajor(activeRule.deductionWeightHundredths)} kg
+                    {" · "}
+                    Rent/package: {formatDashboardMoney(activeRule.rentPerPackageMinor)}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="grid grid-cols-3 items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor={`${baseId}-gross`}>Gross kg</Label>
                 <Input
@@ -1922,37 +2232,6 @@ export function BuyerBillPopup({
                   onChange={(event) => {
                     setQuantityText(event.target.value);
                     markEntryDirty();
-                    setRentConfirmPending(false);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.repeat) {
-                      event.preventDefault();
-                      return;
-                    }
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      setFocusTarget("rent");
-                    }
-                  }}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`${baseId}-rent`}>Packaging rent</Label>
-                <Input
-                  id={`${baseId}-rent`}
-                  fieldSize="entry"
-                  ref={rentRef}
-                  value={rentText}
-                  placeholder={
-                    activeRule
-                      ? `Default ${formatMoneyMinor(activeRule.rentPerPackageMinor)}`
-                      : "Configured rent"
-                  }
-                  disabled={mutationsBlocked}
-                  onChange={(event) => {
-                    setRentText(event.target.value);
-                    markEntryDirty();
-                    setRentConfirmPending(false);
                   }}
                   onKeyDown={(event) => {
                     if (event.repeat) {
@@ -1966,22 +2245,7 @@ export function BuyerBillPopup({
                   }}
                 />
               </div>
-              <div className="rounded-md border border-border bg-state-neutral-bg/60 px-2.5 py-0.5 text-sm">
-                <p className="type-label">Net kg (preview)</p>
-                <p className="type-figure">
-                  {linePreview ? formatWeightMajor(linePreview.netWeightHundredths) : "—"}
-                </p>
-              </div>
-              <div className="rounded-md border border-border bg-state-neutral-bg/60 px-2.5 py-0.5 text-sm">
-                <p className="type-label">Line total (preview)</p>
-                <p className="type-figure">
-                  {linePreview ? formatDashboardMoney(linePreview.buyerLineTotalMinor) : "—"}
-                </p>
-              </div>
             </div>
-            {previewMessage ? (
-              <p className="text-xs text-muted-foreground">{previewMessage}</p>
-            ) : null}
           </section>
 
           <section aria-label="Draft lines" className="flex min-h-32 flex-1 flex-col">

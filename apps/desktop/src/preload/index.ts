@@ -402,6 +402,8 @@ export type CatalogPreviewResult =
 contextBridge.exposeInMainWorld("polivoPackageRules", {
   list: (vegetableId: string): Promise<PackageRuleListResult> =>
     ipcRenderer.invoke("packageRules:list", vegetableId),
+  listByPackageType: (packageTypeId: string): Promise<PackageRuleListResult> =>
+    ipcRenderer.invoke("packageRules:listByPackageType", packageTypeId),
   save: (
     vegetableId: string,
     packageTypeId: string,

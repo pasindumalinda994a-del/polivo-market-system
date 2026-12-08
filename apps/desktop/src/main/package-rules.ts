@@ -78,6 +78,29 @@ export async function listVegetablePackageRules(
   }
 }
 
+export async function listPackageTypeVegetableRules(
+  packageTypeId: string,
+): Promise<PackageRuleApiResult<ListVegetablePackageRulesResponse>> {
+  if (!isStaffSignedIn()) {
+    return { ok: false, code: "UNAUTHENTICATED", message: "Staff session required." };
+  }
+  try {
+    const response = await authenticatedHostRequest({
+      method: "GET",
+      path: `/package-types/${packageTypeId}/vegetable-rules`,
+    });
+    if (response.status < 200 || response.status >= 300) {
+      return parseError(response.status, response.bodyText, "Unable to load packaging rules.");
+    }
+    return {
+      ok: true,
+      data: listVegetablePackageRulesResponseSchema.parse(JSON.parse(response.bodyText)),
+    };
+  } catch (error) {
+    return unavailable(error);
+  }
+}
+
 export async function saveVegetablePackageRule(
   vegetableId: string,
   packageTypeId: string,

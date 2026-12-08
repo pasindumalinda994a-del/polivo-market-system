@@ -26,11 +26,17 @@ function SubStep({
   children?: ReactNode;
 }) {
   return (
-    <section className="flex gap-4" aria-label={title}>
+    <section
+      className={cn(
+        "flex gap-3.5 border-t border-border pt-5 first:border-t-0 first:pt-0",
+        state === "upcoming" && "opacity-70",
+      )}
+      aria-label={title}
+    >
       <span
         aria-hidden="true"
         className={cn(
-          "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold",
+          "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold transition-colors",
           state === "done" && "bg-state-success-bg text-state-success",
           state === "current" && "bg-primary text-primary-foreground",
           state === "upcoming" && "bg-state-neutral-bg text-state-neutral",
@@ -38,19 +44,19 @@ function SubStep({
       >
         {state === "done" ? <Check className="h-4 w-4" /> : index}
       </span>
-      <div className="min-w-0 flex-1 space-y-2">
+      <div className="min-w-0 flex-1 space-y-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="text-base font-semibold text-text-primary">{title}</h3>
+          <h3 className="type-card-title">{title}</h3>
           <span
             className={cn(
-              "text-xs font-medium",
+              "type-meta font-medium",
               state === "done" ? "text-state-success" : "text-muted-foreground",
             )}
           >
             {state === "done" ? "Done" : state === "current" ? "Next" : "Later"}
           </span>
         </div>
-        {summary ? <div className="text-sm text-muted-foreground">{summary}</div> : null}
+        {summary ? <div className="text-sm leading-5 text-muted-foreground">{summary}</div> : null}
         {children}
       </div>
     </section>
@@ -162,9 +168,9 @@ export function HostSetupPanel({ onStatus, onContinueToPairing }: HostSetupPanel
   const ownerDone = Boolean(status?.lastOwnerSetup);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-0">
       {error || info ? (
-        <div aria-live="polite" className="space-y-2">
+        <div aria-live="polite" className="mb-5 space-y-2">
           {error ? (
             <Alert variant="destructive">
               <AlertTitle>Host setup failed</AlertTitle>
@@ -193,7 +199,7 @@ export function HostSetupPanel({ onStatus, onContinueToPairing }: HostSetupPanel
       >
         <div className="space-y-2">
           <Label htmlFor="host-db-path">Local database path</Label>
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               id="host-db-path"
               value={databasePath}
@@ -206,7 +212,7 @@ export function HostSetupPanel({ onStatus, onContinueToPairing }: HostSetupPanel
             <Button
               type="button"
               variant="secondary"
-              className="h-11"
+              className="h-11 shrink-0 sm:w-auto"
               disabled={pending}
               onClick={savePath}
             >
@@ -318,7 +324,7 @@ export function HostSetupPanel({ onStatus, onContinueToPairing }: HostSetupPanel
       </SubStep>
 
       {ownerDone && onContinueToPairing ? (
-        <div className="space-y-4 border-t border-border pt-6">
+        <div className="mt-5 space-y-4 border-t border-border pt-5">
           <Alert variant="success">
             <AlertTitle>Host PC is ready</AlertTitle>
             <AlertDescription>Pair this terminal next, then sign in.</AlertDescription>
