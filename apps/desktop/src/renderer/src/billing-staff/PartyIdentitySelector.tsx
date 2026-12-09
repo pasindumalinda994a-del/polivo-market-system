@@ -393,6 +393,7 @@ export function PartyIdentitySelector({
             aria-label="Party not found"
             onEscapeKeyDown={(event) => {
               event.preventDefault();
+              event.stopPropagation();
               cancelRegistration();
             }}
           >

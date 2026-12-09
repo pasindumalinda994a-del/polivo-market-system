@@ -8,10 +8,7 @@ import {
   requireInteger,
   requireString,
 } from "../mapping/errors.js";
-import {
-  moneyMinorFromSqliteInteger,
-  weightHundredthsFromSqliteInteger,
-} from "../numeric.js";
+import { moneyMinorFromSqliteInteger, weightHundredthsFromSqliteInteger } from "../numeric.js";
 import { runInTransaction } from "../transactions.js";
 import { getFarmerBillById } from "./farmer-bills.js";
 import { computeFarmerBillSettlement, computeTraderBillSettlement } from "./payments.js";
@@ -85,9 +82,10 @@ export type BillingStaffRecentLineRecord = {
   weightHundredths: number | null;
   packageCount: number;
   pricePerKgMinor: number | null;
+  packagingRentMinor: number;
   lineTotalMinor: number | null;
   businessDate: string;
-  rentSupported: false;
+  rentSupported: boolean;
 };
 
 export type BillingStaffCardPage<T> = {
@@ -157,13 +155,16 @@ function listIds(
   limit: number,
   offset: number,
 ): string[] {
-  const rows = executor.db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...params, limit + 1, offset) as Array<
-    Record<string, unknown>
-  >;
+  const rows = executor.db
+    .prepare(`${sql} LIMIT ? OFFSET ?`)
+    .all(...params, limit + 1, offset) as Array<Record<string, unknown>>;
   return rows.map((row) => requireString(row["id"], "id"));
 }
 
-function buyerBillSql(paymentPredicate: string, search: string | undefined): { sql: string; params: Array<string | number> } {
+function buyerBillSql(
+  paymentPredicate: string,
+  search: string | undefined,
+): { sql: string; params: Array<string | number> } {
   const params: Array<string | number> = [];
   let where = `
     SELECT tb.id AS id
@@ -183,7 +184,10 @@ function buyerBillSql(paymentPredicate: string, search: string | undefined): { s
   return { sql: where, params };
 }
 
-function farmerBillSql(paymentPredicate: string, search: string | undefined): { sql: string; params: Array<string | number> } {
+function farmerBillSql(
+  paymentPredicate: string,
+  search: string | undefined,
+): { sql: string; params: Array<string | number> } {
   const params: Array<string | number> = [];
   let where = `
     SELECT fb.id AS id
@@ -376,17 +380,21 @@ function loadFarmerOpen(
 ): BillingStaffCardPage<BillingStaffOpenRowRecord> {
   const params: Array<string | number> = [stallId];
   let unpaidWhere = `fb.stall_id = ? AND fb.status = 'finalized' AND fb.payment_status = 'unpaid'`;
-  unpaidWhere = appendSearch(unpaidWhere, params, query.search, ["fb.farmer_short_code", "fb.bill_number"]);
+  unpaidWhere = appendSearch(unpaidWhere, params, query.search, [
+    "fb.farmer_short_code",
+    "fb.bill_number",
+  ]);
   params.push(stallId);
   let unissuedWhere = `
     sl.stall_id = ?
-    AND s.status = 'finalized'
-    AND s.correction_status = 'active'
+    AND ((s.status = 'finalized' AND s.correction_status = 'active') OR s.status = 'draft')
     AND sl.farmer_id IS NOT NULL
     AND fbl.sale_line_id IS NULL
   `;
   unissuedWhere = appendSearch(unissuedWhere, params, query.search, [
     "COALESCE(sl.farmer_short_code, f.short_code)",
+    "COALESCE(tb.bill_number, '')",
+    "COALESCE(s.draft_reference, '')",
     "sl.id",
   ]);
   const rows = executor.db
@@ -401,15 +409,30 @@ function loadFarmerOpen(
          FROM farmer_bills fb
          WHERE ${unpaidWhere}
          UNION ALL
-         SELECT 'unissued_entitlement', sl.id, sl.farmer_id,
-                COALESCE(sl.farmer_short_code, f.short_code),
-                NULL, NULL, s.business_date, COALESCE(s.finalized_at, s.updated_at),
-                sl.farmer_receives_minor
+         SELECT 'unissued_entitlement' AS record_kind,
+                MAX(sl.id) AS record_id,
+                sl.farmer_id AS party_id,
+                MAX(COALESCE(sl.farmer_short_code, f.short_code)) AS short_code,
+                NULL AS bill_number,
+                CASE
+                  WHEN COUNT(*) = 1 THEN 'Unissued · 1 line'
+                  ELSE 'Unissued · ' || COUNT(*) || ' lines'
+                END AS draft_reference,
+                s.business_date AS business_date,
+                MAX(COALESCE(s.finalized_at, s.updated_at)) AS recorded_at,
+                CASE
+                  WHEN SUM(CASE WHEN s.status = 'draft' THEN 1 ELSE 0 END) = 0
+                    THEN COALESCE(SUM(sl.farmer_receives_minor), 0)
+                  ELSE NULL
+                END AS amount_minor
          FROM sale_lines sl
          INNER JOIN sales s ON s.id = sl.sale_id AND s.stall_id = sl.stall_id
          INNER JOIN farmers f ON f.id = sl.farmer_id AND f.stall_id = sl.stall_id
+         LEFT JOIN trader_bills tb
+           ON tb.sale_id = s.id AND tb.stall_id = s.stall_id AND tb.status = 'finalized'
          LEFT JOIN farmer_bill_lines fbl ON fbl.sale_line_id = sl.id AND fbl.stall_id = sl.stall_id
          WHERE ${unissuedWhere}
+         GROUP BY sl.farmer_id, s.business_date
        )
        ORDER BY recorded_at DESC, record_id DESC
        LIMIT ? OFFSET ?`,
@@ -460,7 +483,7 @@ function hydrateOpenPage(
         partyId,
         partyShortCode,
         billNumber: null,
-        draftReference: null,
+        draftReference: optionalString(row.draft_reference, "draft_reference"),
         amountMinor: nullableMoney(row.amount_minor),
         settlementLabel: "unissued_entitlement",
         businessDate,
@@ -483,7 +506,8 @@ function hydrateOpenPage(
       continue;
     }
     const partyIdFromBill = "traderId" in bill ? bill.traderId : bill.farmerId;
-    const shortCodeFromBill = "traderShortCode" in bill ? bill.traderShortCode : bill.farmerShortCode;
+    const shortCodeFromBill =
+      "traderShortCode" in bill ? bill.traderShortCode : bill.farmerShortCode;
     const classified = classifyDashboardBill({
       billId: bill.id,
       partyId: partyIdFromBill,
@@ -531,13 +555,17 @@ function loadRecentLines(
               sl.farmer_id AS farmer_id, COALESCE(sl.farmer_short_code, f.short_code) AS farmer_short_code,
               COALESCE(NULLIF(sl.vegetable_short_code, ''), NULLIF(sl.vegetable_display_name, ''), sl.vegetable_id) AS vegetable_code,
               sl.net_weight_hundredths AS net_weight_hundredths,
-              (
-                SELECT COUNT(*)
-                FROM sale_line_package_weights pw
-                WHERE pw.stall_id = sl.stall_id AND pw.sale_line_id = sl.id
+              MAX(
+                COALESCE(sl.package_quantity, 1),
+                (
+                  SELECT COUNT(*)
+                  FROM sale_line_package_weights pw
+                  WHERE pw.stall_id = sl.stall_id AND pw.sale_line_id = sl.id
+                )
               ) AS package_count,
               sl.unit_price_per_kg_minor AS price_per_kg_minor,
-              sl.line_sale_amount_minor AS line_total_minor,
+              COALESCE(sl.packaging_rent_minor, 0) AS packaging_rent_minor,
+              COALESCE(sl.trader_pays_minor, sl.line_sale_amount_minor) AS line_total_minor,
               s.business_date AS business_date
        FROM sale_lines sl
        INNER JOIN sales s ON s.id = sl.sale_id AND s.stall_id = sl.stall_id
@@ -568,15 +596,19 @@ function loadRecentLines(
       weightHundredths: nullableWeight(row["net_weight_hundredths"]),
       packageCount: requireInteger(row["package_count"], "package_count"),
       pricePerKgMinor: nullableMoney(row["price_per_kg_minor"]),
+      packagingRentMinor: nullableMoney(row["packaging_rent_minor"]) ?? 0,
       lineTotalMinor: nullableMoney(row["line_total_minor"]),
       businessDate: requireCalendarDate(row["business_date"], "business_date"),
-      rentSupported: false,
+      rentSupported: true,
     })),
     nextCursor: rows.length > limit ? String(offset + limit) : null,
   };
 }
 
-function readDashboard(executor: DbExecutor, input: LoadBillingStaffDashboardInput): BillingStaffDashboardRecord {
+function readDashboard(
+  executor: DbExecutor,
+  input: LoadBillingStaffDashboardInput,
+): BillingStaffDashboardRecord {
   const stallId = input.stallId;
   const limit = input.limit;
   return {

@@ -13,6 +13,7 @@ import {
 } from "@polivo/contracts";
 import {
   getIdempotencyRecord,
+  listFarmerPendingDraftLines,
   listFarmerSaleLines,
   listFinalizedFarmerBills,
   summarizeFarmerSales,
@@ -21,6 +22,7 @@ import type { FastifyInstance } from "fastify";
 
 import {
   buildFarmerBillPreview,
+  calculateDraftFarmerSaleLines,
   loadFinalizedFarmerBillDto,
   runIssueFarmerBillCommand,
 } from "../commands/farmer-bill-commands.js";
@@ -176,12 +178,45 @@ export function registerFarmerBillingRoutes(app: FastifyInstance, deps: ServiceD
       limit: query.limit,
       offset,
     });
-    const nextOffset = offset + listed.items.length;
-    const body = listFarmerSalesResponseSchema.parse({
-      summary,
-      items: listed.items.map((item) => ({
+    const draftCalculatedRows =
+      query.inclusionStatus === "billed"
+        ? []
+        : calculateDraftFarmerSaleLines(
+            database,
+            binding.stallId,
+            query.farmerId,
+            listFarmerPendingDraftLines(database, {
+              stallId: binding.stallId,
+              farmerId: query.farmerId,
+              businessDateFrom: query.businessDateFrom,
+              businessDateTo: query.businessDateTo,
+              vegetableId: query.vegetableId,
+              traderId: query.traderId,
+            }),
+          );
+    const mergedSummary = {
+      ...summary,
+      matchingLineCount: summary.matchingLineCount + draftCalculatedRows.length,
+      unbilledLineCount: summary.unbilledLineCount + draftCalculatedRows.length,
+      totalNetWeightHundredths:
+        summary.totalNetWeightHundredths +
+        draftCalculatedRows.reduce((sum, row) => sum + row.netWeightHundredths, 0),
+      totalSaleAmountMinor:
+        summary.totalSaleAmountMinor +
+        draftCalculatedRows.reduce((sum, row) => sum + row.saleAmountMinor, 0),
+      totalCommissionMinor:
+        summary.totalCommissionMinor +
+        draftCalculatedRows.reduce((sum, row) => sum + row.commissionAmountMinor, 0),
+      totalFarmerReceivesMinor:
+        summary.totalFarmerReceivesMinor +
+        draftCalculatedRows.reduce((sum, row) => sum + row.farmerReceivesMinor, 0),
+    };
+    const mergedItems = [
+      ...listed.items.map((item) => ({
         saleLineId: item.saleLineId,
         saleId: item.saleId,
+        sourceStatus: item.sourceStatus ?? ("finalized" as const),
+        draftReference: item.draftReference ?? null,
         traderBillId: item.traderBillId,
         traderBillNumber: item.traderBillNumber,
         traderId: item.traderId,
@@ -200,6 +235,37 @@ export function registerFarmerBillingRoutes(app: FastifyInstance, deps: ServiceD
         farmerBillId: item.farmerBillId,
         farmerBillNumber: item.farmerBillNumber,
       })),
+      ...(offset === 0
+        ? draftCalculatedRows.map((item) => ({
+            saleLineId: item.saleLineId,
+            saleId: item.saleId,
+            sourceStatus: "draft" as const,
+            draftReference: item.draftReference,
+            traderBillId: null,
+            traderBillNumber: null,
+            traderId: item.traderId,
+            traderDisplayName: item.traderDisplayName,
+            businessDate: item.businessDate,
+            vegetableId: item.vegetableId,
+            vegetableCode: item.vegetableCode,
+            vegetableDisplayName: item.vegetableDisplayName,
+            packageCount: item.packageCount,
+            netWeightHundredths: item.netWeightHundredths,
+            unitPricePerKgMinor: item.unitPricePerKgMinor,
+            saleAmountMinor: item.saleAmountMinor,
+            commissionAmountMinor: item.commissionAmountMinor,
+            farmerReceivesMinor: item.farmerReceivesMinor,
+            inclusionStatus: "unbilled" as const,
+            farmerBillId: null,
+            farmerBillNumber: null,
+          }))
+        : []),
+    ];
+    const nextOffset = offset + listed.items.length;
+    const body = listFarmerSalesResponseSchema.parse({
+      summary: mergedSummary,
+      items: mergedItems,
+      pendingDraftLines: [],
       nextCursor: nextOffset < listed.totalCount ? String(nextOffset) : null,
     });
     return reply.status(200).header("x-request-id", requestId).send(body);
@@ -341,18 +407,18 @@ export function registerFarmerBillingRoutes(app: FastifyInstance, deps: ServiceD
     if (authMaterial instanceof AppError) {
       throw authMaterial;
     }
+    const billId = parseWithSchema(opaqueIdSchema, (request.params as { id?: string }).id, "id");
     authorizeAnyBillRead(deps, {
       requestId,
       deviceProof: authMaterial.deviceProof,
       sessionSecret: authMaterial.sessionSecret!,
       method: "GET",
-      path: "/farmer-bills/:id",
+      path: `/farmer-bills/${billId}`,
     });
     const binding = resolveBoundStall(database);
     if (binding instanceof AppError) {
       throw binding;
     }
-    const billId = parseWithSchema(opaqueIdSchema, (request.params as { id?: string }).id, "id");
     const bill = loadFinalizedFarmerBillDto(database, binding.stallId, billId);
     if (bill === null) {
       throw notFoundError("Farmer bill not found.");

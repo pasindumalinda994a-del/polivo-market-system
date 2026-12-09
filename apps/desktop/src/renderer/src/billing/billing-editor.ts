@@ -182,6 +182,8 @@ export function buildLineInput(line: EditorLine): LineBuildResult {
       vegetableId: line.vegetable.id,
       packageTypeId: line.packageType.id,
       unitPricePerKgMinor,
+      rentPerPackageMinor: 0,
+      manRentMinor: 0,
       weights,
     },
   };

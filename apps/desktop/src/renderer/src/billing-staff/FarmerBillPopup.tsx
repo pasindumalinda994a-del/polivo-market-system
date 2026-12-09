@@ -361,19 +361,7 @@ export function FarmerBillPopup({
     }
     const data = result.data as ListFarmerSalesResponse;
     setRows(data.items);
-    setSelectedIds((previous) => {
-      const visible = new Set(data.items.map((row) => row.saleLineId));
-      const next = new Set<string>();
-      for (const id of previous) {
-        if (visible.has(id)) {
-          next.add(id);
-        }
-      }
-      if (context.saleLineId && visible.has(context.saleLineId)) {
-        next.add(context.saleLineId);
-      }
-      return next;
-    });
+    setSelectedIds(selectUnbilledLineIds(data.items));
     setPreview(null);
     setConfirmSummary(null);
     setFocusIndex(0);
@@ -1249,6 +1237,13 @@ export function FarmerBillPopup({
                   rows.map((row, index) => {
                     const checked = selectedIds.has(row.saleLineId);
                     const focused = index === focusIndex;
+                    const sourceBillLabel =
+                      row.traderBillNumber ??
+                      (row.draftReference
+                        ? `${row.draftReference} (Draft)`
+                        : row.sourceStatus === "draft"
+                          ? "Draft"
+                          : "—");
                     return (
                       <TableRow
                         key={row.saleLineId}
@@ -1284,7 +1279,7 @@ export function FarmerBillPopup({
                         <TableCell className="text-right tabular-nums">
                           {row.packageCount}
                         </TableCell>
-                        <TableCell>{row.traderBillNumber ?? "—"}</TableCell>
+                        <TableCell>{sourceBillLabel}</TableCell>
                         <TableCell>{row.businessDate}</TableCell>
                         <TableCell className="text-right tabular-nums">
                           {formatMoneyMinor(row.commissionAmountMinor)}
@@ -1320,10 +1315,16 @@ export function FarmerBillPopup({
                 {selectedRows.length === 0
                   ? "No lines selected."
                   : selectedRows
-                      .map(
-                        (row) =>
-                          `${row.traderBillNumber ?? "—"} · ${row.vegetableCode} · ${row.businessDate} · ${formatMoneyMinor(row.farmerReceivesMinor)}`,
-                      )
+                      .map((row) => {
+                        const billLabel =
+                          row.traderBillNumber ??
+                          (row.draftReference
+                            ? `${row.draftReference} (Draft)`
+                            : row.sourceStatus === "draft"
+                              ? "Draft"
+                              : "—");
+                        return `${billLabel} · ${row.vegetableCode} · ${row.businessDate} · ${formatMoneyMinor(row.farmerReceivesMinor)}`;
+                      })
                       .join(" | ")}
               </AlertDescription>
             </Alert>

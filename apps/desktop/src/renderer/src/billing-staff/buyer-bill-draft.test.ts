@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  TEMPORARY_DRAFT_BLOCKED_MESSAGE,
   UNSAVED_DRAFT_REFERENCE_LABEL,
+  acceptedLineFromSaleDraftLine,
   activePackageTypeIdsFromRules,
   buildBuyerBillLine,
+  draftHasTemporaryParty,
   filterPackagesByActiveRules,
   isTemporaryParty,
   missingPackagingRuleMessage,
   noPackagingRulesForVegetableMessage,
   packagingRulesLoadFailedMessage,
+  parseManRentInput,
   pickOpenWorkingDraft,
+  resolveBuyerBillCloseAction,
   resolveDraftReferenceLabel,
   summarizeBuyerBillLines,
   toSaleDraftLines,
@@ -47,10 +50,66 @@ describe("buyer-bill-draft", () => {
     expect(built.saleLine.weights.rows[0]?.grossWeightHundredths).toBe(2500);
   });
 
-  it("blocks temporary parties from draft linkage", () => {
+  it("detects temporary buyer or line farmer for finalize gating", () => {
     expect(isTemporaryParty({ registrationClassification: "temporary" })).toBe(true);
     expect(isTemporaryParty({ registrationClassification: "permanent" })).toBe(false);
-    expect(TEMPORARY_DRAFT_BLOCKED_MESSAGE).toMatch(/Temporary parties cannot be linked/);
+    expect(draftHasTemporaryParty({ registrationClassification: "temporary" }, [])).toBe(true);
+    expect(draftHasTemporaryParty({ registrationClassification: "permanent" }, [])).toBe(false);
+    const permanentLine = {
+      lineId: "line-1",
+      farmerId: "farmer-1",
+      farmerShortCode: "SU",
+      farmerDisplayName: "Sunil",
+      farmerRegistrationClassification: "permanent" as const,
+      vegetableId: "veg-1",
+      vegetableShortCode: "CARROT",
+      vegetableDisplayName: "Carrot",
+      packageTypeId: "pkg-1",
+      packageTypeShortCode: "BAG",
+      packageTypeDisplayName: "Bag",
+      packageQuantity: 1,
+      grossWeightHundredths: 1000,
+      packagingWeightHundredths: 0,
+      netWeightHundredths: 1000,
+      unitPricePerKgMinor: 20_000,
+      rentPerPackageMinor: 0,
+      totalPackagingRentMinor: 0,
+      vegetableValueMinor: 200_000,
+      buyerLineTotalMinor: 200_000,
+    };
+    expect(
+      draftHasTemporaryParty({ registrationClassification: "permanent" }, [permanentLine]),
+    ).toBe(false);
+    expect(
+      draftHasTemporaryParty({ registrationClassification: "permanent" }, [
+        { ...permanentLine, farmerRegistrationClassification: "temporary" },
+      ]),
+    ).toBe(true);
+  });
+
+  it("preserves farmer classification on accepted temporary lines", () => {
+    const built = buildBuyerBillLine({
+      farmerId: "farmer-temp",
+      farmerShortCode: "fg.",
+      farmerDisplayName: "fg.",
+      farmerRegistrationClassification: "temporary",
+      vegetableId: "veg-1",
+      vegetableShortCode: "CARROT",
+      vegetableDisplayName: "Carrot",
+      packageTypeId: "pkg-1",
+      packageTypeShortCode: "BAG",
+      packageTypeDisplayName: "Bag",
+      quantityText: "1",
+      grossWeightText: "10",
+      unitPriceText: "100",
+      deductionPerPackageHundredths: 0,
+      configuredRentPerPackageMinor: 0,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) {
+      return;
+    }
+    expect(built.line.farmerRegistrationClassification).toBe("temporary");
   });
 
   it("names the vegetable and package and points at F5 Save rule when a packaging rule is missing", () => {
@@ -214,5 +273,232 @@ describe("buyer-bill-draft", () => {
       )?.id,
     ).toBe("empty-b");
     expect(pickOpenWorkingDraft([], "2026-12-08")).toBeNull();
+  });
+
+  it("decides F10 / Back close action across blank, unchanged, buyer-only, and dirty states", () => {
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: true,
+        loading: false,
+        dirty: false,
+        entryDirty: false,
+        saleId: null,
+        lineCount: 0,
+      }),
+    ).toBe("noop");
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: true,
+        dirty: false,
+        entryDirty: false,
+        saleId: "sale-1",
+        lineCount: 0,
+      }),
+    ).toBe("noop");
+    // Fresh blank popup: close directly without error or save.
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: false,
+        entryDirty: false,
+        saleId: null,
+        lineCount: 0,
+      }),
+    ).toBe("close_directly");
+    // Reopened existing draft with no changes: close directly without redundant PUT.
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: false,
+        entryDirty: false,
+        saleId: "sale-1",
+        lineCount: 2,
+      }),
+    ).toBe("close_directly");
+    // Buyer picked, zero lines, no saved draft yet: close directly (no empty 0-line draft).
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: true,
+        entryDirty: false,
+        saleId: null,
+        lineCount: 0,
+      }),
+    ).toBe("close_directly");
+    // In-progress line input: route through save validation so input is not silently discarded.
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: false,
+        entryDirty: true,
+        saleId: null,
+        lineCount: 0,
+      }),
+    ).toBe("save_and_close");
+    // Existing draft modified (e.g. buyer cleared or lines edited): validate and save.
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: true,
+        entryDirty: false,
+        saleId: "sale-1",
+        lineCount: 0,
+      }),
+    ).toBe("save_and_close");
+    // Unsaved accepted lines: save durably before closing.
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: true,
+        entryDirty: false,
+        saleId: null,
+        lineCount: 1,
+      }),
+    ).toBe("save_and_close");
+  });
+
+  it("parses bill-level man rent input and subtracts it from net buyer total", () => {
+    expect(parseManRentInput("")).toEqual({ ok: true, amountMinor: 0 });
+    expect(parseManRentInput("  ")).toEqual({ ok: true, amountMinor: 0 });
+    expect(parseManRentInput("150")).toEqual({ ok: true, amountMinor: 15_000 });
+    expect(parseManRentInput("150.50")).toEqual({ ok: true, amountMinor: 15_050 });
+    expect(parseManRentInput("-10").ok).toBe(false);
+    expect(parseManRentInput("abc").ok).toBe(false);
+
+    const line = buildBuyerBillLine({
+      lineId: "line-mr",
+      farmerId: "f1",
+      farmerShortCode: "F1",
+      farmerDisplayName: "Farmer One",
+      vegetableId: "v1",
+      vegetableShortCode: "V1",
+      vegetableDisplayName: "Carrot",
+      packageTypeId: "p1",
+      packageTypeShortCode: "BG",
+      packageTypeDisplayName: "Bag",
+      quantityText: "1",
+      grossWeightText: "10",
+      unitPriceText: "100",
+      manRentText: "150",
+      deductionPerPackageHundredths: 0,
+      configuredRentPerPackageMinor: 0,
+    });
+    expect(line.ok).toBe(true);
+    if (!line.ok) {
+      return;
+    }
+    expect(line.line.manRentMinor).toBe(15_000);
+    expect(line.line.buyerLineTotalMinor).toBe(85_000);
+    const summary = summarizeBuyerBillLines([line.line]);
+    expect(summary.vegetableSubtotalMinor).toBe(100_000);
+    expect(summary.manRentMinor).toBe(15_000);
+    expect(summary.netBuyerTotalMinor).toBe(85_000);
+
+    const tooHigh = buildBuyerBillLine({
+      lineId: "line-mr-high",
+      farmerId: "f1",
+      farmerShortCode: "F1",
+      farmerDisplayName: "Farmer One",
+      vegetableId: "v1",
+      vegetableShortCode: "V1",
+      vegetableDisplayName: "Carrot",
+      packageTypeId: "p1",
+      packageTypeShortCode: "BG",
+      packageTypeDisplayName: "Bag",
+      quantityText: "1",
+      grossWeightText: "10",
+      unitPriceText: "100",
+      manRentText: "1500",
+      deductionPerPackageHundredths: 0,
+      configuredRentPerPackageMinor: 0,
+    });
+    expect(tooHigh.ok).toBe(false);
+  });
+
+  it("preserves packageQuantity, packaging rent, man rent, and netBuyerTotalMinor across draft reopen round-trip", () => {
+    const built = buildBuyerBillLine({
+      lineId: "line-pkg-rent",
+      farmerId: "f1",
+      farmerShortCode: "F1",
+      farmerDisplayName: "Farmer One",
+      vegetableId: "v1",
+      vegetableShortCode: "V1",
+      vegetableDisplayName: "Tomato",
+      packageTypeId: "p1",
+      packageTypeShortCode: "BX",
+      packageTypeDisplayName: "Tomato Box",
+      quantityText: "3",
+      grossWeightText: "75",
+      unitPriceText: "100",
+      manRentText: "100",
+      deductionPerPackageHundredths: 400,
+      configuredRentPerPackageMinor: 18_000,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) {
+      return;
+    }
+    // 75 - 12 = 63 kg * 100 = 630,000; pkg rent = 3 * 18,000 = 54,000; man rent = 10,000 -> 674,000.
+    expect(built.line.packageQuantity).toBe(3);
+    expect(built.line.netWeightHundredths).toBe(6_300);
+    expect(built.line.vegetableValueMinor).toBe(630_000);
+    expect(built.line.totalPackagingRentMinor).toBe(54_000);
+    expect(built.line.manRentMinor).toBe(10_000);
+    expect(built.line.buyerLineTotalMinor).toBe(674_000);
+
+    const summaryBefore = summarizeBuyerBillLines([built.line]);
+    expect(summaryBefore.packageCount).toBe(3);
+    expect(summaryBefore.packagingRentMinor).toBe(54_000);
+    expect(summaryBefore.manRentMinor).toBe(10_000);
+    expect(summaryBefore.netBuyerTotalMinor).toBe(674_000);
+
+    const [payload] = toSaleDraftLines([built.line]);
+    expect(payload?.packageQuantity).toBe(3);
+    expect(payload?.rentPerPackageMinor).toBe(18_000);
+
+    // Simulate GET /sales/drafts/:id reopen from stall-service.
+    const reopened = acceptedLineFromSaleDraftLine(
+      {
+        lineId: built.line.lineId,
+        lineOrder: 1,
+        farmerId: built.line.farmerId,
+        vegetableId: built.line.vegetableId,
+        packageTypeId: built.line.packageTypeId,
+        unitPricePerKgMinor: built.line.unitPricePerKgMinor,
+        packagingWeightHundredths: built.line.packagingWeightHundredths,
+        packageQuantity: 3,
+        rentPerPackageMinor: 18_000,
+        packagingRentMinor: 54_000,
+        manRentMinor: 10_000,
+        weights: [{ rowKey: "w0", grossWeightHundredths: 7_500 }],
+        notes: null,
+      },
+      {
+        farmerShortCode: "F1",
+        farmerDisplayName: "Farmer One",
+        vegetableShortCode: "V1",
+        vegetableDisplayName: "Tomato",
+        packageTypeShortCode: "BX",
+        packageTypeDisplayName: "Tomato Box",
+      },
+    );
+    expect(reopened.packageQuantity).toBe(3);
+    expect(reopened.netWeightHundredths).toBe(6_300);
+    expect(reopened.rentPerPackageMinor).toBe(18_000);
+    expect(reopened.totalPackagingRentMinor).toBe(54_000);
+    expect(reopened.manRentMinor).toBe(10_000);
+    expect(reopened.buyerLineTotalMinor).toBe(674_000);
+
+    const summaryAfter = summarizeBuyerBillLines([reopened]);
+    expect(summaryAfter.packageCount).toBe(3);
+    expect(summaryAfter.packagingRentMinor).toBe(54_000);
+    expect(summaryAfter.netBuyerTotalMinor).toBe(674_000);
   });
 });

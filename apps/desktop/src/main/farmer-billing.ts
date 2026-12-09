@@ -102,6 +102,7 @@ export async function listFarmerSales(input: {
             totalFarmerReceivesMinor: 0,
           },
           items: [],
+          pendingDraftLines: [],
           nextCursor: null,
         },
         stale: true,
@@ -110,9 +111,18 @@ export async function listFarmerSales(input: {
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to list farmer sales.");
     }
+    const parsed = listFarmerSalesResponseSchema.safeParse(JSON.parse(response.bodyText));
+    if (!parsed.success) {
+      return {
+        ok: false,
+        code: "CONTRACT_MISMATCH",
+        message:
+          "Farmer sales response did not match the desktop contract. Restart Desktop and stall-service so both use the latest build.",
+      };
+    }
     return {
       ok: true,
-      data: listFarmerSalesResponseSchema.parse(JSON.parse(response.bodyText)),
+      data: parsed.data,
     };
   } catch (error) {
     return {

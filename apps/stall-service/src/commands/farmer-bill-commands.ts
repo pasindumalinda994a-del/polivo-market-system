@@ -18,13 +18,18 @@ import {
 import {
   allocateNextBillSequence,
   ensureBillSequencesForStall,
+  ensurePartyAccount,
   findOriginalFarmerBillInclusion,
-  getFarmerBillById,
   getFarmerById,
+  getFarmerBillById,
+  getPartyAccount,
   getStallPrintIdentity,
   insertFinalizedFarmerBill,
+  loadDraftFarmerSaleLinesByIds,
   loadEligibleFarmerSaleLinesByIds,
+  snapshotFarmerBilledDraftLine,
   type FarmerBillDetailRecord,
+  type FarmerPendingDraftLineQueryRow,
   type FarmerSaleLineQueryRow,
   type TxHandle,
 } from "@polivo/db-local";
@@ -32,11 +37,13 @@ import {
   DomainError,
   aggregateFarmerBillSourceLines,
   buildFarmerBillSelectionFingerprintMaterial,
+  calculateSaleBillWithPolicy,
   formatBillNumber,
 } from "@polivo/domain";
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
+import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
 import {
   runIdempotentCommand,
@@ -44,7 +51,7 @@ import {
   type CommandDefinition,
   type CommandDeps,
 } from "./command-runner.js";
-import { BILLS_FINALIZE_CAPABILITY } from "./sale-commands.js";
+import { BILLS_FINALIZE_CAPABILITY, loadActiveDomainCommissionPolicy } from "./sale-commands.js";
 
 function mapDomainError(error: unknown): never {
   if (error instanceof DomainError) {
@@ -63,10 +70,109 @@ function hashFingerprint(material: string): string {
   return createHash("sha256").update(material, "utf8").digest("hex");
 }
 
-function toPreviewLine(row: FarmerSaleLineQueryRow) {
+type ResolvedFarmerSaleLineRow = FarmerSaleLineQueryRow & {
+  sourceStatus: "finalized" | "draft";
+  draftReference: string | null;
+  grossWeightHundredths?: number;
+  traderPaysMinor?: number;
+};
+
+export function calculateDraftFarmerSaleLines(
+  database: { db: import("@polivo/db-local").LocalDatabase["db"] } | TxHandle,
+  stallId: string,
+  farmerId: string,
+  draftLines: readonly FarmerPendingDraftLineQueryRow[],
+  options?: { requirePolicy?: boolean },
+): ResolvedFarmerSaleLineRow[] {
+  if (draftLines.length === 0) {
+    return [];
+  }
+  const policy = loadActiveDomainCommissionPolicy(database, stallId);
+  if (policy === null) {
+    if (options?.requirePolicy) {
+      throw conflictError("No active commission policy is available to calculate draft lines.");
+    }
+    return [];
+  }
+
+  const resolved: ResolvedFarmerSaleLineRow[] = [];
+  for (const draft of draftLines) {
+    if (draft.packageTypeId === null || draft.weights.length === 0) {
+      continue;
+    }
+    let calculatedBill;
+    try {
+      calculatedBill = calculateSaleBillWithPolicy(policy, [
+        {
+          lineId: draft.saleLineId,
+          farmerId,
+          vegetableId: draft.vegetableId,
+          packageTypeId: draft.packageTypeId,
+          unitPricePerKgMinor: draft.unitPricePerKgMinor,
+          notes: draft.notes,
+          weights: {
+            rows: draft.weights.map((weight) => ({
+              rowKey: weight.rowKey,
+              packageTypeId: weight.packageTypeId ?? undefined,
+              grossWeightHundredths: weight.grossWeightHundredths,
+            })),
+            packagingWeightHundredths: draft.packagingWeightHundredths,
+          },
+        },
+      ]);
+    } catch (error) {
+      if (options?.requirePolicy) {
+        mapDomainError(error);
+      }
+      continue;
+    }
+    const line = calculatedBill.lines[0];
+    if (line === undefined) {
+      continue;
+    }
+    resolved.push({
+      saleLineId: draft.saleLineId,
+      saleId: draft.saleId,
+      sourceStatus: "draft",
+      draftReference: draft.draftReference,
+      traderBillId: null,
+      traderBillNumber: null,
+      traderId: draft.traderId,
+      traderDisplayName: draft.traderDisplayName,
+      businessDate: draft.businessDate,
+      vegetableId: draft.vegetableId,
+      vegetableCode: draft.vegetableCode,
+      vegetableDisplayName: draft.vegetableDisplayName,
+      packageCount: draft.packageCount,
+      netWeightHundredths: line.netWeightHundredths,
+      unitPricePerKgMinor: draft.unitPricePerKgMinor,
+      saleAmountMinor: line.saleAmountMinor,
+      commissionAmountMinor: line.commission.commissionMinor,
+      farmerReceivesMinor: line.farmerReceivesBeforeDeductionsMinor,
+      inclusionStatus: "unbilled",
+      farmerBillId: null,
+      farmerBillNumber: null,
+      commissionPolicyId: line.commission.policyId,
+      commissionVersionId: line.commission.versionId,
+      commissionBandId: line.commission.bandId,
+      appliedCommissionRatePerKgMinor: line.commission.appliedRatePerKgMinor,
+      salePostingId: null,
+      packageTypeId: draft.packageTypeId,
+      packageTypeCode: draft.packageTypeCode,
+      packageTypeDisplayName: draft.packageTypeDisplayName,
+      grossWeightHundredths: line.grossWeightHundredths,
+      traderPaysMinor: line.traderPaysMinor,
+    });
+  }
+  return resolved;
+}
+
+function toPreviewLine(row: ResolvedFarmerSaleLineRow) {
   return {
     saleLineId: row.saleLineId,
     saleId: row.saleId,
+    sourceStatus: row.sourceStatus,
+    draftReference: row.draftReference,
     traderBillId: row.traderBillId,
     traderBillNumber: row.traderBillNumber,
     businessDate: row.businessDate,
@@ -142,18 +248,40 @@ function resolveSelection(
   stallId: string,
   farmerId: string,
   sourceLineIds: readonly string[],
-): FarmerSaleLineQueryRow[] {
-  const rows = loadEligibleFarmerSaleLinesByIds(database, {
+): ResolvedFarmerSaleLineRow[] {
+  const finalizedRows: ResolvedFarmerSaleLineRow[] = loadEligibleFarmerSaleLinesByIds(database, {
     stallId,
     farmerId,
     saleLineIds: sourceLineIds,
-  });
+  }).map((row) => ({
+    ...row,
+    sourceStatus: "finalized" as const,
+    draftReference: null,
+  }));
 
+  const foundFinalized = new Set(finalizedRows.map((row) => row.saleLineId));
+  const remainingIds = sourceLineIds.filter((id) => !foundFinalized.has(id));
+  const draftRows =
+    remainingIds.length > 0
+      ? calculateDraftFarmerSaleLines(
+          database,
+          stallId,
+          farmerId,
+          loadDraftFarmerSaleLinesByIds(database, {
+            stallId,
+            farmerId,
+            saleLineIds: remainingIds,
+          }),
+          { requirePolicy: true },
+        )
+      : [];
+
+  const rows: ResolvedFarmerSaleLineRow[] = [...finalizedRows, ...draftRows];
   if (rows.length !== sourceLineIds.length) {
     const found = new Set(rows.map((row) => row.saleLineId));
     const missing = sourceLineIds.filter((id) => !found.has(id));
     throw conflictError(
-      `One or more selected sale lines are missing, not finalized, or not owned by this farmer: ${missing.join(", ")}`,
+      `One or more selected sale lines are missing, already billed, or not owned by this farmer: ${missing.join(", ")}`,
     );
   }
 
@@ -173,7 +301,7 @@ function buildPreviewFromRows(args: {
   farmerShortCode: string;
   farmerDisplayName: string;
   businessDate: string;
-  rows: FarmerSaleLineQueryRow[];
+  rows: ResolvedFarmerSaleLineRow[];
 }): FarmerBillPreviewResponse {
   let aggregation;
   try {
@@ -286,6 +414,81 @@ function executeIssueFarmerBill(
   const billNumber = formatBillNumber("farmer", sequence);
   const now = deps.now();
   const billId = deps.createId();
+
+  const draftRows = rows.filter((row) => row.sourceStatus === "draft");
+  if (draftRows.length > 0) {
+    if (!farmer.isActive) {
+      throw conflictError("Farmer is inactive and cannot issue a bill from draft lines.");
+    }
+    const account = getPartyAccount(tx, context.stallId, "farmer", farmer.id);
+    if (account === null || account.openingStatus === "not_opened") {
+      throw conflictError("Farmer account is not ready for operational posting.");
+    }
+    ensurePartyAccount(tx, {
+      id: deps.createId(),
+      stallId: context.stallId,
+      partyKind: "farmer",
+      partyId: farmer.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const draftTotalFarmerReceivesMinor = draftRows.reduce(
+      (sum, row) => sum + row.farmerReceivesMinor,
+      0,
+    );
+    const earlyPostingId = deps.createId();
+    if (draftTotalFarmerReceivesMinor > 0) {
+      postLedgerEntries(tx, {
+        postingId: earlyPostingId,
+        stallId: context.stallId,
+        sourceType: "farmer_bill",
+        sourceId: billId,
+        financialEventType: "farmer_bill_draft_lines_posted",
+        eventSequence: 1,
+        businessDate,
+        recordedAt: now,
+        actorStaffId: context.actorRef,
+        description: `Farmer bill ${billNumber} (early draft lines)`,
+        currency: "LKR",
+        entries: [
+          {
+            entryId: deps.createId(),
+            partyKind: "farmer",
+            partyId: farmer.id,
+            amountMinor: draftTotalFarmerReceivesMinor,
+          },
+        ],
+      });
+    }
+    for (const row of draftRows) {
+      snapshotFarmerBilledDraftLine(tx, {
+        stallId: context.stallId,
+        saleId: row.saleId,
+        lineId: row.saleLineId,
+        farmerId: farmer.id,
+        farmerShortCode: farmer.shortCode,
+        farmerDisplayName: farmer.displayName,
+        vegetableShortCode: row.vegetableCode,
+        vegetableDisplayName: row.vegetableDisplayName,
+        packageTypeId: row.packageTypeId!,
+        packageTypeShortCode: row.packageTypeCode ?? "",
+        packageTypeDisplayName: row.packageTypeDisplayName ?? "",
+        grossWeightHundredths: row.grossWeightHundredths ?? row.netWeightHundredths,
+        netWeightHundredths: row.netWeightHundredths,
+        lineSaleAmountMinor: row.saleAmountMinor,
+        appliedCommissionRatePerKgMinor: row.appliedCommissionRatePerKgMinor ?? 0,
+        appliedCommissionAmountMinor: row.commissionAmountMinor,
+        commissionPolicyId: row.commissionPolicyId!,
+        commissionVersionId: row.commissionVersionId!,
+        commissionBandId: row.commissionBandId!,
+        traderPaysMinor: row.traderPaysMinor ?? row.saleAmountMinor,
+        farmerReceivesMinor: row.farmerReceivesMinor,
+      });
+      if (draftTotalFarmerReceivesMinor > 0) {
+        row.salePostingId = earlyPostingId;
+      }
+    }
+  }
 
   const coveredDates = rows.map((row) => row.businessDate).sort();
   const coveredBusinessDateFrom = coveredDates[0]!;

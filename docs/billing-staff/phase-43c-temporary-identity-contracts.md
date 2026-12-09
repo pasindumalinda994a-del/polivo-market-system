@@ -28,7 +28,7 @@ A code that does not end in exactly one trailing dot is rejected. A normalized k
 
 ## Billing
 
-A temporary id is rejected with `TEMPORARY_PARTY` before a sale, sale correction, payment, farmer-bill preview, farmer-bill issue, or opening-balance write. Statement reads may still resolve the id. End-to-end temporary billing is not part of this phase.
+A temporary id may be linked to a non-posting sale draft. It is rejected with `TEMPORARY_PARTY` before sale finalization, sale correction, payment, farmer-bill preview, farmer-bill issue, or opening-balance write. Statement reads may still resolve the id. End-to-end temporary posting is not part of this phase.
 
 ## Promotion
 

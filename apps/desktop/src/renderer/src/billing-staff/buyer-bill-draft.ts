@@ -17,6 +17,8 @@ export type BuyerBillAcceptedLine = {
   farmerId: string;
   farmerShortCode: string;
   farmerDisplayName: string;
+  /** Preserved for finalize gating and line edit; omit when identity lookup failed. */
+  farmerRegistrationClassification?: "permanent" | "temporary";
   vegetableId: string;
   vegetableShortCode: string;
   vegetableDisplayName: string;
@@ -31,6 +33,8 @@ export type BuyerBillAcceptedLine = {
   /** Preview-only rent used for Layout B summary; not posted while Decision 02 is open. */
   rentPerPackageMinor: number;
   totalPackagingRentMinor: number;
+  /** Per-line man rent deduction (minor units >= 0). Reduces buyer payable only. */
+  manRentMinor: number;
   vegetableValueMinor: number;
   buyerLineTotalMinor: number;
 };
@@ -40,6 +44,7 @@ export type BuyerBillLineDraftInput = {
   farmerId: string;
   farmerShortCode: string;
   farmerDisplayName: string;
+  farmerRegistrationClassification?: "permanent" | "temporary";
   vegetableId: string;
   vegetableShortCode: string;
   vegetableDisplayName: string;
@@ -49,6 +54,7 @@ export type BuyerBillLineDraftInput = {
   quantityText: string;
   grossWeightText: string;
   unitPriceText: string;
+  manRentText?: string;
   deductionPerPackageHundredths: number;
   /** F5 vegetable×package rule rent; preview-only while Decision 02 is open. */
   configuredRentPerPackageMinor: number;
@@ -128,6 +134,18 @@ export function buildBuyerBillLine(input: BuyerBillLineDraftInput): BuyerBillLin
     };
   }
 
+  const parsedManRent = parseManRentInput(input.manRentText ?? "");
+  if (!parsedManRent.ok) {
+    return { ok: false, message: parsedManRent.message, field: "man_rent" };
+  }
+  if (parsedManRent.amountMinor > preview.buyerLineTotalMinor) {
+    return {
+      ok: false,
+      message: "Man rent cannot exceed the line buyer subtotal.",
+      field: "man_rent",
+    };
+  }
+
   const lineId = input.lineId ?? newClientId("line");
   const rowKey = newClientId("pkg");
   const saleLine: SaleDraftLineInput = {
@@ -136,6 +154,9 @@ export function buildBuyerBillLine(input: BuyerBillLineDraftInput): BuyerBillLin
     vegetableId: input.vegetableId,
     packageTypeId: input.packageTypeId,
     unitPricePerKgMinor,
+    packageQuantity,
+    rentPerPackageMinor,
+    manRentMinor: parsedManRent.amountMinor,
     weights: {
       rows: [
         {
@@ -156,6 +177,7 @@ export function buildBuyerBillLine(input: BuyerBillLineDraftInput): BuyerBillLin
       farmerId: input.farmerId,
       farmerShortCode: input.farmerShortCode,
       farmerDisplayName: input.farmerDisplayName,
+      farmerRegistrationClassification: input.farmerRegistrationClassification,
       vegetableId: input.vegetableId,
       vegetableShortCode: input.vegetableShortCode,
       vegetableDisplayName: input.vegetableDisplayName,
@@ -169,18 +191,20 @@ export function buildBuyerBillLine(input: BuyerBillLineDraftInput): BuyerBillLin
       unitPricePerKgMinor,
       rentPerPackageMinor,
       totalPackagingRentMinor: preview.totalPackagingRentMinor,
+      manRentMinor: parsedManRent.amountMinor,
       vegetableValueMinor: preview.vegetableValueMinor,
-      buyerLineTotalMinor: preview.buyerLineTotalMinor,
+      buyerLineTotalMinor: preview.buyerLineTotalMinor - parsedManRent.amountMinor,
     },
   };
 }
 
-/** Rehydrate a saved Phase 22 draft line into Layout B display fields (rent preview defaults to 0). */
+/** Rehydrate a saved draft line into Layout B display fields, preserving persisted bag qty and packaging rent. */
 export function acceptedLineFromSaleDraftLine(
   line: SaleDraftLineRecordDto,
   refs: {
     farmerShortCode: string;
     farmerDisplayName: string;
+    farmerRegistrationClassification?: "permanent" | "temporary";
     vegetableShortCode: string;
     vegetableDisplayName: string;
     packageTypeShortCode: string;
@@ -189,17 +213,16 @@ export function acceptedLineFromSaleDraftLine(
 ): BuyerBillAcceptedLine {
   const grossWeightHundredths =
     line.weights.reduce((sum, row) => sum + row.grossWeightHundredths, 0) || 0;
-  const packageQuantity = Math.max(line.weights.length, 1);
+  const packageQuantity = Math.max(line.packageQuantity ?? line.weights.length, 1);
   const netWeightHundredths = Math.max(0, grossWeightHundredths - line.packagingWeightHundredths);
+  const rentPerPackageMinor = line.rentPerPackageMinor ?? 0;
+  const totalPackagingRentMinor = line.packagingRentMinor ?? packageQuantity * rentPerPackageMinor;
   let vegetableValueMinor: number;
   try {
     const preview = calculatePackageRulePreview({
       grossWeightHundredths,
-      packageQuantity,
-      deductionPerPackageHundredths:
-        packageQuantity > 0
-          ? Math.floor(line.packagingWeightHundredths / packageQuantity)
-          : line.packagingWeightHundredths,
+      packageQuantity: 1,
+      deductionPerPackageHundredths: line.packagingWeightHundredths,
       rentPerPackageMinor: 0,
       pricePerKgMinor: line.unitPricePerKgMinor,
     });
@@ -207,11 +230,13 @@ export function acceptedLineFromSaleDraftLine(
   } catch {
     vegetableValueMinor = 0;
   }
+  const manRentMinor = line.manRentMinor ?? 0;
   return {
     lineId: line.lineId,
     farmerId: line.farmerId,
     farmerShortCode: refs.farmerShortCode,
     farmerDisplayName: refs.farmerDisplayName,
+    farmerRegistrationClassification: refs.farmerRegistrationClassification,
     vegetableId: line.vegetableId,
     vegetableShortCode: refs.vegetableShortCode,
     vegetableDisplayName: refs.vegetableDisplayName,
@@ -223,15 +248,40 @@ export function acceptedLineFromSaleDraftLine(
     packagingWeightHundredths: line.packagingWeightHundredths,
     netWeightHundredths,
     unitPricePerKgMinor: line.unitPricePerKgMinor,
-    rentPerPackageMinor: 0,
-    totalPackagingRentMinor: 0,
+    rentPerPackageMinor,
+    totalPackagingRentMinor,
+    manRentMinor,
     vegetableValueMinor,
-    buyerLineTotalMinor: vegetableValueMinor,
+    buyerLineTotalMinor: Math.max(0, vegetableValueMinor + totalPackagingRentMinor - manRentMinor),
   };
+}
+
+export function parseManRentInput(
+  raw: string,
+): { ok: true; amountMinor: number } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, amountMinor: 0 };
+  }
+  if (trimmed.startsWith("-")) {
+    return { ok: false, message: "Man rent cannot be negative." };
+  }
+  try {
+    const amountMinor = moneyMinorFromMajorDecimalString(trimmed);
+    if (amountMinor < 0) {
+      return { ok: false, message: "Man rent cannot be negative." };
+    }
+    return { ok: true, amountMinor };
+  } catch (error) {
+    const message = error instanceof DomainError ? error.message : "Enter a valid man rent amount.";
+    return { ok: false, message };
+  }
 }
 
 export function summarizeBuyerBillLines(lines: readonly BuyerBillAcceptedLine[]): {
   vegetableSubtotalMinor: number;
+  manRentMinor: number;
+  netBuyerTotalMinor: number;
   packageCount: number;
   packagingRentMinor: number;
   unroundedTotalMinor: number;
@@ -241,11 +291,14 @@ export function summarizeBuyerBillLines(lines: readonly BuyerBillAcceptedLine[])
   roundingAuthoritative: false;
 } {
   const vegetableSubtotalMinor = lines.reduce((sum, line) => sum + line.vegetableValueMinor, 0);
+  const manRentMinor = lines.reduce((sum, line) => sum + line.manRentMinor, 0);
   const packagingRentMinor = lines.reduce((sum, line) => sum + line.totalPackagingRentMinor, 0);
   const packageCount = lines.reduce((sum, line) => sum + line.packageQuantity, 0);
   const totals = previewBuyerBillTotals(lines.map((line) => line.buyerLineTotalMinor));
   return {
     vegetableSubtotalMinor,
+    manRentMinor,
+    netBuyerTotalMinor: Math.max(0, vegetableSubtotalMinor + packagingRentMinor - manRentMinor),
     packageCount,
     packagingRentMinor,
     unroundedTotalMinor: totals.unroundedTotalMinor,
@@ -263,6 +316,9 @@ export function toSaleDraftLines(lines: readonly BuyerBillAcceptedLine[]): SaleD
     vegetableId: line.vegetableId,
     packageTypeId: line.packageTypeId,
     unitPricePerKgMinor: line.unitPricePerKgMinor,
+    packageQuantity: line.packageQuantity,
+    rentPerPackageMinor: line.rentPerPackageMinor,
+    manRentMinor: line.manRentMinor,
     weights: {
       rows: [
         {
@@ -286,8 +342,16 @@ export function isTemporaryParty(party: {
   return party.registrationClassification === "temporary";
 }
 
-export const TEMPORARY_DRAFT_BLOCKED_MESSAGE =
-  "Temporary parties cannot be linked to buyer drafts yet. Register a permanent identity or wait for temporary draft linkage.";
+/** True when the buyer or any accepted line farmer is temporary (Finish stays blocked). */
+export function draftHasTemporaryParty(
+  buyer: { registrationClassification?: "permanent" | "temporary" } | null,
+  lines: readonly BuyerBillAcceptedLine[],
+): boolean {
+  if (buyer !== null && isTemporaryParty(buyer)) {
+    return true;
+  }
+  return lines.some((line) => line.farmerRegistrationClassification === "temporary");
+}
 
 /** Fail-closed Layout B copy when veg×package has no active packaging rule. */
 export function missingPackagingRuleMessage(input: {
@@ -382,4 +446,38 @@ export function resolveDraftReferenceLabel(input: {
     return input.saleId;
   }
   return UNSAVED_DRAFT_REFERENCE_LABEL;
+}
+
+export type BuyerBillCloseAction = "noop" | "close_directly" | "save_and_close";
+
+/**
+ * Decide what F10 / "Back / F10 save & close" should do for a draft Buyer Bill popup.
+ *
+ * - Ignore while a request or initial load is in flight.
+ * - Preserve unsaved in-progress line input by routing through save validation (Phase 43E §38.3).
+ * - Close directly when nothing changed, or when no draft has been created and zero lines were
+ *   accepted (no empty 0-line draft is created on close).
+ * - Otherwise save durably and close only if the save succeeds.
+ */
+export function resolveBuyerBillCloseAction(input: {
+  busy: boolean;
+  loading: boolean;
+  dirty: boolean;
+  entryDirty: boolean;
+  saleId: string | null;
+  lineCount: number;
+}): BuyerBillCloseAction {
+  if (input.busy || input.loading) {
+    return "noop";
+  }
+  if (input.entryDirty) {
+    return "save_and_close";
+  }
+  if (!input.dirty) {
+    return "close_directly";
+  }
+  if (input.saleId === null && input.lineCount === 0) {
+    return "close_directly";
+  }
+  return "save_and_close";
 }

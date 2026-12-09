@@ -90,10 +90,11 @@ export const billingStaffRecentLineSchema = z.strictObject({
   weightHundredths: weightHundredthsSchema.nullable(),
   packageCount: z.number().int().nonnegative(),
   pricePerKgMinor: nonNegativeMoneyMinorSchema.nullable(),
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
   lineTotalMinor: nonNegativeMoneyMinorSchema.nullable(),
   businessDate: calendarDateSchema,
-  /** Package rent is not stored. Callers must not display a zero. */
-  rentSupported: z.literal(false),
+  /** True when packaging rent is stored on finalized sale lines (migration 031+). */
+  rentSupported: z.boolean(),
 });
 
 function cardPage<T extends z.ZodType>(item: T) {

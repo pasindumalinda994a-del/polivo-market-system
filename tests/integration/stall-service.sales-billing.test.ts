@@ -507,4 +507,217 @@ describe("stall-service sales and buyer billing", () => {
     });
     expect(created.statusCode).toBe(403);
   });
+
+  it("persists per-line manRentMinor, reduces only buyer payable/ledger, and blocks line manRentMinor > line subtotal", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-sales-", "man-rent.sqlite"));
+    const app = trackApp(buildTestApp({ database: local }));
+    const ids = await seedCatalog(app);
+    await openAccounts(app, ids.farmerId, ids.traderId);
+
+    const baseLine = {
+      farmerId: ids.farmerId,
+      vegetableId: ids.vegetableId,
+      packageTypeId: ids.packageTypeId,
+      unitPricePerKgMinor: 25_000,
+      weights: {
+        rows: [{ rowKey: "a", grossWeightHundredths: 5_000 }],
+      },
+    };
+
+    // Each line: 50 kg * 250.00 = 1,250,000 minor. Two lines = 2,500,000; commission = 150,000; farmer = 2,350,000.
+    // Set line 1 manRentMinor above line 1 subtotal first to verify preview blocks finalization.
+    const created = await app.inject({
+      method: "POST",
+      url: "/sales/drafts",
+      payload: {
+        traderId: ids.traderId,
+        businessDate: "2026-12-09",
+        lines: [{ ...baseLine, manRentMinor: 1_500_000 }],
+      },
+      headers: mutationHeaders("man-rent-create"),
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().manRentMinor).toBe(1_500_000);
+    expect(created.json().lines[0].manRentMinor).toBe(1_500_000);
+
+    const tooHighPreview = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${created.json().id}/preview`,
+      headers: AUTH_HEADERS,
+    });
+    expect(tooHighPreview.statusCode).toBe(200);
+    expect(tooHighPreview.json().readyToFinalize).toBe(false);
+    expect(tooHighPreview.json().issues[0].code).toBe("MAN_RENT_EXCEEDS_LINE_TOTAL");
+    expect(tooHighPreview.json().issues[0].lineIndex).toBe(0);
+
+    // Update to two lines with valid manRentMinor: 30,000 + 20,000 = 50,000 (Rs. 500.00).
+    const updated = await app.inject({
+      method: "PUT",
+      url: `/sales/drafts/${created.json().id}`,
+      payload: {
+        expectedRevision: created.json().revision,
+        traderId: ids.traderId,
+        businessDate: "2026-12-09",
+        lines: [
+          { ...baseLine, manRentMinor: 30_000 },
+          { ...baseLine, manRentMinor: 20_000 },
+        ],
+      },
+      headers: mutationHeaders("man-rent-update"),
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().manRentMinor).toBe(50_000);
+    expect(updated.json().lines[0].manRentMinor).toBe(30_000);
+    expect(updated.json().lines[1].manRentMinor).toBe(20_000);
+
+    const preview = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${created.json().id}/preview`,
+      headers: AUTH_HEADERS,
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().readyToFinalize).toBe(true);
+    expect(preview.json().totalSaleAmountMinor).toBe(2_500_000);
+    expect(preview.json().manRentMinor).toBe(50_000);
+    expect(preview.json().totalTraderPaysMinor).toBe(2_450_000);
+    expect(preview.json().totalCommissionMinor).toBe(150_000);
+    expect(preview.json().totalFarmerReceivesBeforeDeductionsMinor).toBe(2_350_000);
+    expect(preview.json().lines[0].manRentMinor).toBe(30_000);
+    expect(preview.json().lines[0].traderPaysMinor).toBe(1_220_000);
+    expect(preview.json().lines[1].manRentMinor).toBe(20_000);
+    expect(preview.json().lines[1].traderPaysMinor).toBe(1_230_000);
+
+    const finalized = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${created.json().id}/finalize`,
+      payload: {
+        expectedRevision: updated.json().revision,
+        expectedCalculationFingerprint: preview.json().calculationFingerprint,
+      },
+      headers: mutationHeaders("man-rent-finalize"),
+    });
+    expect(finalized.statusCode).toBe(200);
+    expect(finalized.json().bill.manRentMinor).toBe(50_000);
+    expect(finalized.json().bill.totalAmountMinor).toBe(2_450_000);
+    expect(finalized.json().bill.totalCommissionMinor).toBe(150_000);
+    expect(finalized.json().bill.totalFarmerReceivesBeforeDeductionsMinor).toBe(2_350_000);
+    expect(finalized.json().bill.lines[0].manRentMinor).toBe(30_000);
+    expect(finalized.json().bill.lines[0].traderPaysMinor).toBe(1_220_000);
+    expect(finalized.json().bill.lines[1].manRentMinor).toBe(20_000);
+    expect(finalized.json().bill.lines[1].traderPaysMinor).toBe(1_230_000);
+
+    // Verify buyer ledger receivable is reduced while farmer ledger entitlement is unchanged.
+    const entries = local.db
+      .prepare(
+        `SELECT le.party_kind, le.amount_minor
+         FROM ledger_entries le
+         JOIN ledger_postings lp ON lp.id = le.posting_id
+         WHERE lp.source_id = ?`,
+      )
+      .all(created.json().id) as Array<{ party_kind: string; amount_minor: number }>;
+    expect(entries.find((entry) => entry.party_kind === "trader")?.amount_minor).toBe(2_450_000);
+    expect(entries.find((entry) => entry.party_kind === "farmer")?.amount_minor).toBe(2_350_000);
+  });
+
+  it("persists packageQuantity and packagingRentMinor across draft reload and posts veg + packaging rent - man rent to buyer only", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-sales-", "pkg-rent.sqlite"));
+    const app = trackApp(buildTestApp({ database: local }));
+    const ids = await seedCatalog(app);
+    await openAccounts(app, ids.farmerId, ids.traderId);
+
+    // 3 bags, 75 kg gross, 4 kg/bag deduction -> 12 kg packaging weight -> 63 kg net.
+    // Price Rs. 100/kg -> Vegetable = 63 * 100 = Rs. 6,300 (630,000 minor).
+    // Packaging rent = 3 * Rs. 180 = Rs. 540 (54,000 minor).
+    // Man rent = Rs. 100 (10,000 minor).
+    // Commission band (< Rs. 200/kg -> Rs. 5/kg): 63 * 5 = Rs. 315 (31,500 minor).
+    // Farmer entitlement = 630,000 - 31,500 = 598,500 minor (unchanged by rents).
+    // Buyer total = 630,000 + 54,000 - 10,000 = 674,000 minor.
+    const created = await app.inject({
+      method: "POST",
+      url: "/sales/drafts",
+      payload: {
+        traderId: ids.traderId,
+        businessDate: "2026-12-09",
+        lines: [
+          {
+            farmerId: ids.farmerId,
+            vegetableId: ids.vegetableId,
+            packageTypeId: ids.packageTypeId,
+            unitPricePerKgMinor: 10_000,
+            packageQuantity: 3,
+            rentPerPackageMinor: 18_000,
+            manRentMinor: 10_000,
+            weights: {
+              rows: [{ rowKey: "w0", grossWeightHundredths: 7_500 }],
+              packagingWeightHundredths: 1_200,
+            },
+          },
+        ],
+      },
+      headers: mutationHeaders("pkg-rent-create"),
+    });
+    expect(created.statusCode).toBe(201);
+    const saleId = created.json().id as string;
+
+    // Reopen the draft via GET and confirm packageQuantity and packagingRentMinor do not reset to 0 or 1.
+    const reopened = await app.inject({
+      method: "GET",
+      url: `/sales/drafts/${saleId}`,
+      headers: AUTH_HEADERS,
+    });
+    expect(reopened.statusCode).toBe(200);
+    expect(reopened.json().packagingRentMinor).toBe(54_000);
+    expect(reopened.json().manRentMinor).toBe(10_000);
+    expect(reopened.json().lines[0].packageQuantity).toBe(3);
+    expect(reopened.json().lines[0].rentPerPackageMinor).toBe(18_000);
+    expect(reopened.json().lines[0].packagingRentMinor).toBe(54_000);
+    expect(reopened.json().lines[0].manRentMinor).toBe(10_000);
+
+    const preview = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${saleId}/preview`,
+      headers: AUTH_HEADERS,
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().readyToFinalize).toBe(true);
+    expect(preview.json().totalSaleAmountMinor).toBe(630_000);
+    expect(preview.json().packagingRentMinor).toBe(54_000);
+    expect(preview.json().manRentMinor).toBe(10_000);
+    expect(preview.json().totalCommissionMinor).toBe(31_500);
+    expect(preview.json().totalFarmerReceivesBeforeDeductionsMinor).toBe(598_500);
+    expect(preview.json().totalTraderPaysMinor).toBe(674_000);
+    expect(preview.json().lines[0].packageQuantity).toBe(3);
+    expect(preview.json().lines[0].packagingRentMinor).toBe(54_000);
+    expect(preview.json().lines[0].traderPaysMinor).toBe(674_000);
+
+    const finalized = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${saleId}/finalize`,
+      payload: {
+        expectedRevision: reopened.json().revision,
+        expectedCalculationFingerprint: preview.json().calculationFingerprint,
+      },
+      headers: mutationHeaders("pkg-rent-finalize"),
+    });
+    expect(finalized.statusCode).toBe(200);
+    expect(finalized.json().bill.packagingRentMinor).toBe(54_000);
+    expect(finalized.json().bill.manRentMinor).toBe(10_000);
+    expect(finalized.json().bill.totalAmountMinor).toBe(674_000);
+    expect(finalized.json().bill.totalCommissionMinor).toBe(31_500);
+    expect(finalized.json().bill.totalFarmerReceivesBeforeDeductionsMinor).toBe(598_500);
+    expect(finalized.json().bill.lines[0].packageQuantity).toBe(3);
+    expect(finalized.json().bill.lines[0].packagingRentMinor).toBe(54_000);
+    expect(finalized.json().bill.lines[0].traderPaysMinor).toBe(674_000);
+
+    const entries = local.db
+      .prepare(
+        `SELECT le.party_kind, le.amount_minor
+         FROM ledger_entries le
+         JOIN ledger_postings lp ON lp.id = le.posting_id
+         WHERE lp.source_id = ?`,
+      )
+      .all(saleId) as Array<{ party_kind: string; amount_minor: number }>;
+    expect(entries.find((entry) => entry.party_kind === "trader")?.amount_minor).toBe(674_000);
+    expect(entries.find((entry) => entry.party_kind === "farmer")?.amount_minor).toBe(598_500);
+  });
 });

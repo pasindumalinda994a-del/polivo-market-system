@@ -44,6 +44,9 @@ export const saleDraftLineInputSchema = z.strictObject({
   vegetableId: opaqueIdSchema,
   packageTypeId: opaqueIdSchema,
   unitPricePerKgMinor: nonNegativeMoneyMinorSchema,
+  packageQuantity: z.number().int().positive().max(PACKAGE_WEIGHT_ENTRY_MAX_ROWS).optional(),
+  rentPerPackageMinor: nonNegativeMoneyMinorSchema.default(0),
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   weights: packageWeightEntryInputSchema,
   notes: saleLineNotesSchema.nullable().optional(),
 });
@@ -66,6 +69,7 @@ export const createSaleDraftRequestSchema = z.strictObject({
   traderId: opaqueIdSchema,
   businessDate: calendarDateSchema.optional(),
   lines: saleDraftLinesSchema.default([]),
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
 });
 export type CreateSaleDraftRequest = z.infer<typeof createSaleDraftRequestSchema>;
 
@@ -74,6 +78,7 @@ export const updateSaleDraftRequestSchema = z.strictObject({
   traderId: opaqueIdSchema,
   businessDate: calendarDateSchema,
   lines: saleDraftLinesSchema,
+  manRentMinor: nonNegativeMoneyMinorSchema.optional(),
 });
 export type UpdateSaleDraftRequest = z.infer<typeof updateSaleDraftRequestSchema>;
 
@@ -92,6 +97,10 @@ export const saleDraftLineRecordSchema = z.strictObject({
   packageTypeId: opaqueIdSchema,
   unitPricePerKgMinor: nonNegativeMoneyMinorSchema,
   packagingWeightHundredths: z.number().int().safe().nonnegative(),
+  packageQuantity: z.number().int().positive().default(1),
+  rentPerPackageMinor: nonNegativeMoneyMinorSchema.default(0),
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   weights: z.array(saleDraftWeightRowSchema).max(PACKAGE_WEIGHT_ENTRY_MAX_ROWS),
   notes: saleLineNotesSchema.nullable(),
 });
@@ -106,6 +115,8 @@ export const saleDraftRecordSchema = z.strictObject({
   revision: saleRevisionSchema,
   /** Human-readable draft reference (ADR 0029). Null only for drafts created before migration 028. */
   draftReference: draftReferenceSchema.nullable(),
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   lines: z.array(saleDraftLineRecordSchema).max(SALE_DRAFT_MAX_LINES),
   createdAt: absoluteTimestampSchema,
   updatedAt: absoluteTimestampSchema,
@@ -150,15 +161,19 @@ export const salePreviewLineBreakdownSchema = z.strictObject({
   vegetableId: opaqueIdSchema,
   packageTypeId: opaqueIdSchema,
   unitPricePerKgMinor: nonNegativeMoneyMinorSchema,
+  packageQuantity: z.number().int().positive().default(1),
   grossWeightHundredths: z.number().int().safe().nonnegative(),
   packagingWeightHundredths: z.number().int().safe().nonnegative(),
   netWeightHundredths: z.number().int().safe().nonnegative(),
   saleAmountMinor: nonNegativeMoneyMinorSchema,
+  rentPerPackageMinor: nonNegativeMoneyMinorSchema.default(0),
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
   commissionPolicyId: opaqueIdSchema,
   commissionVersionId: opaqueIdSchema,
   commissionBandId: opaqueIdSchema,
   appliedCommissionRatePerKgMinor: nonNegativeMoneyMinorSchema,
   commissionAmountMinor: nonNegativeMoneyMinorSchema,
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   traderPaysMinor: nonNegativeMoneyMinorSchema,
   farmerReceivesBeforeDeductionsMinor: nonNegativeMoneyMinorSchema,
 });
@@ -177,6 +192,8 @@ export const salePreviewResponseSchema = z.strictObject({
   issues: z.array(saleCalculationIssueSchema).max(200),
   lines: z.array(salePreviewLineBreakdownSchema).max(SALE_DRAFT_MAX_LINES),
   totalSaleAmountMinor: nonNegativeMoneyMinorSchema.nullable(),
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   totalCommissionMinor: nonNegativeMoneyMinorSchema.nullable(),
   totalTraderPaysMinor: nonNegativeMoneyMinorSchema.nullable(),
   totalFarmerReceivesBeforeDeductionsMinor: nonNegativeMoneyMinorSchema.nullable(),
@@ -203,6 +220,9 @@ export const finalizedSaleLineSchema = z.strictObject({
   packageTypeDisplayName: z.string().min(1).max(200),
   unitPricePerKgMinor: nonNegativeMoneyMinorSchema,
   packagingWeightHundredths: z.number().int().safe().nonnegative(),
+  packageQuantity: z.number().int().positive().default(1),
+  rentPerPackageMinor: nonNegativeMoneyMinorSchema.default(0),
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
   weights: z.array(saleDraftWeightRowSchema).max(PACKAGE_WEIGHT_ENTRY_MAX_ROWS),
   grossWeightHundredths: z.number().int().safe().nonnegative(),
   netWeightHundredths: z.number().int().safe().nonnegative(),
@@ -212,6 +232,7 @@ export const finalizedSaleLineSchema = z.strictObject({
   commissionBandId: opaqueIdSchema,
   appliedCommissionRatePerKgMinor: nonNegativeMoneyMinorSchema,
   commissionAmountMinor: nonNegativeMoneyMinorSchema,
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   traderPaysMinor: nonNegativeMoneyMinorSchema,
   farmerReceivesBeforeDeductionsMinor: nonNegativeMoneyMinorSchema,
   notes: saleLineNotesSchema.nullable(),
@@ -230,6 +251,8 @@ export const traderBillRecordSchema = z.strictObject({
   businessDate: calendarDateSchema,
   status: z.literal("finalized"),
   totalAmountMinor: nonNegativeMoneyMinorSchema,
+  packagingRentMinor: nonNegativeMoneyMinorSchema.default(0),
+  manRentMinor: nonNegativeMoneyMinorSchema.default(0),
   paymentStatus: paymentStatusSchema,
   commissionPolicyId: opaqueIdSchema,
   commissionVersionId: opaqueIdSchema,

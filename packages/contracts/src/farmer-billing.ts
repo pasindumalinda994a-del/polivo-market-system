@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  draftReferenceSchema,
   farmerBillNumberSchema,
   nonNegativeMoneyMinorSchema,
   paymentStatusSchema,
@@ -46,6 +47,8 @@ export type ListFarmerSalesQuery = z.infer<typeof listFarmerSalesQuerySchema>;
 export const farmerSaleLineRowSchema = z.strictObject({
   saleLineId: opaqueIdSchema,
   saleId: opaqueIdSchema,
+  sourceStatus: z.enum(["finalized", "draft"]).default("finalized"),
+  draftReference: draftReferenceSchema.nullable().default(null),
   traderBillId: opaqueIdSchema.nullable(),
   traderBillNumber: traderBillNumberSchema.nullable(),
   traderId: opaqueIdSchema,
@@ -78,9 +81,27 @@ export const farmerSalesSummarySchema = z.strictObject({
 });
 export type FarmerSalesSummaryDto = z.infer<typeof farmerSalesSummarySchema>;
 
+export const farmerPendingDraftLineSchema = z.strictObject({
+  saleLineId: opaqueIdSchema,
+  saleId: opaqueIdSchema,
+  draftReference: draftReferenceSchema.nullable(),
+  traderId: opaqueIdSchema,
+  traderShortCode: z.string().min(1).max(64),
+  traderDisplayName: z.string().min(1).max(200),
+  businessDate: calendarDateSchema,
+  vegetableId: opaqueIdSchema,
+  vegetableCode: z.string().min(1).max(64),
+  vegetableDisplayName: z.string().min(1).max(200),
+  packageCount: z.number().int().nonnegative(),
+  grossWeightHundredths: z.number().int().safe().nonnegative(),
+  unitPricePerKgMinor: nonNegativeMoneyMinorSchema,
+});
+export type FarmerPendingDraftLineDto = z.infer<typeof farmerPendingDraftLineSchema>;
+
 export const listFarmerSalesResponseSchema = z.strictObject({
   summary: farmerSalesSummarySchema,
   items: z.array(farmerSaleLineRowSchema),
+  pendingDraftLines: z.array(farmerPendingDraftLineSchema).default([]),
   nextCursor: paginationCursorSchema.nullable(),
 });
 export type ListFarmerSalesResponse = z.infer<typeof listFarmerSalesResponseSchema>;
@@ -95,6 +116,8 @@ export type FarmerBillPreviewRequest = z.infer<typeof farmerBillPreviewRequestSc
 export const farmerBillPreviewLineSchema = z.strictObject({
   saleLineId: opaqueIdSchema,
   saleId: opaqueIdSchema,
+  sourceStatus: z.enum(["finalized", "draft"]).default("finalized"),
+  draftReference: draftReferenceSchema.nullable().default(null),
   traderBillId: opaqueIdSchema.nullable(),
   traderBillNumber: traderBillNumberSchema.nullable(),
   businessDate: calendarDateSchema,

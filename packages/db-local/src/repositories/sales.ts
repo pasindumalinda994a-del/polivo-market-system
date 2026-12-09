@@ -41,6 +41,9 @@ export type SaleLineRecord = {
   packageTypeDisplayName: string | null;
   unitPricePerKgMinor: number;
   packagingWeightHundredths: number;
+  packageQuantity: number;
+  rentPerPackageMinor: number;
+  packagingRentMinor: number;
   notes: string | null;
   weights: SaleWeightRowRecord[];
   grossWeightHundredths: number | null;
@@ -51,6 +54,7 @@ export type SaleLineRecord = {
   commissionPolicyId: string | null;
   commissionVersionId: string | null;
   commissionBandId: string | null;
+  manRentMinor: number;
   traderPaysMinor: number | null;
   farmerReceivesMinor: number | null;
 };
@@ -80,6 +84,10 @@ export type SaleRecord = {
   totalCommissionMinor: number | null;
   totalTraderPaysMinor: number | null;
   totalFarmerReceivesMinor: number | null;
+  /** Bill-level packaging rent sum in integer minor units (>= 0). Charged to buyer only. */
+  packagingRentMinor: number;
+  /** Bill-level man rent deduction in integer minor units (>= 0). Reduces buyer payable only. */
+  manRentMinor: number;
   lines: SaleLineRecord[];
   createdAt: string;
   updatedAt: string;
@@ -104,6 +112,10 @@ export type InsertSaleDraftLineInput = {
   packageTypeId: string;
   unitPricePerKgMinor: number;
   packagingWeightHundredths: number;
+  packageQuantity?: number;
+  rentPerPackageMinor?: number;
+  packagingRentMinor?: number;
+  manRentMinor?: number;
   notes: string | null;
   weights: Array<{
     id: string;
@@ -126,6 +138,10 @@ export type InsertSaleDraftInput = {
   correctsSaleId?: string | null;
   /** Allocated per stall by the caller inside the same transaction (ADR 0029). */
   draftReference?: string | null;
+  /** Bill-level packaging rent sum in minor units (>= 0). Defaults to 0. */
+  packagingRentMinor?: number;
+  /** Bill-level man rent deduction in minor units (>= 0). Defaults to 0. */
+  manRentMinor?: number;
 };
 
 export type ReplaceSaleDraftInput = {
@@ -135,6 +151,11 @@ export type ReplaceSaleDraftInput = {
   traderId: string;
   businessDate: string;
   lines: InsertSaleDraftLineInput[];
+  lockedLineIds?: ReadonlySet<string>;
+  /** When provided, updates the bill-level packaging rent sum (minor units >= 0). */
+  packagingRentMinor?: number;
+  /** When provided, updates the bill-level man rent deduction (minor units >= 0). */
+  manRentMinor?: number;
   updatedAt: string;
 };
 
@@ -191,6 +212,8 @@ export type InsertTraderBillInput = {
   billNumber: string;
   businessDate: string;
   totalAmountMinor: number;
+  packagingRentMinor?: number;
+  manRentMinor?: number;
   totalCommissionMinor: number;
   totalFarmerReceivesMinor: number;
   commissionPolicyId: string;
@@ -219,6 +242,8 @@ export type TraderBillDetailRecord = {
   correctionOperationId: string | null;
   replacementTraderBillId: string | null;
   totalAmountMinor: number;
+  packagingRentMinor: number;
+  manRentMinor: number;
   paymentStatus: "unpaid" | "partially_paid" | "fully_paid";
   commissionPolicyId: string;
   commissionVersionId: string;
@@ -248,7 +273,7 @@ const SALE_SELECT = `s.id, s.stall_id, s.trader_id, s.trader_short_code, s.trade
   s.business_date, s.status, s.revision, s.corrects_sale_id, s.finalized_at,
   s.commission_policy_id, s.commission_version_id, s.calculation_fingerprint, s.posting_id,
   s.total_sale_amount_minor, s.total_commission_minor, s.total_trader_pays_minor,
-  s.total_farmer_receives_minor, s.created_at, s.updated_at,
+  s.total_farmer_receives_minor, s.packaging_rent_minor, s.man_rent_minor, s.created_at, s.updated_at,
   s.correction_status, s.correction_operation_id, s.replacement_sale_id, s.reversal_posting_id,
   s.draft_reference`;
 
@@ -298,6 +323,8 @@ function mapSaleHeader(row: Record<string, unknown>, lines: SaleLineRecord[]): S
     totalCommissionMinor: optionalMoney(row["total_commission_minor"]),
     totalTraderPaysMinor: optionalMoney(row["total_trader_pays_minor"]),
     totalFarmerReceivesMinor: optionalMoney(row["total_farmer_receives_minor"]),
+    packagingRentMinor: optionalMoney(row["packaging_rent_minor"]) ?? 0,
+    manRentMinor: optionalMoney(row["man_rent_minor"]) ?? 0,
     lines,
     createdAt: requireAbsoluteTimestamp(row["created_at"], "sales.created_at"),
     updatedAt: requireAbsoluteTimestamp(row["updated_at"], "sales.updated_at"),
@@ -349,7 +376,8 @@ function loadLines(executor: DbExecutor, stallId: string, saleId: string): SaleL
               vegetable_short_code, vegetable_display_name, package_type_short_code,
               package_type_display_name, gross_weight_hundredths, net_weight_hundredths,
               commission_policy_id, commission_version_id, commission_band_id,
-              trader_pays_minor, farmer_receives_minor
+              package_quantity, rent_per_package_minor, packaging_rent_minor,
+              man_rent_minor, trader_pays_minor, farmer_receives_minor
        FROM sale_lines
        WHERE stall_id = ? AND sale_id = ?
        ORDER BY line_order ASC`,
@@ -391,6 +419,12 @@ function loadLines(executor: DbExecutor, stallId: string, saleId: string): SaleL
       packagingWeightHundredths: weightHundredthsFromSqliteInteger(
         row["packaging_weight_hundredths"],
       ),
+      packageQuantity:
+        row["package_quantity"] === null || row["package_quantity"] === undefined
+          ? 1
+          : requireInteger(row["package_quantity"], "sale_lines.package_quantity"),
+      rentPerPackageMinor: optionalMoney(row["rent_per_package_minor"]) ?? 0,
+      packagingRentMinor: optionalMoney(row["packaging_rent_minor"]) ?? 0,
       notes: optionalString(row["notes"], "sale_lines.notes"),
       weights: loadWeights(executor, stallId, lineId),
       grossWeightHundredths:
@@ -413,6 +447,7 @@ function loadLines(executor: DbExecutor, stallId: string, saleId: string): SaleL
         "sale_lines.commission_version_id",
       ),
       commissionBandId: optionalString(row["commission_band_id"], "sale_lines.commission_band_id"),
+      manRentMinor: optionalMoney(row["man_rent_minor"]) ?? 0,
       traderPaysMinor: optionalMoney(row["trader_pays_minor"]),
       farmerReceivesMinor: optionalMoney(row["farmer_receives_minor"]),
     };
@@ -424,12 +459,19 @@ function insertLines(
   stallId: string,
   saleId: string,
   lines: InsertSaleDraftLineInput[],
+  lockedLineIds?: ReadonlySet<string>,
 ): void {
   const insertLine = executor.db.prepare(
     `INSERT INTO sale_lines (
        id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
-       packaging_weight_hundredths, package_type_id, notes, farmer_id
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       packaging_weight_hundredths, package_quantity, rent_per_package_minor,
+       packaging_rent_minor, man_rent_minor, package_type_id, notes, farmer_id
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const updateLockedLineOrder = executor.db.prepare(
+    `UPDATE sale_lines
+     SET line_order = ?, notes = ?, man_rent_minor = ?
+     WHERE stall_id = ? AND sale_id = ? AND id = ?`,
   );
   const insertWeight = executor.db.prepare(
     `INSERT INTO sale_line_package_weights (
@@ -445,6 +487,17 @@ function insertLines(
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     const lineOrder = index + 1;
+    if (lockedLineIds !== undefined && lockedLineIds.has(line.id)) {
+      updateLockedLineOrder.run(
+        lineOrder,
+        line.notes,
+        moneyMinorToSqliteInteger(line.manRentMinor ?? 0),
+        stallId,
+        saleId,
+        line.id,
+      );
+      continue;
+    }
     insertLine.run(
       line.id,
       stallId,
@@ -453,6 +506,10 @@ function insertLines(
       lineOrder,
       moneyMinorToSqliteInteger(line.unitPricePerKgMinor),
       weightHundredthsToSqliteInteger(line.packagingWeightHundredths),
+      line.packageQuantity ?? Math.max(line.weights.length, 1),
+      moneyMinorToSqliteInteger(line.rentPerPackageMinor ?? 0),
+      moneyMinorToSqliteInteger(line.packagingRentMinor ?? 0),
+      moneyMinorToSqliteInteger(line.manRentMinor ?? 0),
       line.packageTypeId,
       line.notes,
       line.farmerId,
@@ -473,24 +530,41 @@ function insertLines(
   }
 }
 
-function deleteSaleChildren(executor: DbExecutor, stallId: string, saleId: string): void {
+function deleteSaleChildren(
+  executor: DbExecutor,
+  stallId: string,
+  saleId: string,
+  lockedLineIds?: ReadonlySet<string>,
+): void {
   const lineIds = (
     executor.db
       .prepare(`SELECT id FROM sale_lines WHERE stall_id = ? AND sale_id = ?`)
       .all(stallId, saleId) as Array<{ id: string }>
   ).map((row) => row.id);
 
+  let tempOrder = -1;
   for (const lineId of lineIds) {
+    if (lockedLineIds !== undefined && lockedLineIds.has(lineId)) {
+      executor.db
+        .prepare(
+          `UPDATE sale_lines SET line_order = ? WHERE stall_id = ? AND sale_id = ? AND id = ?`,
+        )
+        .run(tempOrder, stallId, saleId, lineId);
+      tempOrder -= 1;
+      continue;
+    }
     executor.db
       .prepare(`DELETE FROM sale_line_package_weights WHERE stall_id = ? AND sale_line_id = ?`)
       .run(stallId, lineId);
+    executor.db
+      .prepare(
+        `DELETE FROM sale_farmer_allocations WHERE stall_id = ? AND sale_id = ? AND sale_line_id = ?`,
+      )
+      .run(stallId, saleId, lineId);
+    executor.db
+      .prepare(`DELETE FROM sale_lines WHERE stall_id = ? AND sale_id = ? AND id = ?`)
+      .run(stallId, saleId, lineId);
   }
-  executor.db
-    .prepare(`DELETE FROM sale_farmer_allocations WHERE stall_id = ? AND sale_id = ?`)
-    .run(stallId, saleId);
-  executor.db
-    .prepare(`DELETE FROM sale_lines WHERE stall_id = ? AND sale_id = ?`)
-    .run(stallId, saleId);
 }
 
 export type SaleFarmerAllocationRecord = {
@@ -545,8 +619,9 @@ export function insertSaleDraft(executor: DbExecutor, input: InsertSaleDraftInpu
     .prepare(
       `INSERT INTO sales (
          id, stall_id, trader_id, business_date, status, revision,
-         corrects_sale_id, draft_reference, finalized_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, 'draft', 1, ?, ?, NULL, ?, ?)`,
+         corrects_sale_id, draft_reference, packaging_rent_minor, man_rent_minor,
+         finalized_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'draft', 1, ?, ?, ?, ?, NULL, ?, ?)`,
     )
     .run(
       input.id,
@@ -555,6 +630,8 @@ export function insertSaleDraft(executor: DbExecutor, input: InsertSaleDraftInpu
       input.businessDate,
       input.correctsSaleId ?? null,
       input.draftReference ?? null,
+      moneyMinorToSqliteInteger(input.packagingRentMinor ?? 0),
+      moneyMinorToSqliteInteger(input.manRentMinor ?? 0),
       input.createdAt,
       input.updatedAt,
     );
@@ -574,12 +651,19 @@ export function replaceSaleDraftWithExpectedRevision(
   const result = executor.db
     .prepare(
       `UPDATE sales
-       SET trader_id = ?, business_date = ?, revision = revision + 1, updated_at = ?
+       SET trader_id = ?, business_date = ?,
+           packaging_rent_minor = COALESCE(?, packaging_rent_minor),
+           man_rent_minor = COALESCE(?, man_rent_minor),
+           revision = revision + 1, updated_at = ?
        WHERE id = ? AND stall_id = ? AND revision = ? AND status = 'draft'`,
     )
     .run(
       input.traderId,
       input.businessDate,
+      input.packagingRentMinor === undefined
+        ? null
+        : moneyMinorToSqliteInteger(input.packagingRentMinor),
+      input.manRentMinor === undefined ? null : moneyMinorToSqliteInteger(input.manRentMinor),
       input.updatedAt,
       input.saleId,
       input.stallId,
@@ -590,8 +674,8 @@ export function replaceSaleDraftWithExpectedRevision(
     throw new RevisionConflictError("Sale draft revision conflict or draft is not editable.");
   }
 
-  deleteSaleChildren(executor, input.stallId, input.saleId);
-  insertLines(executor, input.stallId, input.saleId, input.lines);
+  deleteSaleChildren(executor, input.stallId, input.saleId, input.lockedLineIds);
+  insertLines(executor, input.stallId, input.saleId, input.lines, input.lockedLineIds);
 
   const updated = getSaleById(executor, input.stallId, input.saleId);
   if (updated === null) {
@@ -849,14 +933,14 @@ export function insertFinalizedTraderBill(
     .prepare(
       `INSERT INTO trader_bills (
          id, stall_id, sale_id, trader_id, bill_number, business_date, status, revision,
-         total_amount_minor, payment_status, created_at, updated_at,
+         total_amount_minor, packaging_rent_minor, man_rent_minor, payment_status, created_at, updated_at,
          trader_short_code, trader_display_name, bill_type,
          commission_policy_id, commission_version_id, calculation_fingerprint, posting_id,
          total_commission_minor, total_farmer_receives_minor, finalized_at,
          stall_display_name, stall_address
        ) VALUES (
          ?, ?, ?, ?, ?, ?, 'finalized', 1,
-         ?, 'unpaid', ?, ?,
+         ?, ?, ?, 'unpaid', ?, ?,
          ?, ?, 'trader',
          ?, ?, ?, ?,
          ?, ?, ?,
@@ -871,6 +955,8 @@ export function insertFinalizedTraderBill(
       input.billNumber,
       input.businessDate,
       moneyMinorToSqliteInteger(input.totalAmountMinor),
+      moneyMinorToSqliteInteger(input.packagingRentMinor ?? 0),
+      moneyMinorToSqliteInteger(input.manRentMinor ?? 0),
       input.createdAt,
       input.updatedAt,
       input.traderShortCode,
@@ -902,7 +988,7 @@ export function getTraderBillById(
     .prepare(
       `SELECT id, stall_id, sale_id, trader_id, trader_short_code, trader_display_name,
               stall_display_name, stall_address,
-              bill_type, bill_number, business_date, status, total_amount_minor, payment_status,
+              bill_type, bill_number, business_date, status, total_amount_minor, packaging_rent_minor, man_rent_minor, payment_status,
               commission_policy_id, commission_version_id, calculation_fingerprint, posting_id,
               total_commission_minor, total_farmer_receives_minor, finalized_at,
               created_at, updated_at,
@@ -926,7 +1012,7 @@ export function getTraderBillBySaleId(
     .prepare(
       `SELECT id, stall_id, sale_id, trader_id, trader_short_code, trader_display_name,
               stall_display_name, stall_address,
-              bill_type, bill_number, business_date, status, total_amount_minor, payment_status,
+              bill_type, bill_number, business_date, status, total_amount_minor, packaging_rent_minor, man_rent_minor, payment_status,
               commission_policy_id, commission_version_id, calculation_fingerprint, posting_id,
               total_commission_minor, total_farmer_receives_minor, finalized_at,
               created_at, updated_at,
@@ -980,6 +1066,8 @@ function mapTraderBillDetail(row: Record<string, unknown>): TraderBillDetailReco
       "trader_bills.replacement_trader_bill_id",
     ),
     totalAmountMinor: moneyMinorFromSqliteInteger(row["total_amount_minor"]),
+    packagingRentMinor: optionalMoney(row["packaging_rent_minor"]) ?? 0,
+    manRentMinor: optionalMoney(row["man_rent_minor"]) ?? 0,
     paymentStatus,
     commissionPolicyId: requireString(
       row["commission_policy_id"],

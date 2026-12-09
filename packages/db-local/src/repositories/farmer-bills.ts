@@ -2,6 +2,7 @@ import {
   moneyMinorFromSqliteInteger,
   moneyMinorToSqliteInteger,
   weightHundredthsFromSqliteInteger,
+  weightHundredthsToSqliteInteger,
 } from "../numeric.js";
 import {
   optionalString,
@@ -15,6 +16,8 @@ import { RepositoryError, type DbExecutor } from "./types.js";
 export type FarmerSaleLineQueryRow = {
   saleLineId: string;
   saleId: string;
+  sourceStatus?: "finalized" | "draft";
+  draftReference?: string | null;
   traderBillId: string | null;
   traderBillNumber: string | null;
   traderId: string;
@@ -40,6 +43,62 @@ export type FarmerSaleLineQueryRow = {
   packageTypeId: string | null;
   packageTypeCode: string | null;
   packageTypeDisplayName: string | null;
+};
+
+export type FarmerPendingDraftLineQueryRow = {
+  saleLineId: string;
+  saleId: string;
+  draftReference: string | null;
+  traderId: string;
+  traderShortCode: string;
+  traderDisplayName: string;
+  businessDate: string;
+  vegetableId: string;
+  vegetableCode: string;
+  vegetableDisplayName: string;
+  packageTypeId: string | null;
+  packageTypeCode: string | null;
+  packageTypeDisplayName: string | null;
+  packagingWeightHundredths: number;
+  packageCount: number;
+  grossWeightHundredths: number;
+  unitPricePerKgMinor: number;
+  notes: string | null;
+  weights: Array<{
+    rowKey: string;
+    packageTypeId: string | null;
+    grossWeightHundredths: number;
+  }>;
+};
+
+export type LockedFarmerBilledSaleLine = {
+  saleLineId: string;
+  farmerBillId: string;
+  billNumber: string;
+};
+
+export type SnapshotFarmerBilledDraftLineInput = {
+  stallId: string;
+  saleId: string;
+  lineId: string;
+  farmerId: string;
+  farmerShortCode: string;
+  farmerDisplayName: string;
+  vegetableShortCode: string;
+  vegetableDisplayName: string;
+  packageTypeId: string;
+  packageTypeShortCode: string;
+  packageTypeDisplayName: string;
+  grossWeightHundredths: number;
+  netWeightHundredths: number;
+  lineSaleAmountMinor: number;
+  appliedCommissionRatePerKgMinor: number;
+  appliedCommissionAmountMinor: number;
+  commissionPolicyId: string;
+  commissionVersionId: string;
+  commissionBandId: string;
+  traderPaysMinor: number;
+  farmerReceivesMinor: number;
 };
 
 export type FarmerSalesSummaryRecord = {
@@ -171,8 +230,7 @@ function farmerSalesWhere(input: ListFarmerSalesInput): {
   let where = `
     sl.stall_id = ?
     AND sl.farmer_id = ?
-    AND s.status = 'finalized'
-    AND s.correction_status = 'active'
+    AND ((s.status = 'finalized' AND s.correction_status = 'active') OR fbl.sale_line_id IS NOT NULL)
   `;
   if (input.businessDateFrom !== undefined) {
     where += ` AND s.business_date >= ?`;
@@ -209,9 +267,12 @@ const FARMER_SALES_FROM = `
 
 function mapFarmerSaleLineRow(row: Record<string, unknown>): FarmerSaleLineQueryRow {
   const farmerBillId = optionalString(row["farmer_bill_id"], "farmer_bill_id");
+  const saleStatus = optionalString(row["sale_status"], "sale_status");
   return {
     saleLineId: requireString(row["sale_line_id"], "sale_line_id"),
     saleId: requireString(row["sale_id"], "sale_id"),
+    sourceStatus: saleStatus === "draft" ? "draft" : "finalized",
+    draftReference: optionalString(row["draft_reference"], "draft_reference"),
     traderBillId: optionalString(row["trader_bill_id"], "trader_bill_id"),
     traderBillNumber: optionalString(row["trader_bill_number"], "trader_bill_number"),
     traderId: requireString(row["trader_id"], "trader_id"),
@@ -251,6 +312,8 @@ const FARMER_SALES_SELECT = `
   SELECT
     sl.id AS sale_line_id,
     sl.sale_id AS sale_id,
+    s.status AS sale_status,
+    s.draft_reference AS draft_reference,
     tb.id AS trader_bill_id,
     tb.bill_number AS trader_bill_number,
     s.trader_id AS trader_id,
@@ -337,6 +400,271 @@ export function listFarmerSaleLines(
     totalCount,
     items: rows.map(mapFarmerSaleLineRow),
   };
+}
+
+function hydrateDraftLineWeights(
+  executor: DbExecutor,
+  stallId: string,
+  saleLineIds: readonly string[],
+): Map<
+  string,
+  Array<{ rowKey: string; packageTypeId: string | null; grossWeightHundredths: number }>
+> {
+  const byLine = new Map<
+    string,
+    Array<{ rowKey: string; packageTypeId: string | null; grossWeightHundredths: number }>
+  >();
+  if (saleLineIds.length === 0) {
+    return byLine;
+  }
+  const placeholders = saleLineIds.map(() => "?").join(", ");
+  const weightRows = executor.db
+    .prepare(
+      `SELECT sale_line_id, row_key, gross_weight_hundredths
+       FROM sale_line_package_weights
+       WHERE stall_id = ? AND sale_line_id IN (${placeholders})
+       ORDER BY package_index ASC, id ASC`,
+    )
+    .all(stallId, ...saleLineIds) as Array<Record<string, unknown>>;
+  for (const row of weightRows) {
+    const lineId = requireString(row["sale_line_id"], "sale_line_id");
+    const list = byLine.get(lineId) ?? [];
+    list.push({
+      rowKey: requireString(row["row_key"], "row_key"),
+      packageTypeId: null,
+      grossWeightHundredths: weightHundredthsFromSqliteInteger(row["gross_weight_hundredths"]),
+    });
+    byLine.set(lineId, list);
+  }
+  return byLine;
+}
+
+function mapDraftFarmerSaleLineRows(
+  executor: DbExecutor,
+  stallId: string,
+  rows: Array<Record<string, unknown>>,
+): FarmerPendingDraftLineQueryRow[] {
+  const lineIds = rows.map((row) => requireString(row["sale_line_id"], "sale_line_id"));
+  const weightsByLine = hydrateDraftLineWeights(executor, stallId, lineIds);
+  return rows.map((row) => {
+    const saleLineId = requireString(row["sale_line_id"], "sale_line_id");
+    const weights = weightsByLine.get(saleLineId) ?? [];
+    const grossWeightHundredths = weights.reduce(
+      (sum, item) => sum + item.grossWeightHundredths,
+      0,
+    );
+    return {
+      saleLineId,
+      saleId: requireString(row["sale_id"], "sale_id"),
+      draftReference: optionalString(row["draft_reference"], "draft_reference"),
+      traderId: requireString(row["trader_id"], "trader_id"),
+      traderShortCode: requireString(row["trader_short_code"], "trader_short_code"),
+      traderDisplayName: requireString(row["trader_display_name"], "trader_display_name"),
+      businessDate: requireCalendarDate(row["business_date"], "business_date"),
+      vegetableId: requireString(row["vegetable_id"], "vegetable_id"),
+      vegetableCode: requireString(row["vegetable_code"], "vegetable_code"),
+      vegetableDisplayName: requireString(row["vegetable_display_name"], "vegetable_display_name"),
+      packageTypeId: optionalString(row["package_type_id"], "package_type_id"),
+      packageTypeCode: optionalString(row["package_type_code"], "package_type_code"),
+      packageTypeDisplayName: optionalString(
+        row["package_type_display_name"],
+        "package_type_display_name",
+      ),
+      packagingWeightHundredths: weightHundredthsFromSqliteInteger(
+        row["packaging_weight_hundredths"],
+      ),
+      packageCount: weights.length,
+      grossWeightHundredths,
+      unitPricePerKgMinor: moneyMinorFromSqliteInteger(row["unit_price_per_kg_minor"]),
+      notes: optionalString(row["notes"], "notes"),
+      weights,
+    };
+  });
+}
+
+const DRAFT_FARMER_SALES_SELECT = `
+  SELECT
+    sl.id AS sale_line_id,
+    sl.sale_id AS sale_id,
+    s.draft_reference AS draft_reference,
+    s.trader_id AS trader_id,
+    t.short_code AS trader_short_code,
+    t.display_name AS trader_display_name,
+    s.business_date AS business_date,
+    sl.vegetable_id AS vegetable_id,
+    v.short_code AS vegetable_code,
+    v.display_name AS vegetable_display_name,
+    sl.package_type_id AS package_type_id,
+    pt.short_code AS package_type_code,
+    pt.display_name AS package_type_display_name,
+    COALESCE(sl.packaging_weight_hundredths, 0) AS packaging_weight_hundredths,
+    sl.unit_price_per_kg_minor AS unit_price_per_kg_minor,
+    sl.notes AS notes
+  FROM sale_lines sl
+  INNER JOIN sales s ON s.id = sl.sale_id AND s.stall_id = sl.stall_id
+  INNER JOIN traders t ON t.id = s.trader_id AND t.stall_id = s.stall_id
+  INNER JOIN vegetables v ON v.id = sl.vegetable_id AND v.stall_id = sl.stall_id
+  LEFT JOIN package_types pt ON pt.id = sl.package_type_id AND pt.stall_id = sl.stall_id
+  LEFT JOIN farmer_bill_lines fbl ON fbl.sale_line_id = sl.id AND fbl.stall_id = sl.stall_id
+`;
+
+export function listFarmerPendingDraftLines(
+  executor: DbExecutor,
+  input: Omit<ListFarmerSalesInput, "limit" | "offset" | "inclusionStatus">,
+): FarmerPendingDraftLineQueryRow[] {
+  const params: Array<string | number> = [input.stallId, input.farmerId];
+  let where = `
+    sl.stall_id = ?
+    AND sl.farmer_id = ?
+    AND s.status = 'draft'
+    AND fbl.sale_line_id IS NULL
+  `;
+  if (input.businessDateFrom !== undefined) {
+    where += ` AND s.business_date >= ?`;
+    params.push(input.businessDateFrom);
+  }
+  if (input.businessDateTo !== undefined) {
+    where += ` AND s.business_date <= ?`;
+    params.push(input.businessDateTo);
+  }
+  if (input.vegetableId !== undefined) {
+    where += ` AND sl.vegetable_id = ?`;
+    params.push(input.vegetableId);
+  }
+  if (input.traderId !== undefined) {
+    where += ` AND s.trader_id = ?`;
+    params.push(input.traderId);
+  }
+
+  const rows = executor.db
+    .prepare(
+      `${DRAFT_FARMER_SALES_SELECT}
+       WHERE ${where}
+       ORDER BY s.business_date DESC, s.updated_at DESC, sl.line_order ASC, sl.id ASC
+       LIMIT 100`,
+    )
+    .all(...params) as Array<Record<string, unknown>>;
+
+  return mapDraftFarmerSaleLineRows(executor, input.stallId, rows);
+}
+
+export function loadDraftFarmerSaleLinesByIds(
+  executor: DbExecutor,
+  input: {
+    stallId: string;
+    farmerId: string;
+    saleLineIds: readonly string[];
+  },
+): FarmerPendingDraftLineQueryRow[] {
+  if (input.saleLineIds.length === 0) {
+    return [];
+  }
+  const placeholders = input.saleLineIds.map(() => "?").join(", ");
+  const rows = executor.db
+    .prepare(
+      `${DRAFT_FARMER_SALES_SELECT}
+       WHERE sl.stall_id = ?
+         AND sl.farmer_id = ?
+         AND s.status = 'draft'
+         AND fbl.sale_line_id IS NULL
+         AND sl.id IN (${placeholders})
+       ORDER BY s.business_date ASC, sl.line_order ASC, sl.id ASC`,
+    )
+    .all(input.stallId, input.farmerId, ...input.saleLineIds) as Array<Record<string, unknown>>;
+
+  return mapDraftFarmerSaleLineRows(executor, input.stallId, rows);
+}
+
+export function listLockedFarmerBilledSaleLines(
+  executor: DbExecutor,
+  stallId: string,
+  saleId: string,
+): LockedFarmerBilledSaleLine[] {
+  const rows = executor.db
+    .prepare(
+      `SELECT fbl.sale_line_id AS sale_line_id,
+              fbl.farmer_bill_id AS farmer_bill_id,
+              fb.bill_number AS bill_number
+       FROM farmer_bill_lines fbl
+       INNER JOIN farmer_bills fb
+         ON fb.id = fbl.farmer_bill_id AND fb.stall_id = fbl.stall_id
+       WHERE fbl.stall_id = ? AND fbl.sale_id = ?`,
+    )
+    .all(stallId, saleId) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+    saleLineId: requireString(row["sale_line_id"], "sale_line_id"),
+    farmerBillId: requireString(row["farmer_bill_id"], "farmer_bill_id"),
+    billNumber: requireString(row["bill_number"], "bill_number"),
+  }));
+}
+
+export function snapshotFarmerBilledDraftLine(
+  executor: DbExecutor,
+  input: SnapshotFarmerBilledDraftLineInput,
+): void {
+  const lineResult = executor.db
+    .prepare(
+      `UPDATE sale_lines
+       SET farmer_id = ?,
+           farmer_short_code = ?,
+           farmer_display_name = ?,
+           vegetable_short_code = ?,
+           vegetable_display_name = ?,
+           package_type_id = ?,
+           package_type_short_code = ?,
+           package_type_display_name = ?,
+           gross_weight_hundredths = ?,
+           net_weight_hundredths = ?,
+           line_sale_amount_minor = ?,
+           applied_commission_rate_per_kg_minor = ?,
+           applied_commission_amount_minor = ?,
+           commission_policy_id = ?,
+           commission_version_id = ?,
+           commission_band_id = ?,
+           trader_pays_minor = ?,
+           farmer_receives_minor = ?
+       WHERE id = ? AND stall_id = ? AND sale_id = ?`,
+    )
+    .run(
+      input.farmerId,
+      input.farmerShortCode,
+      input.farmerDisplayName,
+      input.vegetableShortCode,
+      input.vegetableDisplayName,
+      input.packageTypeId,
+      input.packageTypeShortCode,
+      input.packageTypeDisplayName,
+      weightHundredthsToSqliteInteger(input.grossWeightHundredths),
+      weightHundredthsToSqliteInteger(input.netWeightHundredths),
+      moneyMinorToSqliteInteger(input.lineSaleAmountMinor),
+      moneyMinorToSqliteInteger(input.appliedCommissionRatePerKgMinor),
+      moneyMinorToSqliteInteger(input.appliedCommissionAmountMinor),
+      input.commissionPolicyId,
+      input.commissionVersionId,
+      input.commissionBandId,
+      moneyMinorToSqliteInteger(input.traderPaysMinor),
+      moneyMinorToSqliteInteger(input.farmerReceivesMinor),
+      input.lineId,
+      input.stallId,
+      input.saleId,
+    );
+  if (lineResult.changes !== 1) {
+    throw new RepositoryError(`Failed to snapshot draft sale line ${input.lineId}.`);
+  }
+
+  executor.db
+    .prepare(
+      `UPDATE sale_farmer_allocations
+       SET allocated_net_weight_hundredths = ?
+       WHERE stall_id = ? AND sale_id = ? AND sale_line_id = ? AND farmer_id = ?`,
+    )
+    .run(
+      weightHundredthsToSqliteInteger(input.netWeightHundredths),
+      input.stallId,
+      input.saleId,
+      input.lineId,
+      input.farmerId,
+    );
 }
 
 export function loadEligibleFarmerSaleLinesByIds(

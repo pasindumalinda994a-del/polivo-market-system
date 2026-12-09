@@ -9,11 +9,7 @@ import { isTemporaryParty } from "./buyer-bill-draft";
 
 /** Layout F modes for Phase 43G preparation, review, and issued view. */
 export type FarmerBillViewMode =
-  | "preparation"
-  | "confirm"
-  | "pending"
-  | "issued"
-  | "outcome_unknown";
+  "preparation" | "confirm" | "pending" | "issued" | "outcome_unknown";
 
 export type FarmerBillIssuePreconditionInput = {
   canIssue: boolean;
@@ -27,9 +23,7 @@ export type FarmerBillIssuePreconditionInput = {
   busy: boolean;
 };
 
-export type FarmerBillIssuePreconditionResult =
-  | { ok: true }
-  | { ok: false; message: string };
+export type FarmerBillIssuePreconditionResult = { ok: true } | { ok: false; message: string };
 
 export const TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE =
   "Temporary farmers cannot receive farmer bills yet. Use a registered farmer, or wait for temporary financial linkage.";
@@ -97,7 +91,11 @@ export function buildFarmerBillConfirmSummary(
   const traderBillNumbers = [
     ...new Set(
       preview.lines
-        .map((line) => line.traderBillNumber)
+        .map(
+          (line) =>
+            line.traderBillNumber ??
+            (line.draftReference ? `${line.draftReference} (Draft)` : null),
+        )
         .filter((value): value is string => value !== null && value.length > 0),
     ),
   ];

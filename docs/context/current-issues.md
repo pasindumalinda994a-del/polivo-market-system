@@ -1798,3 +1798,368 @@ The confirm screen rendered Received now as text from `receivedNowMinor: 0`. The
 - Confirm screen renders the input. Finish + Print with 0 does not call payments. A valid amount finalizes, posts cash for this bill, then prints. Without `payments.receive_trader` the field is disabled and finish still prints at Rs.0.
 - Desktop buyer-bill-finalize + amount-received confirm 17/17. Desktop typecheck. ESLint and Prettier on touched files.
 - Live Electron confirmation pending operator. 
+
+## Temporary parties on buyer drafts (2026-12-08) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-08); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B
+
+### Symptom (owner)
+
+Entering a dotted temporary code such as `fg.` (no party popup) showed Draft error: “Temporary parties cannot be linked to buyer drafts yet…”.
+
+### Root cause
+
+43E deliberately gated temporary draft linkage in the UI (`TEMPORARY_DRAFT_BLOCKED_MESSAGE`) and in stall-service draft create/update (`rejectTemporaryForFinancialWrite` via `validateDraftReferences`). Temporary identity create already worked; the draft could not hold the temporary ID.
+
+### Fix (code, 2026-12-08)
+
+- Draft create/update allows active temporary buyers and farmers; finalize and other financial writes still reject with `TEMPORARY_PARTY`.
+- F10 commit/save/accept no longer block temporary parties; farmer classification is preserved on accept, reload, and line edit.
+- Finish still blocks when the buyer or any accepted-line farmer is temporary; the draft stays editable.
+
+### Operator retest (do this next)
+
+1. Restart Desktop. F10 → enter buyer `fg.` (no Party not found popup) → add a line → draft saves.
+2. Shift and reopen `fg.` → same draft lines return.
+3. Finish remains blocked with the temporary finalize message; no `T-` bill or receipt.
+4. Undotted unknown `fg` still opens the registration popup (permanent path unchanged).
+
+### Verification so far
+
+- stall-service party-identity integration 3/3 (temporary draft create 201; finalize still `TEMPORARY_PARTY`).
+- Desktop buyer-bill-draft + buyer-bill-finalize 25/25 (temporary line detection + finalize blocked).
+- Desktop and stall-service typecheck.
+- Live Electron confirmation pending operator. 
+
+
+## Auto working farmer bill visibility + `GET /farmer-bills/:id` path fix (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); operator Desktop retest pending  
+**Environment** Billing Staff Dashboard (`Farmers → Unpaid / unissued`) + F9 Farmer Bill + stall-service
+
+### Symptom (owner)
+
+When creating a buyer bill, no farmer bill appeared automatically and the operator could not see any farmer bill created according to the buyer bill.
+
+### Root cause
+
+1. Buyer bill creation/finalization intentionally does not auto-issue `F-` `farmer_bills` rows (Phase 24 / ADR 0016: one farmer bill aggregates multiple buyer bills and early `F-` issuance blocks buyer-bill correction).
+2. Dashboard `loadFarmerOpen` listed one bare row per finalized `sale_line` with `billNumber: null` and `draftReference: null` (showing only duplicate farmer short-code chips), and ignored open buyer drafts (`status = 'draft'`).
+3. `GET /farmer-bills/:id` passed literal `path: "/farmer-bills/:id"` to `authorizeAnyBillRead` instead of the concrete `/farmer-bills/${billId}`, breaking Ed25519 path-binding when opening an issued farmer bill by ID.
+4. Opening F9 from the dashboard did not pass the row's `businessDate` and left unbilled lines unticked.
+
+### Fix (code, 2026-12-09)
+
+- Fixed `GET /farmer-bills/:id` in `apps/stall-service/src/http/farmer-billing-routes.ts` to authorize with concrete path `/farmer-bills/${billId}`.
+- Grouped `loadFarmerOpen` in `packages/db-local/src/repositories/billing-staff-dashboard.ts` into one working row per `(farmer, business_date)` (`Unissued · N lines` for finalized unbilled lines; `Pending · D-…` for farmers who only have open buyer drafts on that date).
+- Added read-only `pendingDraftLines` to `GET /farmer-sales` (`@polivo/contracts`, `@polivo/db-local`, `farmer-billing-routes.ts`); `items` and `summary` remain finalized-only so draft lines cannot be issued.
+- Updated `BillingStaffWorkspace.tsx` (`OpenButton` passes row `businessDate` into `openDestination`) and `FarmerBillPopup.tsx` (auto-selects all unbilled finalized lines on load; displays a read-only "Pending from open buyer drafts" panel when open buyer drafts exist).
+
+### Operator retest (do this next)
+
+1. Restart stall-service (`pnpm dev:service`) and Desktop.
+2. F10 → create a buyer draft (`D-…`) with lines for farmer `FA` (do not Finish yet). Dashboard **Farmers → Unpaid / unissued** shows one `FA` row with `Pending · D-…`. Clicking it opens F9 with the read-only pending draft line and **Issue Bill** disabled.
+3. Finish the buyer bill (`T-…`). Dashboard **Farmers → Unpaid / unissued** updates to one `FA` row with `Unissued · N lines` (even with multiple lines/buyer bills for `FA` on that date).
+4. Click that `FA` row → F9 opens with all unbilled lines pre-selected and **Issue Bill** enabled → confirm to issue `F-111111`.
+5. Click the issued `F-111111` row from the dashboard → opens cleanly without a device-proof error.
+
+### Verification so far
+
+- Built `@polivo/contracts` and `@polivo/db-local`.
+- Integration tests: `stall-service.farmer-billing.test.ts` + `stall-service.billing-staff-dashboard.test.ts` 6/6 (concrete path-binding on `GET /farmer-bills/:id`, `pendingDraftLines`, grouped `farmerOpen`).
+- Desktop Vitest: `farmer-bill-popup.test.tsx` + `farmer-bill-issue.test.ts` + `BillingStaffWorkspace.test.tsx` 25/25.
+- Typecheck passed for `@polivo/contracts`, `@polivo/db-local`, `@polivo/stall-service`, `@polivo/desktop`; ESLint clean on touched files.
+- Live Electron confirmation pending operator.
+
+## Farmer bill `unrecognized_keys: pendingDraftLines` (2026-12-09) — fixed (restart Desktop)
+
+**Status** Fixed (2026-12-09); restart `pnpm dev:desktop` required  
+**Environment** Running Electron Desktop (HMR only) talking to restarted `pnpm dev:service`
+
+### Symptom (owner)
+
+Opening a farmer bill showed:  
+`Farmer bill error: [ { "code": "unrecognized_keys", "keys": [ "pendingDraftLines" ], "path": [], "message": "Unrecognized key: \"pendingDraftLines\"" } ]`
+
+### Root cause
+
+`packages/contracts/dist/farmer-billing.js` already included `pendingDraftLines`, and `tsx watch` restarted `pnpm dev:service` so `GET /farmer-sales` began returning it. However, `pnpm dev:desktop` (`electron-vite dev`) only hot-reloaded the React renderer; Electron's **main process** (`apps/desktop/src/main/farmer-billing.ts`) stayed running with the **old** `@polivo/contracts` `z.strictObject` schema cached in Node.js memory.
+
+### Fix (code, 2026-12-09)
+
+- Hardened `apps/desktop/package.json` and `apps/stall-service/package.json` `"dev"` scripts to build `@polivo/contracts` on startup.
+- Updated `apps/desktop/src/main/farmer-billing.ts` to use `safeParse` and return a readable `CONTRACT_MISMATCH` message instructing a Desktop/service restart instead of dumping raw Zod JSON.
+- Added `listFarmerSalesResponseSchema` coverage in `packages/contracts/src/farmer-billing.test.ts`.
+
+### Operator step
+
+1. Stop and restart `pnpm dev:desktop` (Ctrl+C, then `pnpm dev:desktop`) so Electron's main process loads the rebuilt `@polivo/contracts/dist`.
+2. Re-open F9 Farmer Bill (or click the farmer row in **Farmers → Unpaid / unissued**) and confirm the error is gone.
+
+## 36. Issue Farmer Bill directly from open buyer drafts (2026-12-09)
+
+**Status** Fixed (2026-12-09); restart `pnpm dev:service` and `pnpm dev:desktop` if running  
+**Owner report**
+
+> Pending from open buyer drafts (1)  
+> Read-only — finish the buyer bill to include in F- issuance  
+> D-00011 · jk — jk · TV19 — Test Carrot 21  
+> 30.00 kg gross · 1 bags · 200.00/kg · 2026-12-09  
+> dont not show like this show in table because some times user have to finalize the farmer bill before complete buyer bill
+
+### Root cause
+
+Open buyer-draft lines (`status = 'draft'`) were previously excluded from `GET /farmer-sales` `items` and shown in a read-only box below the F9 table, blocking early `F-` issuance before the buyer bill finished.
+
+### Fix (code, 2026-12-09)
+
+- **Contracts & DB (`@polivo/contracts`, `@polivo/db-local`):** Added `sourceStatus` (`"finalized" | "draft"`) and `draftReference` to `farmerSaleLineRowSchema` / `farmerBillPreviewLineSchema`, added `loadDraftFarmerSaleLinesByIds`, `listLockedFarmerBilledSaleLines`, and `snapshotFarmerBilledDraftLine`, and updated `replaceSaleDraftWithExpectedRevision` so locked farmer-billed draft lines are preserved during draft edits without FK crashes.
+- **Stall service (`farmer-bill-commands.ts`, `farmer-billing-routes.ts`, `sale-commands.ts`):**
+  - `GET /farmer-sales` now computes active-policy net weight, sale amount, commission, and farmer net for unbilled buyer-draft lines and returns them directly in `items` and `summary` (with `pendingDraftLines: []`).
+  - `POST /farmer-bills/preview` and `POST /farmer-bills/issue` allow issuing official `F-` bills directly from open buyer draft lines, snapshotting calculated values onto `sale_lines` and posting the farmer's ledger entitlement **once**.
+  - Buyer draft edits reject removing or modifying any locked farmer-billed line with `409 Conflict` naming the `F-` bill number, while allowing new unlocked lines to be added; abandoning a draft with locked lines returns `409 Conflict`.
+  - Finalizing the buyer bill (`T-`) reuses locked line snapshots, posts the full buyer receivable, and skips re-posting farmer ledger entries for already-posted lines so farmer ledgers are never double-posted.
+- **Payments & Dashboard (`payments.ts`, `billing-staff-dashboard.ts`):** Enabled immediate farmer payout eligibility for lines included on an early-issued `F-` bill even while the buyer bill is still a draft, and unified `loadFarmerOpen` into one `unissued_entitlement` row per `(farmer, business_date)`.
+- **Desktop UI (`FarmerBillPopup.tsx`, `farmer-bill-issue.ts`):** Removed the separate read-only pending drafts box; draft lines render directly in the main F9 table with `D-… (Draft)` in the **Original buyer bill** column, auto-selected and ready for **Issue Bill**.
+
+### Verification
+
+- Rebuilt `@polivo/contracts` and `@polivo/db-local`.
+- Typecheck passed across `@polivo/contracts`, `@polivo/db-local`, `@polivo/stall-service`, and `@polivo/desktop`.
+- Vitest passed: `stall-service.farmer-billing.test.ts`, `stall-service.billing-staff-dashboard.test.ts`, `stall-service.sales-drafts.test.ts`, `farmer-billing.test.ts`, and `farmer-bill-popup.test.tsx` (22/22 passed).
+- ESLint & Prettier clean on all modified files.
+
+## 37. F10 blank Buyer Bill close shows “Select a buyer before saving.” (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill popup
+
+### Symptom (owner)
+
+Pressing `F10` to open Buyer Bill and pressing `F10` again without typing anything did not close the popup and instead showed:
+`Draft error — Select a buyer before saving.`
+
+### Root cause
+
+`BuyerBillPopup.saveAndClose()` unconditionally called `saveDraft()`, which requires `buyer !== null` and sets `Draft error: Select a buyer before saving.` even when the popup is blank/unchanged. The same unconditional save also fired redundant `PUT /sales/drafts/:id` updates on unchanged reopened drafts, created empty 0-line drafts when a buyer was selected with no lines, and omitted `busy`/`loading` from the `onRegisterSaveClose` effect dependency array.
+
+### Fix (code, 2026-12-09)
+
+- Added pure `resolveBuyerBillCloseAction` in `apps/desktop/src/renderer/src/billing-staff/buyer-bill-draft.ts`:
+  - Returns `"noop"` while `busy || loading`.
+  - Returns `"close_directly"` when `!dirty && !entryDirty` (fresh blank popup or unchanged reopened draft) or when `saleId === null && lineCount === 0 && !entryDirty` (buyer picked with zero accepted lines — avoids creating an empty 0-line draft).
+  - Returns `"save_and_close"` when `entryDirty` (preserves unsaved line input with the existing validation message) or when dirty draft changes need durable saving.
+- Updated `BuyerBillPopup.tsx`: `saveAndClose()` uses `resolveBuyerBillCloseAction`, closes directly without error or API call on `"close_directly"`, includes `busy` and `loading` in `onRegisterSaveClose` dependencies, keeps the explicit **Save draft** button calling `saveDraft()` directly, and keeps **Back / F10 save & close** enabled when `"close_directly"` applies.
+
+### Operator retest (do this next)
+
+1. Press `F10` to open Buyer Bill, then press `F10` again without typing anything → popup closes immediately with no error.
+2. Press `F10`, click **Save draft** without selecting a buyer → still shows `Select a buyer before saving.`.
+3. Press `F10`, type into an in-progress line (e.g. Gross kg), press `F10` → stays open with `Finish or clear the in-progress line before saving the draft.`.
+4. Open an existing draft from the dashboard, make no edits, press `F10` → closes cleanly without saving.
+
+### Verification so far
+
+- Vitest: `buyer-bill-draft.test.ts`, `BillingStaffWorkspace.test.tsx`, `buyer-bill-shift.test.tsx`, `buyer-bill-amount-received.test.tsx`, `popup-controller.test.ts` — 5 files, 41/41 passed.
+- `@polivo/desktop` typecheck, ESLint, and Prettier check all passed.
+- Live Electron confirmation pending operator.
+
+## 38. F10 multi-package vegetable gets stuck on Vegetable input (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B line entry
+
+### Symptom (owner)
+
+When typing/selecting a vegetable with 1 package type, the package auto-mapped and focus moved directly to **Gross kg**. When selecting a vegetable with 2+ package types, focus stayed stuck on the **Vegetable** input and pressing Enter did not advance to **Package** or **Gross kg**.
+
+### Root cause
+
+`BuyerBillPopup.tsx` included `"package"` in `FocusTarget` and called `setFocusTarget("package")` on vegetable change, but had no `packageInputRef`, did not pass `inputRef` to the Package `ReferenceCombobox`, and had no `focusTarget === "package"` branch in the focus `useEffect`. Single-package vegetables only appeared to work because the auto-map effect later called `setFocusTarget("gross")`.
+
+### Fix (code, 2026-12-09)
+
+- Added `packageInputRef` in `apps/desktop/src/renderer/src/billing-staff/BuyerBillPopup.tsx`, passed `inputRef={packageInputRef}` to the Package `ReferenceCombobox`, and added the `focusTarget === "package"` branch to the focus `useEffect`.
+- Removed the premature `setFocusTarget("package")` from Vegetable `onChange` so 1-package vegetables do not flash the Package dropdown before rules load.
+- Updated the `rulesReadyForVegetable` effect: when `activeRules.length > 1`, sets `focusTarget("package")` and imperatively focuses `packageInputRef` so the Package combobox opens with the eligible packages ready for immediate keyboard selection; when `activeRules.length === 1`, auto-maps the package and focuses `grossRef`.
+- Updated Package `ReferenceCombobox` `onChange` to imperatively focus `grossRef` alongside `setFocusTarget("gross")` so selecting a package always advances to **Gross kg**.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill, select a buyer and farmer, then type/select a vegetable with **2+ active package types**.
+2. Expect focus to move immediately to **Package** with the eligible packages listed; press `ArrowDown` / `Enter` (or type package code + `Enter`) → focus moves to **Gross kg**.
+3. Select a vegetable with **1 active package type** → package auto-maps and focus moves directly to **Gross kg** without flashing Package.
+
+### Verification so far
+
+- Vitest: `BillingStaffWorkspace.test.tsx`, `buyer-bill-draft.test.ts`, `buyer-bill-keyboard.test.ts`, `vegetable-package-rule-ui.test.ts` — 4 files, 38/38 passed.
+- `@polivo/desktop` typecheck, ESLint, and Prettier check all passed.
+- Live Electron confirmation pending operator.
+
+## 39. Buyer bill bill-level “Man rent” deduction (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); restart `pnpm dev:service` and `pnpm dev:desktop` (and run local DB migration if needed)  
+**Environment** Billing Staff F10 Layout B Buyer Bill draft, Confirm Finish, Posted Bill, Print
+
+### Requirement (owner-confirmed 2026-12-09)
+
+Add a bill-level **Man rent** input on the Buyer Bill draft that decreases the Buyer Bill total / buyer receivable only; Farmer entitlement and Stall commission remain unchanged (stall bears the deduction).
+
+### Implementation (code, 2026-12-09)
+
+- **Local DB (`@polivo/db-local`):** Added migration `029_sale_man_rent.sql` (`sales.man_rent_minor` and `trader_bills.man_rent_minor`, `INTEGER NOT NULL DEFAULT 0 CHECK (man_rent_minor >= 0)`) and updated `packages/db-local/src/repositories/sales.ts` to read/write `man_rent_minor`.
+- **Contracts (`@polivo/contracts`):** Added `manRentMinor` (default `0`) to `createSaleDraftRequestSchema`, `updateSaleDraftRequestSchema`, `saleDraftRecordSchema`, `salePreviewResponseSchema`, and `traderBillRecordSchema`.
+- **Stall service (`apps/stall-service/src/commands/sale-commands.ts`):**
+  - Persists `manRentMinor` on draft create/update and includes it in the SHA-256 `calculationFingerprint`.
+  - Validates `manRentMinor <= totalSaleAmountMinor` (preview returns `readyToFinalize: false` with `MAN_RENT_EXCEEDS_TOTAL`; finalize rejects with `409 Conflict`).
+  - Computes `totalTraderPaysMinor = totalSaleAmountMinor - manRentMinor`, posts the reduced buyer `trader_receivable` ledger entry, and stores `manRentMinor` + reduced `totalAmountMinor` on `trader_bills` while leaving commission and farmer entitlements unchanged.
+- **Printing (`@polivo/domain`):** Updated `print-view-model-render.ts` to show `Subtotal`, `Man rent (-)` and `Bill total` on printed Buyer Bills when `manRentMinor > 0`.
+- **Desktop UI (`@polivo/desktop`):** Added `parseManRentInput` and `netBuyerTotalMinor` in `buyer-bill-draft.ts`, wired the **Man rent (-)** input in `BuyerBillPopup.tsx` draft summary (persisted on save, restored on reload, reset on Shift/Discard), and displayed `Man rent (-)` on Confirm Finish and Posted Bill views.
+
+### Operator retest (do this next)
+
+1. Run local DB migration (`pnpm --filter @polivo/stall-service db:migrate` if your host DB does not auto-migrate on start) and restart `pnpm dev:service` and `pnpm dev:desktop`.
+2. Open F10 Buyer Bill, add a line, enter a **Man rent (-)** amount → verify **Buyer total** decreases by that amount.
+3. Click **Finish** / **Finish + Print** → verify **Final total (ADR 0003)** and posted **Bill total** reflect `subtotal - man rent`, while Farmer bill entitlement and commission stay unchanged.
+4. Enter a Man rent larger than the subtotal → verify inline error and preview/finalize block.
+
+### Verification so far
+
+- Built `@polivo/contracts`, `@polivo/db-local`, and `@polivo/domain`.
+- Tests passed: `packages/db-local` `sales.test.ts` (3/3); `tests/integration/stall-service.sales-billing.test.ts` (6/6); desktop Vitest (`buyer-bill-draft`, `buyer-bill-finalize`, `buyer-bill-amount-received`, `buyer-bill-shift`, `BillingStaffWorkspace` — 5 files, 51/51).
+- Typecheck passed for `@polivo/stall-service` and `@polivo/desktop`; ESLint & Prettier clean on all modified files.
+- Live Electron confirmation pending operator.
+
+## 40. Buyer bill per-line “Man rent” deduction (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); run `pnpm --filter @polivo/db-local db:migrate` (migration `030_sale_line_man_rent.sql`) and restart `pnpm dev:service` and `pnpm dev:desktop`  
+**Environment** Billing Staff F10 Layout B Buyer Bill line entry, Draft lines table, Draft summary, Confirm Finish, Posted Bill, Print
+
+### Requirement (owner-confirmed 2026-12-09)
+
+Move **Man rent** from a bill-level input to a **per-line** field on Buyer Bill lines. Each line's Man rent reduces only that line's buyer payable (`line.traderPaysMinor = line.saleAmountMinor - line.manRentMinor`), and the bill-level `manRentMinor` is the sum of line Man rents (`totalTraderPaysMinor = totalSaleAmountMinor - totalManRentMinor`). Farmer entitlement and Stall commission remain unchanged.
+
+### Implementation (code, 2026-12-09)
+
+- **Local DB (`@polivo/db-local`):** Added additive migration `030_sale_line_man_rent.sql` (`sale_lines.man_rent_minor INTEGER NOT NULL DEFAULT 0 CHECK (man_rent_minor >= 0)`); kept `029_sale_man_rent.sql` untouched and `sales.man_rent_minor` / `trader_bills.man_rent_minor` storing the bill-level sum. Updated `packages/db-local/src/repositories/sales.ts` to read/write `sale_lines.man_rent_minor`.
+- **Contracts (`@polivo/contracts`):** Added `manRentMinor` (default `0`) to `saleDraftLineInputSchema`, `saleDraftLineRecordSchema`, `salePreviewLineBreakdownSchema`, and `finalizedSaleLineSchema`.
+- **Stall service (`apps/stall-service/src/commands/sale-commands.ts`):**
+  - Maps per-line `manRentMinor`, stores the summed `totalManRentMinor` on `sales.man_rent_minor`, and includes per-line `manRentMinor` in `calculationFingerprint`.
+  - Validates per-line `lineManRentMinor <= line.saleAmountMinor` (preview returns `readyToFinalize: false` with `MAN_RENT_EXCEEDS_LINE_TOTAL` + `lineIndex`; finalize rejects with `409 Conflict`).
+  - Computes net per-line `traderPaysMinor = line.saleAmountMinor - lineManRentMinor`, stores net per-line `trader_pays_minor` and summed `man_rent_minor` on `trader_bills`, posts `totalTraderPaysMinor` to the buyer's `trader_receivable` ledger entry, and leaves farmer entitlements and commission unchanged.
+- **Desktop UI (`@polivo/desktop`):**
+  - Updated `buyer-bill-draft.ts` (`BuyerBillAcceptedLine.manRentMinor`, `BuyerBillLineDraftInput.manRentText`, per-line validation `0 <= manRentMinor <= vegetableValueMinor`, and `summarizeBuyerBillLines(lines)` summing line `manRentMinor`).
+  - Updated `BuyerBillPopup.tsx`: moved **Man rent (-)** input into Line Entry row 2 (`Gross kg` → Enter → `Price / kg` → Enter → `Package qty` → Enter → `Man rent (-)` → Enter → `acceptLine()`), added a **Man rent** column to the Draft lines table, restored/reset `manRentText` on edit/clear, and replaced the draft summary input with a read-only summed **Man rent (-)** total. Confirm Finish, Posted Bill, and Print continue showing total `Man rent (-)` when `> 0`.
+
+### Operator retest (do this next)
+
+1. Run `pnpm --filter @polivo/db-local db:migrate` (applies `030_sale_line_man_rent.sql`) and restart `pnpm dev:service` and `pnpm dev:desktop`.
+2. Open F10 Buyer Bill, enter a line: `Gross kg` → `Enter` → `Price / kg` → `Enter` → `Package qty` → `Enter` → focus lands on **Man rent (-)** (blank = `0`, or type an amount) → `Enter` accepts the line.
+3. Verify the Draft lines table shows each line's **Man rent** and net **Total**, and the Draft summary shows the summed **Man rent (-)** and reduced **Buyer total**.
+4. Enter a Man rent larger than a line's subtotal → verify inline error blocks adding the line.
+5. Click **Finish** / **Finish + Print** → verify Confirm Finish, Posted Bill, and Print show the summed `Man rent (-)` and reduced `Bill total`, while Farmer entitlement and commission remain unchanged.
+
+### Verification so far
+
+- Rebuilt `@polivo/contracts` and `@polivo/db-local`.
+- Tests passed: `packages/db-local` `sales.test.ts` (3/3); `tests/integration/stall-service.sales-billing.test.ts` (6/6); desktop Vitest (`buyer-bill-draft.test.ts` + `BillingStaffWorkspace.test.tsx`, 29/29).
+- Typecheck passed for `@polivo/stall-service` and `@polivo/desktop`; ESLint & Prettier clean on all modified files.
+- Live Electron confirmation pending operator.
+
+## 41. Buyer bill `unrecognized_keys: ["manRentMinor"]` + `Stale draft` after per-line Man rent update (2026-12-09) — resolved (restart `pnpm dev:desktop`)
+
+**Status** Resolved in code & runtime guidance (2026-12-09); **stop and restart `pnpm dev:desktop`** so Electron's main process loads the rebuilt `@polivo/contracts`  
+**Environment** Billing Staff F10 Layout B Buyer Bill draft save (`PUT /sales/drafts/:saleId`)
+
+### Root cause
+
+1. `apps/desktop/electron.vite.config.ts` externalizes `@polivo/contracts` for the Electron main process (`externalizeDepsPlugin()`), so Node caches `@polivo/contracts/dist/sales-billing.js` at startup and does **not** reload it on Vite renderer HMR.
+2. After rebuilding `@polivo/contracts` and restarting `pnpm dev:service`, the still-running `pnpm dev:desktop` hot-reloaded only the renderer (`BuyerBillPopup.tsx`).
+3. `PUT /sales/drafts/:id` succeeded on `stall-service` (advancing SQLite draft revision `1 → 2` and returning `lines[0].manRentMinor`), then failed `saleDraftRecordSchema.parse(...)` in Electron's stale main process with `unrecognized_keys: ["manRentMinor"]`.
+4. Because `BuyerBillPopup` kept its local revision at `1`, the next save sent `expectedRevision: 1` against DB revision `2`, producing `409 Conflict` (`Stale draft: Sale draft revision conflict or draft is not editable.`).
+
+### Fix (code, 2026-12-09)
+
+- Added `parseHostJson` in `apps/desktop/src/main/sales-billing.ts` so `2xx` host responses that fail JSON/schema validation return `code: "CONTRACT_MISMATCH"` with a clear operator message (`"Desktop app and stall service schemas are out of sync. Restart the desktop app."`) instead of surfacing raw Zod JSON under `SERVICE_UNAVAILABLE`.
+- Added unit tests in `apps/desktop/src/main/sales-billing.test.ts` (3/3 passed).
+
+### Operator action
+
+- Fully stop and restart `pnpm dev:desktop`, then retest F10 Buyer Bill with `Man rent = 0` and `Man rent = 10` (click **Reload authoritative draft** if resuming the draft saved at revision 2).
+
+## 42. Esc in F10 “Party not found” popup closes both Party not found and Buyer Bill (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill popup (`PartyIdentitySelector` in `popup` mode)
+
+### Symptom (owner)
+
+Pressing `F10` to open Buyer Bill, typing an unregistered buyer short code (e.g. `uy`), pressing `Enter` to open the **Party not found** popup, and then pressing `Esc` to cancel saving the party closed **both** the **Party not found** popup and the underlying **Buyer bill** popup.
+
+### Root cause
+
+1. In `apps/desktop/src/renderer/src/billing-staff/PartyIdentitySelector.tsx`, the nested **Party not found** `<DialogContent>` `onEscapeKeyDown` handler (invoked by Radix `useEscapeKeydown` on `document` in the capture phase) called `event.preventDefault()` and `cancelRegistration()` (`setInline(false)`), but did **not** call `event.stopPropagation()`.
+2. In Electron (Chromium), after the native `document` capture listener returned, Blink ran a microtask checkpoint before continuing propagation to `window`, flushing React's `setInline(false)` and running `PartyIdentitySelector`'s `useEffect` cleanup (`layers.setLayer(null, ownerId)`), which removed `"inline"` from `popup.layers`.
+3. The same `Escape` `keydown` event then bubbled to `window`'s `createBillingStaffShortcutListener` in `BillingStaffWorkspace.tsx`, saw `popup.layers = ["primary"]` with `unsaved = false`, and closed the Buyer Bill popup (`CLOSED_POPUP`).
+
+### Fix (code, 2026-12-09)
+
+- Added `event.stopPropagation()` to `<DialogContent aria-label="Party not found">` `onEscapeKeyDown` in `apps/desktop/src/renderer/src/billing-staff/PartyIdentitySelector.tsx` so `Escape` handled by the nested dialog does not bubble to the workspace `window` shortcut listener.
+- Added regression tests in `apps/desktop/src/renderer/src/billing-staff/BillingStaffWorkspace.test.tsx` verifying `Escape` does not reach `window`, closes only **Party not found** (for both buyer and farmer), keeps the Buyer Bill dialog open with no unsaved-guard message, and still allows a subsequent `Escape` to close a clean Buyer Bill popup.
+
+### Operator retest (do this next)
+
+1. Press `F10` to open Buyer Bill, type an unregistered buyer code (e.g. `uy`), press `Enter` → **Party not found** popup opens.
+2. Press `Esc` → only **Party not found** closes; Buyer Bill stays open and the unregistered buyer is not saved.
+3. Press `Esc` a second time on the clean Buyer Bill → Buyer Bill closes normally.
+
+### Verification so far
+
+- Vitest: `BillingStaffWorkspace.test.tsx`, `PartyIdentitySelector.test.tsx`, `popup-controller.test.ts`, `billing-staff-shortcuts.test.ts` — 4 files, 35/35 passed.
+- `@polivo/desktop` typecheck, ESLint, and Prettier check all passed.
+- Live Electron confirmation pending operator.
+
+## 43. Buyer billing calculation (vegetable packaging rent + bag qty + man rent + commission) & reopen rent reset (2026-12-09) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-09); run `pnpm --filter @polivo/db-local db:migrate` (migration `031_sale_packaging_rent.sql`) and restart `pnpm dev:service` and `pnpm dev:desktop`  
+**Environment** Billing Staff F10 Layout B Buyer Bill draft, reopen, Confirm Finish, Posted Bill, Print, Recent bills dashboard
+
+### Symptom (owner)
+
+Buyer billing calculation was inconsistent across vegetable packaging rent, commissions, buyer totals, and man rent, and reopening the same buyer bill draft reset packaging rent to `0` (and bag quantity to `1`).
+
+### Root cause
+
+1. `buyer-bill-draft.ts` (`buildBuyerBillLine` / `toSaleDraftLines`) collapsed entered `packageQuantity` into a single `weights.rows` row and did not persist `packageQuantity` or `rentPerPackageMinor`. On reopen, `acceptedLineFromSaleDraftLine` derived `packageQuantity = Math.max(line.weights.length, 1)` (always `1`) and hardcoded `rentPerPackageMinor: 0` / `totalPackagingRentMinor: 0`.
+2. `summarizeBuyerBillLines` omitted `packagingRentMinor` from `netBuyerTotalMinor` (`vegetableSubtotal - manRent`), contradicting each line's `buyerLineTotalMinor` (`vegetableValue + packagingRent - manRent`).
+3. `stall-service` (`sale-commands.ts`) and SQLite (`sale_lines`, `sales`, `trader_bills`) did not persist or include packaging rent in preview, finalization, buyer `trader_receivable` ledger posting, printed buyer bills, or the dashboard's Recent bills table.
+
+### Fix (code, 2026-12-09 — owner-confirmed formula)
+
+Confirmed formula (exact paisa/cents per ADR 0003):
+- `netWeight = grossWeight - (packageQty × deductionPerPackage)`
+- `vegetableValue = round(netWeight × pricePerKg)`
+- `packagingRent (+) = packageQty × rentPerPackage`
+- `buyerLinePayable = vegetableValue + packagingRent - manRent` (with `0 <= manRent <= vegetableValue + packagingRent`)
+- `commission = bandRatePerKg × netWeight` and `farmerEntitlement = vegetableValue - commission` (unchanged by packaging rent or man rent)
+
+Changes:
+- **Local DB (`@polivo/db-local`):** Added additive migration `031_sale_packaging_rent.sql` (`package_quantity`, `rent_per_package_minor`, `packaging_rent_minor` on `sale_lines`; `packaging_rent_minor` on `sales` and `trader_bills`) and updated `sales.ts` and `billing-staff-dashboard.ts` (`loadRecentLines`).
+- **Contracts (`@polivo/contracts`):** Added `packageQuantity`, `rentPerPackageMinor`, and `packagingRentMinor` across `sales-billing.ts` schemas and `packagingRentMinor` / `rentSupported: z.boolean()` on `billingStaffRecentLineSchema`.
+- **Stall service & Printing (`apps/stall-service`, `@polivo/domain`):** Updated `sale-commands.ts` to compute/persist packaging rent on draft create/update, include `packageQuantity` and `packagingRentMinor` in `calculationFingerprint`, calculate `traderPaysMinor = saleAmountMinor + packagingRentMinor - manRentMinor` in preview/finalize/ledger while keeping commission & farmer entitlement unchanged, and updated `print-view-model-render.ts` to show `Subtotal`, `Packaging rent (+)`, `Man rent (-)`, and `Bill total`.
+- **Desktop UI (`@polivo/desktop`):** Updated `buyer-bill-draft.ts`, `buyer-bill-finalize.ts`, `BuyerBillPopup.tsx`, `BillingStaffWorkspace.tsx`, and `billing-editor.ts` to persist/rehydrate bag quantity and packaging rent on reopen, align Draft summary **Buyer total** with line totals and authoritative preview/finalize totals, show authoritative **Packaging rent (+)** on Draft/Confirm/Posted views, and display packaging rent in Recent bills.
+
+### Operator retest (do this next)
+
+1. Run `pnpm --filter @polivo/db-local db:migrate` (applies `031_sale_packaging_rent.sql`) and fully restart `pnpm dev:service` and `pnpm dev:desktop`.
+2. Open F10 Buyer Bill, add a multi-bag line (e.g. `Qty = 3`, `Gross = 75 kg`, rule deduction `4 kg/bag`, rule rent `180/bag`, `Price = 100/kg`, `Man rent = 100`) → verify `Net = 63 kg`, `Vegetable subtotal = 6,300`, `Packaging rent (+) = 540`, `Man rent (-) = 100`, and both line Total and Buyer total = `6,740`.
+3. Close/save and reopen the same buyer draft → verify `Bags = 3`, `Rent = 540`, `Man rent = 100`, and `Buyer total = 6,740` remain intact (no reset to `0` or `1`).
+4. Click **Finish** → verify Confirm Finish, Posted Bill, and Print show `Packaging rent (+)`, `Man rent (-)`, and `Bill total = 6,740`, while Farmer bill entitlement and commission stay based on `6,300` (`63 kg × 100`).
+
+### Verification so far
+
+- Rebuilt `@polivo/contracts`, `@polivo/db-local`, and `@polivo/domain`.
+- Tests passed: `@polivo/db-local` `sales.test.ts` (3/3); integration `stall-service.sales-billing.test.ts` + `stall-service.billing-staff-dashboard.test.ts` (10/10); desktop Vitest `buyer-bill-draft.test.ts` + `buyer-bill-finalize.test.ts` + `BillingStaffWorkspace.test.tsx` (47/47).
+- Typecheck passed for `@polivo/stall-service` and `@polivo/desktop`; ESLint & Prettier clean on all modified files.
+- Live Electron confirmation pending operator. 

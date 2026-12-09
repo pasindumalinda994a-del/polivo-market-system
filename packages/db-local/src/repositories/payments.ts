@@ -793,7 +793,7 @@ export function listEligibleFarmerSaleLineObligations(
        LEFT JOIN farmer_bill_lines fbl ON fbl.sale_line_id = sl.id AND fbl.stall_id = sl.stall_id
        LEFT JOIN farmer_bills fb ON fb.id = fbl.farmer_bill_id AND fb.stall_id = fbl.stall_id
        WHERE sl.stall_id = ? AND sl.farmer_id = ?
-         AND s.status = 'finalized' AND s.correction_status = 'active'
+         AND ((s.status = 'finalized' AND s.correction_status = 'active') OR fbl.sale_line_id IS NOT NULL)
          AND COALESCE(sl.farmer_receives_minor, 0) > 0`,
     )
     .all(stallId, farmerId) as Array<Record<string, unknown>>;

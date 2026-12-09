@@ -149,6 +149,8 @@ function toDraftDtoFromRecord(sale: NonNullable<ReturnType<typeof getSaleById>>)
     status: "draft",
     revision: sale.revision,
     draftReference: sale.draftReference,
+    packagingRentMinor: sale.lines.reduce((sum, line) => sum + line.packagingRentMinor, 0),
+    manRentMinor: sale.lines.reduce((sum, line) => sum + line.manRentMinor, 0),
     lines: sale.lines.map((line) => ({
       lineId: line.id,
       lineOrder: line.lineOrder,
@@ -157,6 +159,10 @@ function toDraftDtoFromRecord(sale: NonNullable<ReturnType<typeof getSaleById>>)
       packageTypeId: line.packageTypeId ?? "",
       unitPricePerKgMinor: line.unitPricePerKgMinor,
       packagingWeightHundredths: line.packagingWeightHundredths,
+      packageQuantity: line.packageQuantity,
+      rentPerPackageMinor: line.rentPerPackageMinor,
+      packagingRentMinor: line.packagingRentMinor,
+      manRentMinor: line.manRentMinor,
       weights: line.weights.map((weight) => ({
         rowKey: weight.rowKey,
         packageTypeId: weight.packageTypeId ?? undefined,

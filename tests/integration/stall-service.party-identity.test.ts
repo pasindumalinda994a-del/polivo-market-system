@@ -104,7 +104,7 @@ describe("phase 43C party identity", () => {
     expect(missing.statusCode).toBe(404);
   });
 
-  it("returns the same temporary farmer when two creates race, and rejects that farmer on a financial write", async () => {
+  it("returns the same temporary farmer when two creates race, allows temporary draft linkage, and rejects temporary finalize", async () => {
     const local = initBoundDatabase(createTempDbPath("polivo-identity-", "race.sqlite"));
     const app = buildTestApp({ database: local });
     openApps.push(app);
@@ -190,9 +190,27 @@ describe("phase 43C party identity", () => {
       },
       headers: headers("sale-temp"),
     });
-    expect(draft.statusCode).toBe(400);
-    expect(draft.json().issues[0].code).toBe("TEMPORARY_PARTY");
-    expect(local.db.prepare(`SELECT COUNT(*) AS c FROM sales`).get()).toEqual({ c: 0 });
+    expect(draft.statusCode).toBe(201);
+    expect(draft.json().status).toBe("draft");
+    expect(draft.json().traderId).toBe(buyer.json().id);
+    expect(local.db.prepare(`SELECT COUNT(*) AS c FROM sales WHERE status = 'draft'`).get()).toEqual(
+      { c: 1 },
+    );
+
+    const finalize = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${draft.json().id}/finalize`,
+      payload: {
+        expectedRevision: draft.json().revision,
+        expectedCalculationFingerprint: "a".repeat(64),
+      },
+      headers: headers("finalize-temp"),
+    });
+    expect(finalize.statusCode).toBe(400);
+    expect(finalize.json().issues[0].code).toBe("TEMPORARY_PARTY");
+    expect(
+      local.db.prepare(`SELECT COUNT(*) AS c FROM sales WHERE status = 'finalized'`).get(),
+    ).toEqual({ c: 0 });
   });
 
   it("records a deactivation reason without removing the buyer", async () => {

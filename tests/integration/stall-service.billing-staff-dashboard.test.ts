@@ -387,12 +387,14 @@ describe("billing staff dashboard projection", () => {
     const unissued = body.farmerOpen.items.find((row) => row.recordId === "line-unissued");
     expect(unissued?.recordKind).toBe("unissued_entitlement");
     expect(unissued?.billNumber).toBeNull();
+    expect(unissued?.draftReference).toBe("Unissued · 1 line");
     expect(unissued?.settlementLabel).toBe("unissued_entitlement");
 
     const recent = body.recentLines.items.find((row) => row.saleLineId === "line-unissued");
     expect(recent?.saleId).toBe("sale-unissued");
     expect(recent?.billNumber).toBeNull();
-    expect(recent?.rentSupported).toBe(false);
+    expect(recent?.rentSupported).toBe(true);
+    expect(recent?.packagingRentMinor).toBe(0);
 
     expect(JSON.stringify(body)).not.toContain("stall-2");
     expect(JSON.stringify(body)).not.toContain("T-999999");
@@ -443,5 +445,67 @@ describe("billing staff dashboard projection", () => {
     });
     expect(denied.statusCode).toBe(403);
     expect(snapshot(local)).toEqual(before);
+  });
+
+  it("groups finalized unissued lines per farmer/date and surfaces draft-only farmers", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "farmer-group.sqlite"));
+    seedDashboardFixture(local);
+    // Add a second finalized unbilled line for farmer-fa on the same date.
+    run(
+      local,
+      `INSERT INTO sale_lines (
+         id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+         packaging_weight_hundredths, line_sale_amount_minor, farmer_id, farmer_short_code,
+         farmer_display_name, vegetable_short_code, net_weight_hundredths, farmer_receives_minor
+       ) VALUES ('line-unissued-2', 'stall-1', 'sale-unissued', 'veg-carrot', 2, 10000, 0, 500000, 'farmer-fa', 'FA', 'Farmer FA', 'CARROT', 500, 500000)`,
+    );
+    // Add a second farmer who only appears on open buyer draft sale-draft-a (D-00007).
+    run(
+      local,
+      `INSERT INTO farmers (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+       VALUES ('farmer-fb', 'stall-1', 'FB', 'Farmer FB', 1, ?, ?)`,
+      [NOW, NOW],
+    );
+    run(
+      local,
+      `INSERT INTO sale_lines (
+         id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+         packaging_weight_hundredths, farmer_id
+       ) VALUES ('line-draft-fb', 'stall-1', 'sale-draft-a', 'veg-carrot', 1, 10000, 0, 'farmer-fb')`,
+    );
+
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        now: () => NOW,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "billing-staff",
+            deviceRef: "test-device",
+            capabilities: new Set(BILLING_STAFF_CAPABILITIES),
+          },
+        }),
+      }),
+    );
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(response.statusCode).toBe(200);
+    const body = billingStaffDashboardResponseSchema.parse(response.json());
+
+    const faUnissued = body.farmerOpen.items.filter(
+      (row) => row.partyId === "farmer-fa" && row.recordKind === "unissued_entitlement",
+    );
+    expect(faUnissued).toHaveLength(1);
+    expect(faUnissued[0]?.draftReference).toBe("Unissued · 2 lines");
+    expect(faUnissued[0]?.amountMinor).toBe(2_000_000);
+
+    const fbDraft = body.farmerOpen.items.find((row) => row.partyId === "farmer-fb");
+    expect(fbDraft?.recordKind).toBe("unissued_entitlement");
+    expect(fbDraft?.draftReference).toBe("Unissued · 1 line");
+    expect(fbDraft?.amountMinor).toBeNull();
   });
 });

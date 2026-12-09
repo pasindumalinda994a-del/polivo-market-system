@@ -372,11 +372,11 @@ describe("stall-service farmer sales and bill generation", () => {
     expect(sale2.saleId).toBeTruthy();
   });
 
-  it("excludes draft sales from farmer sales listing", async () => {
+  it("shows open buyer draft lines in farmer sales, allows early F- issuance, locks draft lines, enables immediate payout, and avoids double ledger posting on buyer finalize", async () => {
     const local = initBoundDatabase(createTempDbPath("polivo-farmer-bill-", "draft.sqlite"));
     const app = trackApp(buildTestApp({ database: local }));
     const ids = await seedTwoFarmers(app);
-    await openAccounts(app, [ids.farmerA], ids.traderId);
+    await openAccounts(app, [ids.farmerA, ids.farmerB], ids.traderId);
 
     const draft = await app.inject({
       method: "POST",
@@ -400,14 +400,281 @@ describe("stall-service farmer sales and bill generation", () => {
       headers: mutationHeaders("draft-only"),
     });
     expect(draft.statusCode).toBe(201);
+    const draftBody = draft.json();
+    const lockedLineId = draftBody.lines[0].lineId as string;
 
+    // 1. GET /farmer-sales returns calculated draft line directly in items.
     const sales = await app.inject({
       method: "GET",
       url: `/farmer-sales?farmerId=${ids.farmerA}`,
       headers: AUTH_HEADERS,
     });
     expect(sales.statusCode).toBe(200);
-    expect(sales.json().items).toHaveLength(0);
-    expect(sales.json().summary.matchingLineCount).toBe(0);
+    expect(sales.json().items).toHaveLength(1);
+    expect(sales.json().pendingDraftLines).toHaveLength(0);
+    expect(sales.json().items[0]).toMatchObject({
+      saleLineId: lockedLineId,
+      saleId: draftBody.id,
+      sourceStatus: "draft",
+      draftReference: draftBody.draftReference,
+      traderBillNumber: null,
+      vegetableCode: "CARROT",
+      packageCount: 1,
+      netWeightHundredths: 1000,
+      unitPricePerKgMinor: 10_000,
+      saleAmountMinor: 100_000,
+      commissionAmountMinor: 5_000,
+      farmerReceivesMinor: 95_000,
+      inclusionStatus: "unbilled",
+    });
+
+    // 2. Preview & issue F- directly from the open buyer draft line.
+    const preview = await app.inject({
+      method: "POST",
+      url: "/farmer-bills/preview",
+      payload: {
+        farmerId: ids.farmerA,
+        sourceLineIds: [lockedLineId],
+      },
+      headers: AUTH_HEADERS,
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().totalFarmerReceivesMinor).toBe(95_000);
+    expect(preview.json().lines[0].sourceStatus).toBe("draft");
+    expect(preview.json().lines[0].draftReference).toBe(draftBody.draftReference);
+
+    const issued = await app.inject({
+      method: "POST",
+      url: "/farmer-bills/issue",
+      payload: {
+        farmerId: ids.farmerA,
+        sourceLineIds: [lockedLineId],
+        expectedSelectionFingerprint: preview.json().selectionFingerprint,
+      },
+      headers: mutationHeaders("issue-from-draft"),
+    });
+    expect(issued.statusCode).toBe(201);
+    const farmerBillNumber = issued.json().bill.billNumber as string;
+    expect(farmerBillNumber).toMatch(/^F-/);
+    expect(issued.json().bill.totalFarmerReceivesMinor).toBe(95_000);
+
+    // Farmer ledger balance was posted once (95_000).
+    const farmerBalanceAfterEarlyIssue = local.db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total FROM ledger_entries WHERE party_kind = 'farmer' AND party_id = ?`,
+      )
+      .get(ids.farmerA) as { total: number };
+    expect(farmerBalanceAfterEarlyIssue.total).toBe(95_000);
+
+    // 3. Farmer is immediately eligible for payout even while buyer bill is still a draft.
+    const obligations = await app.inject({
+      method: "GET",
+      url: `/payments/obligations?direction=pay&partyKind=farmer&partyId=${ids.farmerA}`,
+      headers: AUTH_HEADERS,
+    });
+    expect(obligations.statusCode).toBe(200);
+    expect(obligations.json().obligations).toHaveLength(1);
+    expect(obligations.json().obligations[0]).toMatchObject({
+      targetId: lockedLineId,
+      remainingMinor: 95_000,
+      documentNumber: farmerBillNumber,
+    });
+
+    // 4. Attempting to modify or remove the locked line or abandon the draft returns 409 Conflict.
+    const removeLocked = await app.inject({
+      method: "PUT",
+      url: `/sales/drafts/${draftBody.id}`,
+      payload: {
+        expectedRevision: draftBody.revision,
+        traderId: ids.traderId,
+        businessDate: "2026-11-10",
+        lines: [],
+      },
+      headers: mutationHeaders("remove-locked"),
+    });
+    expect(removeLocked.statusCode).toBe(409);
+    expect(removeLocked.json().message).toContain(farmerBillNumber);
+
+    const modifyLocked = await app.inject({
+      method: "PUT",
+      url: `/sales/drafts/${draftBody.id}`,
+      payload: {
+        expectedRevision: draftBody.revision,
+        traderId: ids.traderId,
+        businessDate: "2026-11-10",
+        lines: [
+          {
+            lineId: lockedLineId,
+            farmerId: ids.farmerA,
+            vegetableId: ids.vegetableId,
+            packageTypeId: ids.packageTypeId,
+            unitPricePerKgMinor: 12_000,
+            weights: {
+              packagingWeightHundredths: 0,
+              rows: [{ rowKey: "1", grossWeightHundredths: 1000 }],
+            },
+          },
+        ],
+      },
+      headers: mutationHeaders("modify-locked"),
+    });
+    expect(modifyLocked.statusCode).toBe(409);
+    expect(modifyLocked.json().message).toContain(farmerBillNumber);
+
+    const abandonLocked = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${draftBody.id}/abandon`,
+      payload: { expectedRevision: draftBody.revision },
+      headers: mutationHeaders("abandon-locked"),
+    });
+    expect(abandonLocked.statusCode).toBe(409);
+    expect(abandonLocked.json().message).toContain(farmerBillNumber);
+
+    // 5. Adding a new unlocked line for Farmer B succeeds while preserving the locked line!
+    const updatedDraft = await app.inject({
+      method: "PUT",
+      url: `/sales/drafts/${draftBody.id}`,
+      payload: {
+        expectedRevision: draftBody.revision,
+        traderId: ids.traderId,
+        businessDate: "2026-11-10",
+        lines: [
+          {
+            lineId: lockedLineId,
+            farmerId: ids.farmerA,
+            vegetableId: ids.vegetableId,
+            packageTypeId: ids.packageTypeId,
+            unitPricePerKgMinor: 10_000,
+            weights: {
+              packagingWeightHundredths: 0,
+              rows: [{ rowKey: "1", grossWeightHundredths: 1000 }],
+            },
+          },
+          {
+            farmerId: ids.farmerB,
+            vegetableId: ids.vegetableId,
+            packageTypeId: ids.packageTypeId,
+            unitPricePerKgMinor: 10_000,
+            weights: {
+              packagingWeightHundredths: 0,
+              rows: [{ rowKey: "1", grossWeightHundredths: 2000 }],
+            },
+          },
+        ],
+      },
+      headers: mutationHeaders("add-unlocked-line"),
+    });
+    expect(updatedDraft.statusCode).toBe(200);
+    expect(updatedDraft.json().lines).toHaveLength(2);
+
+    // 6. Finalizing the buyer bill posts the full buyer receivable (300_000) and Farmer B (180_000),
+    //    and does NOT double-post Farmer A (still 90_000!).
+    const buyerPreview = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${draftBody.id}/preview`,
+      headers: AUTH_HEADERS,
+    });
+    expect(buyerPreview.statusCode).toBe(200);
+
+    const buyerFinalized = await app.inject({
+      method: "POST",
+      url: `/sales/drafts/${draftBody.id}/finalize`,
+      payload: {
+        expectedRevision: updatedDraft.json().revision,
+        expectedCalculationFingerprint: buyerPreview.json().calculationFingerprint,
+      },
+      headers: mutationHeaders("finalize-buyer-after-early-f"),
+    });
+    expect(buyerFinalized.statusCode).toBe(200);
+
+    const buyerBalance = local.db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total FROM ledger_entries WHERE party_kind = 'trader' AND party_id = ?`,
+      )
+      .get(ids.traderId) as { total: number };
+    const farmerABalanceAfterBuyerFinalize = local.db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total FROM ledger_entries WHERE party_kind = 'farmer' AND party_id = ?`,
+      )
+      .get(ids.farmerA) as { total: number };
+    const farmerBBalanceAfterBuyerFinalize = local.db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total FROM ledger_entries WHERE party_kind = 'farmer' AND party_id = ?`,
+      )
+      .get(ids.farmerB) as { total: number };
+
+    expect(buyerBalance.total).toBe(300_000);
+    expect(farmerABalanceAfterBuyerFinalize.total).toBe(95_000);
+    expect(farmerBBalanceAfterBuyerFinalize.total).toBe(190_000);
+  });
+
+  it("authorizes GET /farmer-bills/:id using the concrete bill path", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-farmer-bill-", "path.sqlite"));
+    const observedPaths: string[] = [];
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        authorization: {
+          authorize(input) {
+            observedPaths.push(input.path);
+            if (input.path.includes(":")) {
+              throw new Error(`Template path passed to authorize: ${input.path}`);
+            }
+            return {
+              actorRef: "test-staff",
+              deviceRef: "test-device",
+              capabilities: new Set([
+                "parties.register_edit",
+                "catalog.manage",
+                "commission.manage",
+                "accounts.view",
+                "accounts.opening_prepare",
+                "accounts.opening_post",
+                "bills.create",
+                "bills.edit_draft",
+                "bills.finalize",
+              ]),
+            };
+          },
+        },
+      }),
+    );
+    const ids = await seedTwoFarmers(app);
+    await openAccounts(app, [ids.farmerA], ids.traderId);
+    const sale = await finalizeSaleForFarmers(app, {
+      traderId: ids.traderId,
+      vegetableId: ids.vegetableId,
+      packageTypeId: ids.packageTypeId,
+      lines: [{ farmerId: ids.farmerA, unitPricePerKgMinor: 10_000 }],
+      key: "sale-path",
+    });
+    const lineA = sale.lineIdsByFarmer.get(ids.farmerA)![0]!;
+    const preview = await app.inject({
+      method: "POST",
+      url: "/farmer-bills/preview",
+      payload: { farmerId: ids.farmerA, sourceLineIds: [lineA] },
+      headers: AUTH_HEADERS,
+    });
+    const issued = await app.inject({
+      method: "POST",
+      url: "/farmer-bills/issue",
+      payload: {
+        farmerId: ids.farmerA,
+        sourceLineIds: [lineA],
+        expectedSelectionFingerprint: preview.json().selectionFingerprint,
+      },
+      headers: mutationHeaders("issue-path"),
+    });
+    expect(issued.statusCode).toBe(201);
+    const billId = issued.json().farmerBillId as string;
+
+    const fetched = await app.inject({
+      method: "GET",
+      url: `/farmer-bills/${billId}`,
+      headers: AUTH_HEADERS,
+    });
+    expect(fetched.statusCode).toBe(200);
+    expect(fetched.json().id).toBe(billId);
+    expect(observedPaths).toContain(`/farmer-bills/${billId}`);
   });
 });

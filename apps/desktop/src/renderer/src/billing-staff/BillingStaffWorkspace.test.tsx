@@ -557,6 +557,88 @@ describe("BillingStaffWorkspace F10 Party not found stability", () => {
       );
     });
   });
+
+  it("stops Esc propagation to window when closing buyer Party not found so Buyer bill stays open", async () => {
+    const user = userEvent.setup();
+    renderBuyerBillWorkspace();
+
+    await screen.findAllByText("T-444445");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    const buyerInput = await screen.findByLabelText("Buyer short code");
+
+    await user.type(buyerInput, "uy");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "Party not found" })).toBeTruthy();
+
+    const windowEscSpy = vi.fn();
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        windowEscSpy(event);
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    try {
+      await user.keyboard("{Escape}");
+    } finally {
+      window.removeEventListener("keydown", onWindowKeyDown);
+    }
+
+    expect(windowEscSpy).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Party not found" })).toBeNull();
+    });
+    expect(screen.getByRole("dialog", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer short code")).toBeTruthy();
+    expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
+
+    // A second Esc now closes the clean Buyer bill popup as expected.
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Buyer bill" })).toBeNull();
+    });
+  });
+
+  it("stops Esc propagation to window when closing farmer Party not found so Buyer bill stays open", async () => {
+    const user = userEvent.setup();
+    renderBuyerBillWorkspace({
+      buyers: {
+        suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+        resolve: vi.fn(async () => ({ ok: true as const, data: permanentBuyer })),
+        create: vi.fn(),
+        createTemporary: vi.fn(),
+      },
+    });
+
+    await screen.findAllByText("T-444445");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await user.type(await screen.findByLabelText("Buyer short code"), "KA");
+    await user.keyboard("{Enter}");
+    const farmerInput = await screen.findByLabelText("Farmer short code");
+
+    await user.type(farmerInput, "fm");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "Party not found" })).toBeTruthy();
+
+    const windowEscSpy = vi.fn();
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        windowEscSpy(event);
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    try {
+      await user.keyboard("{Escape}");
+    } finally {
+      window.removeEventListener("keydown", onWindowKeyDown);
+    }
+
+    expect(windowEscSpy).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Party not found" })).toBeNull();
+    });
+    expect(screen.getByRole("dialog", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
+  });
 });
 
 describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
@@ -661,18 +743,19 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
         },
       })),
     };
+    const updateDraft = vi.fn(async () => {
+      revision += 1;
+      return {
+        ok: true as const,
+        data: { ...draftBase, revision, lines: [{ lineId: "line-1" }] },
+      };
+    });
     (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = {
       createDraft: vi.fn(async () => ({
         ok: true as const,
         data: { ...draftBase, revision: 1, lines: [] },
       })),
-      updateDraft: vi.fn(async () => {
-        revision += 1;
-        return {
-          ok: true as const,
-          data: { ...draftBase, revision, lines: [{ lineId: "line-1" }] },
-        };
-      }),
+      updateDraft,
       previewDraft: vi.fn(async () => ({
         ok: false as const,
         code: "SKIP",
@@ -767,10 +850,22 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     await user.clear(screen.getByLabelText("Package qty"));
     await user.type(screen.getByLabelText("Package qty"), "1");
     await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Man rent (-)")).toHaveFocus();
+    });
+    await user.type(screen.getByLabelText("Man rent (-)"), "50");
+    await user.keyboard("{Enter}");
 
     await waitFor(() => {
       expect(screen.getByText("Line accepted. Draft saved.")).toBeTruthy();
     });
+    expect(updateDraft).toHaveBeenCalledWith(
+      "sale-1",
+      expect.objectContaining({
+        lines: [expect.objectContaining({ manRentMinor: 5_000 })],
+      }),
+      expect.any(String),
+    );
     expect(screen.queryByText(/Farmer:/)).toBeNull();
     const farmerInput = screen.getByLabelText("Farmer short code") as HTMLInputElement;
     await waitFor(() => {
@@ -802,6 +897,394 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Price / kg")).toHaveValue("100.00");
       expect(screen.getByLabelText("Package qty")).toHaveFocus();
+    });
+  });
+});
+
+describe("BillingStaffWorkspace F10 close behaviour", () => {
+  function setupCloseWorkspace(options?: {
+    dashboard?: BillingStaffDashboardResponse;
+    getDraft?: ReturnType<typeof vi.fn>;
+    createDraft?: ReturnType<typeof vi.fn>;
+    updateDraft?: ReturnType<typeof vi.fn>;
+    buyerRecord?: {
+      id: string;
+      shortCode: string;
+      displayName: string;
+      contactNumber: null;
+      locality: null;
+      isActive: boolean;
+      revision: number;
+      registrationClassification: "permanent";
+      normalizedCode: string;
+      createdAt: string;
+      updatedAt: string;
+    };
+  }) {
+    const createDraft = options?.createDraft ?? vi.fn();
+    const updateDraft = options?.updateDraft ?? vi.fn();
+    const getDraft = options?.getDraft ?? vi.fn();
+    const buyerRecord = options?.buyerRecord ?? {
+      id: "buyer-ka",
+      shortCode: "KA",
+      displayName: "Kamal",
+      contactNumber: null,
+      locality: null,
+      isActive: true,
+      revision: 1,
+      registrationClassification: "permanent" as const,
+      normalizedCode: "KA",
+      createdAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    };
+
+    (window as { polivoBuyers?: unknown }).polivoBuyers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: buyerRecord })),
+      get: vi.fn(async () => ({ ok: true as const, data: buyerRecord })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+    };
+    (window as { polivoFarmers?: unknown }).polivoFarmers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({
+        ok: false as const,
+        code: "NOT_FOUND",
+        message: "missing",
+      })),
+      get: vi.fn(),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+    };
+    (window as { polivoVegetables?: unknown }).polivoVegetables = {
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      get: vi.fn(),
+    };
+    (window as { polivoPackageTypes?: unknown }).polivoPackageTypes = {
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      get: vi.fn(),
+    };
+    (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = {
+      createDraft,
+      updateDraft,
+      getDraft,
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    };
+
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create", "bills.edit_draft"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data: options?.dashboard ?? dashboardFixture() })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context, helpers) => (
+          <BuyerBillPopup
+            context={context}
+            hostAvailable
+            signedIn
+            canCreate
+            canEditDraft
+            canFinalize={false}
+            canPrint={false}
+            canReceive={false}
+            canCorrect={false}
+            canCancel={false}
+            canManageParties
+            staffKey="staff-1"
+            packageRulesEpoch={helpers.packageRulesEpoch}
+            onUnsavedChange={helpers.onUnsavedChange}
+            onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onDraftMutated={helpers.onDraftMutated}
+            onRequestClose={helpers.onRequestClose}
+          />
+        )}
+      />,
+    );
+
+    return { createDraft, updateDraft, getDraft };
+  }
+
+  it("closes a blank Buyer Bill popup immediately when F10 is pressed again", async () => {
+    const { createDraft, updateDraft } = setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+    });
+    expect(screen.queryByText("Select a buyer before saving.")).toBeNull();
+    expect(createDraft).not.toHaveBeenCalled();
+    expect(updateDraft).not.toHaveBeenCalled();
+  });
+
+  it("still shows validation when Save draft is explicitly clicked without a buyer", async () => {
+    const user = userEvent.setup();
+    const { createDraft } = setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(await screen.findByText("Select a buyer before saving.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect(createDraft).not.toHaveBeenCalled();
+  });
+
+  it("blocks F10 close when an in-progress line has unsaved input", async () => {
+    const user = userEvent.setup();
+    setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByLabelText("Buyer short code");
+
+    await user.type(screen.getByLabelText("Gross kg"), "12");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+
+    expect(
+      await screen.findByText("Finish or clear the in-progress line before saving the draft."),
+    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+  });
+
+  it("closes an unchanged reopened draft on F10 without calling updateDraft", async () => {
+    const user = userEvent.setup();
+    const base = dashboardFixture();
+    const dashboardWithDraft: BillingStaffDashboardResponse = {
+      ...base,
+      buyerOpen: {
+        items: [
+          {
+            recordKind: "draft",
+            recordId: "sale-existing",
+            partyId: "buyer-ka",
+            partyShortCode: "KA",
+            billNumber: null,
+            draftReference: "D-00007",
+            statusLabel: "Draft",
+            amountMinor: null,
+            businessDate: "2026-12-02",
+          },
+        ],
+        nextCursor: null,
+      },
+    };
+    const getDraft = vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        id: "sale-existing",
+        stallId: "stall-1",
+        traderId: "buyer-ka",
+        businessDate: "2026-12-02",
+        status: "draft" as const,
+        revision: 2,
+        draftReference: "D-00007",
+        lines: [],
+        createdAt: "2026-12-02T07:00:00.000Z",
+        updatedAt: "2026-12-02T07:30:00.000Z",
+      },
+    }));
+    const { updateDraft } = setupCloseWorkspace({ dashboard: dashboardWithDraft, getDraft });
+    await screen.findByText("D-00007");
+
+    await user.click(screen.getByRole("button", { name: /D-00007/ }));
+    expect(await screen.findByText(/Kamal/)).toBeTruthy();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+    });
+    expect(updateDraft).not.toHaveBeenCalled();
+  });
+});
+
+describe("BillingStaffWorkspace F10 multi-package focus", () => {
+  it("focuses Package when a vegetable has 2+ active rules and advances to Gross kg on selection", async () => {
+    const user = userEvent.setup();
+    const buyerRecord = {
+      id: "buyer-ka",
+      shortCode: "KA",
+      displayName: "Kamal",
+      contactNumber: null,
+      locality: null,
+      isActive: true,
+      revision: 1,
+      registrationClassification: "permanent" as const,
+      normalizedCode: "KA",
+      createdAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const farmerRecord = {
+      id: "farmer-su",
+      shortCode: "SU",
+      displayName: "Sunil",
+      contactNumber: null,
+      locality: null,
+      isActive: true,
+      revision: 1,
+      registrationClassification: "permanent" as const,
+      normalizedCode: "SU",
+      createdAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    };
+
+    (window as { polivoBuyers?: unknown }).polivoBuyers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: buyerRecord })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+    };
+    (window as { polivoFarmers?: unknown }).polivoFarmers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: farmerRecord })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+    };
+    (window as { polivoVegetables?: unknown }).polivoVegetables = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          items: [{ id: "veg-tv20", shortCode: "TV20", displayName: "Beans", isActive: true }],
+          nextCursor: null,
+        },
+      })),
+      get: vi.fn(),
+    };
+    (window as { polivoPackageTypes?: unknown }).polivoPackageTypes = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          items: [
+            { id: "pkg-bg1", shortCode: "BG1", displayName: "Bag", isActive: true },
+            { id: "pkg-bx1", shortCode: "BX1", displayName: "Box", isActive: true },
+          ],
+          nextCursor: null,
+        },
+      })),
+      get: vi.fn(),
+    };
+    (window as { polivoPackageRules?: unknown }).polivoPackageRules = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          items: [
+            {
+              packageTypeId: "pkg-bg1",
+              deductionWeightHundredths: 100,
+              rentPerPackageMinor: 1000,
+              revision: 1,
+              isActive: true,
+            },
+            {
+              packageTypeId: "pkg-bx1",
+              deductionWeightHundredths: 200,
+              rentPerPackageMinor: 2000,
+              revision: 1,
+              isActive: true,
+            },
+          ],
+        },
+      })),
+    };
+    (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = {
+      createDraft: vi.fn(),
+      updateDraft: vi.fn(),
+      getDraft: vi.fn(),
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    };
+
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create", "bills.edit_draft"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data: dashboardFixture() })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context, helpers) => (
+          <BuyerBillPopup
+            context={context}
+            hostAvailable
+            signedIn
+            canCreate
+            canEditDraft
+            canFinalize={false}
+            canPrint={false}
+            canReceive={false}
+            canCorrect={false}
+            canCancel={false}
+            canManageParties
+            staffKey="staff-1"
+            packageRulesEpoch={helpers.packageRulesEpoch}
+            onUnsavedChange={helpers.onUnsavedChange}
+            onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onDraftMutated={helpers.onDraftMutated}
+            onRequestClose={helpers.onRequestClose}
+          />
+        )}
+      />,
+    );
+
+    await screen.findAllByText("T-444445");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+
+    await user.type(await screen.findByLabelText("Buyer short code"), "KA");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Farmer short code")).toBeTruthy();
+    });
+
+    await user.type(screen.getByLabelText("Farmer short code"), "SU");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByText(/Farmer:/)).toBeTruthy();
+    });
+
+    const vegInput = screen.getByLabelText("Vegetable");
+    await user.click(vegInput);
+    await user.type(vegInput, "TV20");
+    expect(await screen.findByRole("option", { name: /TV20/ })).toBeTruthy();
+    await user.keyboard("{Enter}");
+
+    const packageInput = screen.getByLabelText("Package");
+    await waitFor(() => {
+      expect(packageInput).toHaveFocus();
+    });
+    expect(await screen.findByRole("option", { name: /BG1/ })).toBeTruthy();
+    expect(await screen.findByRole("option", { name: /BX1/ })).toBeTruthy();
+
+    await user.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => {
+      expect(screen.getByText(/Selected: BX1/)).toBeTruthy();
+      expect(screen.getByLabelText("Gross kg")).toHaveFocus();
     });
   });
 });

@@ -379,7 +379,7 @@ export function BillingStaffWorkspace({
         draftReference: context.draftReference ?? null,
         saleId: context.saleId ?? null,
         saleLineId: context.saleLineId ?? null,
-        workingDate: dashboard?.workingDate ?? null,
+        workingDate: context.workingDate ?? dashboard?.workingDate ?? null,
         saleType: context.saleType ?? null,
         returnLotId: context.returnLotId ?? null,
         resaleQuantityHundredths: context.resaleQuantityHundredths ?? null,
@@ -970,12 +970,13 @@ function OpenButton({
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
           billId: row.recordKind === "unpaid_bill" ? row.recordId : null,
-          draftId: row.recordKind === "draft" ? row.recordId : null,
+          draftId: side === "buyer" && row.recordKind === "draft" ? row.recordId : null,
           draftReference:
-            row.recordKind === "draft" && row.draftReference !== row.recordId
+            side === "buyer" && row.recordKind === "draft" && row.draftReference !== row.recordId
               ? row.draftReference
               : null,
           saleLineId: row.recordKind === "unissued_entitlement" ? row.recordId : null,
+          workingDate: side === "farmer" ? row.businessDate : undefined,
         })
       }
     >
@@ -1025,7 +1026,9 @@ function RecentRow({
       <TableCell className="h-8 px-3 text-right tabular-nums">
         {row.pricePerKgMinor === null ? "Unavailable" : formatDashboardMoney(row.pricePerKgMinor)}
       </TableCell>
-      <TableCell className="h-8 px-3 text-right text-text-muted">Unavailable</TableCell>
+      <TableCell className="h-8 px-3 text-right tabular-nums">
+        {row.rentSupported ? formatDashboardMoney(row.packagingRentMinor) : "Unavailable"}
+      </TableCell>
       <TableCell className="type-figure h-8 px-3 text-right">
         {row.lineTotalMinor === null ? "Unavailable" : formatDashboardMoney(row.lineTotalMinor)}
       </TableCell>

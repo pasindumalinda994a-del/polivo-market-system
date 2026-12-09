@@ -35,16 +35,15 @@ import {
 } from "../billing/ReferenceCombobox";
 import { PrintActions } from "../printing/PrintActions";
 import {
-  TEMPORARY_DRAFT_BLOCKED_MESSAGE,
   acceptedLineFromSaleDraftLine,
   buildBuyerBillLine,
   filterPackagesByActiveRules,
   formatWeightMajor,
-  isTemporaryParty,
   missingPackagingRuleMessage,
   noPackagingRulesForVegetableMessage,
   packagingRulesLoadFailedMessage,
   pickOpenWorkingDraft,
+  resolveBuyerBillCloseAction,
   resolveDraftReferenceLabel,
   type OpenWorkingDraftCandidate,
   summarizeBuyerBillLines,
@@ -124,7 +123,8 @@ export type BuyerBillPopupProps = {
   onRequestClose: () => void;
 };
 
-type FocusTarget = "buyer" | "farmer" | "vegetable" | "package" | "gross" | "price" | "quantity";
+type FocusTarget =
+  "buyer" | "farmer" | "vegetable" | "package" | "gross" | "price" | "quantity" | "man_rent";
 
 function identityClient(kind: "buyer" | "farmer") {
   const bridge = kind === "buyer" ? window.polivoBuyers : window.polivoFarmers;
@@ -191,6 +191,7 @@ export function BuyerBillPopup({
   const [editingLineId, setEditingLineId] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [entryDirty, setEntryDirty] = useState(false);
+  const [manRentText, setManRentText] = useState("");
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [adrPreview, setAdrPreview] = useState<SalePreviewResponse | null>(null);
   const [history, setHistory] = useState<TraderBillListItem[]>([]);
@@ -214,9 +215,11 @@ export function BuyerBillPopup({
   const buyerInputRef = useRef<HTMLInputElement | null>(null);
   const farmerInputRef = useRef<HTMLInputElement | null>(null);
   const vegetableInputRef = useRef<HTMLInputElement | null>(null);
+  const packageInputRef = useRef<HTMLInputElement | null>(null);
   const grossRef = useRef<HTMLInputElement | null>(null);
   const priceRef = useRef<HTMLInputElement | null>(null);
   const quantityRef = useRef<HTMLInputElement | null>(null);
+  const manRentRef = useRef<HTMLInputElement | null>(null);
   const requestGen = useRef(0);
   const packageRulesRequestGen = useRef(0);
   const packagesWithRulesRequestGen = useRef(0);
@@ -430,6 +433,13 @@ export function BuyerBillPopup({
       return;
     }
     const activeRules = packageRules.filter((rule) => rule.isActive);
+    if (activeRules.length > 1) {
+      autoMapPackageRequestGen.current += 1;
+      setFocusTarget("package");
+      // Imperative focus: setFocusTarget is a no-op if already "package".
+      packageInputRef.current?.focus();
+      return;
+    }
     if (activeRules.length !== 1) {
       autoMapPackageRequestGen.current += 1;
       return;
@@ -457,6 +467,7 @@ export function BuyerBillPopup({
         active: match.isActive,
       });
       setFocusTarget("gross");
+      grossRef.current?.focus();
     });
   }, [vegetable, rulesReadyForVegetable, packageRules, packageType]);
 
@@ -467,12 +478,16 @@ export function BuyerBillPopup({
       farmerInputRef.current?.focus();
     } else if (focusTarget === "vegetable") {
       vegetableInputRef.current?.focus();
+    } else if (focusTarget === "package") {
+      packageInputRef.current?.focus();
     } else if (focusTarget === "gross") {
       grossRef.current?.focus();
     } else if (focusTarget === "price") {
       priceRef.current?.focus();
     } else if (focusTarget === "quantity") {
       quantityRef.current?.focus();
+    } else if (focusTarget === "man_rent") {
+      manRentRef.current?.focus();
     }
   }, [focusTarget]);
 
@@ -488,6 +503,7 @@ export function BuyerBillPopup({
       setBuyer(buyerResult.data);
       await loadHistory(buyerResult.data.id);
     } else {
+      // Classification unknown until identity reload succeeds — do not invent permanent.
       setBuyer({
         id: draft.traderId,
         shortCode: "?",
@@ -498,7 +514,6 @@ export function BuyerBillPopup({
         locality: null,
         createdAt: draft.createdAt,
         updatedAt: draft.updatedAt,
-        registrationClassification: "permanent",
       });
     }
     const packageLookup = new Map<string, { shortCode: string; displayName: string }>();
@@ -524,6 +539,9 @@ export function BuyerBillPopup({
         acceptedLineFromSaleDraftLine(line, {
           farmerShortCode: farmerResult?.ok ? farmerResult.data.shortCode : "?",
           farmerDisplayName: farmerResult?.ok ? farmerResult.data.displayName : "Farmer",
+          farmerRegistrationClassification: farmerResult?.ok
+            ? farmerResult.data.registrationClassification
+            : undefined,
           vegetableShortCode: vegResult?.ok ? vegResult.data.shortCode : "?",
           vegetableDisplayName: vegResult?.ok ? vegResult.data.displayName : "Vegetable",
           packageTypeShortCode: packageType?.shortCode ?? "?",
@@ -532,6 +550,7 @@ export function BuyerBillPopup({
       );
     }
     setLines(accepted);
+    setManRentText("");
     setDirty(false);
     setEntryDirty(false);
     setConflict(null);
@@ -585,6 +604,7 @@ export function BuyerBillPopup({
     setGrossText("");
     setPriceText("");
     setQuantityText("1");
+    setManRentText("");
     setEditingLineId(null);
     setEntryDirty(false);
   }
@@ -612,10 +632,6 @@ export function BuyerBillPopup({
   async function ensureDraft(): Promise<{ saleId: string; revision: number } | null> {
     if (!buyer) {
       setError("Select a buyer before saving.");
-      return null;
-    }
-    if (isTemporaryParty(buyer)) {
-      setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
       return null;
     }
     if (saleId && revision !== null) {
@@ -660,7 +676,6 @@ export function BuyerBillPopup({
 
   async function persistLines(
     nextLines: BuyerBillAcceptedLine[],
-    options?: { ignoreOpenEntry?: boolean },
   ): Promise<SaleDraftRecordDto | null> {
     if (!canEditDraft && !(saleId === null && canCreate)) {
       setError("Missing bills.edit_draft capability.");
@@ -669,14 +684,6 @@ export function BuyerBillPopup({
     if (!hostAvailable) {
       setError("Stall service unreachable. Durable save is disabled.");
       return null;
-    }
-    if (!options?.ignoreOpenEntry && farmer && isTemporaryParty(farmer)) {
-      setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
-      return null;
-    }
-    for (const line of nextLines) {
-      // Temporary farmers are already rejected by the service; keep UI honest.
-      void line;
     }
     const ensured = await ensureDraft();
     if (!ensured) {
@@ -738,10 +745,6 @@ export function BuyerBillPopup({
       setError("Select a buyer before saving.");
       return false;
     }
-    if (isTemporaryParty(buyer)) {
-      setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
-      return false;
-    }
     if (lines.length === 0 && saleId === null) {
       const created = await ensureDraft();
       return created !== null;
@@ -750,7 +753,23 @@ export function BuyerBillPopup({
     return saved !== null;
   }
 
+  const closeAction = resolveBuyerBillCloseAction({
+    busy,
+    loading,
+    dirty,
+    entryDirty,
+    saleId,
+    lineCount: lines.length,
+  });
+
   async function saveAndClose(): Promise<boolean> {
+    if (closeAction === "noop") {
+      return false;
+    }
+    if (closeAction === "close_directly") {
+      onRequestClose();
+      return true;
+    }
     const ok = await saveDraft();
     if (ok) {
       onRequestClose();
@@ -767,7 +786,19 @@ export function BuyerBillPopup({
     return () => onRegisterSaveClose(null);
     // Re-register when save dependencies change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buyer, lines, saleId, revision, entryDirty, dirty, hostAvailable, businessDate, viewMode]);
+  }, [
+    buyer,
+    lines,
+    saleId,
+    revision,
+    entryDirty,
+    dirty,
+    busy,
+    loading,
+    hostAvailable,
+    businessDate,
+    viewMode,
+  ]);
 
   async function acceptLine(): Promise<void> {
     if (!enterGuard.current.begin({ repeat: false })) {
@@ -787,17 +818,9 @@ export function BuyerBillPopup({
         setFocusTarget("buyer");
         return;
       }
-      if (isTemporaryParty(buyer)) {
-        setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
-        return;
-      }
       if (!farmer) {
         setError("Select a farmer.");
         setFocusTarget("farmer");
-        return;
-      }
-      if (isTemporaryParty(farmer)) {
-        setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
         return;
       }
       if (!vegetable || !packageType) {
@@ -819,6 +842,7 @@ export function BuyerBillPopup({
         farmerId: farmer.id,
         farmerShortCode: farmer.shortCode,
         farmerDisplayName: farmer.displayName,
+        farmerRegistrationClassification: farmer.registrationClassification,
         vegetableId: vegetable.id,
         vegetableShortCode: vegetable.shortCode,
         vegetableDisplayName: vegetable.displayName,
@@ -828,6 +852,7 @@ export function BuyerBillPopup({
         quantityText,
         grossWeightText: grossText,
         unitPriceText: priceText,
+        manRentText,
         deductionPerPackageHundredths: activeRule.deductionWeightHundredths,
         configuredRentPerPackageMinor: activeRule.rentPerPackageMinor,
       });
@@ -1006,15 +1031,14 @@ export function BuyerBillPopup({
       lines,
       preview,
       packagingRentPreviewMinor: summarizeBuyerBillLines(lines).packagingRentMinor,
+      buyer,
     });
     setConfirmSummary(summary);
     setAmountReceivedText("");
     setFinalizeIntent(intent);
     printAfterFinalizeRef.current = intent === "finish_and_print";
     setViewMode("confirm");
-    setInfo(
-      "Confirm finalization. Leave Amount received today blank to finish unpaid. Packaging rent and nearest-rupee remain preview-only until Decisions 02/03 are accepted.",
-    );
+    setInfo("Confirm finalization. Leave Amount received today blank to finish unpaid.");
   }
 
   async function confirmFinalize(): Promise<void> {
@@ -1207,6 +1231,7 @@ export function BuyerBillPopup({
       setDraftReferenceValue(null);
       setRevision(null);
       setDiscardConfirm(false);
+      setManRentText("");
       setDirty(false);
       setEntryDirty(false);
       onRequestClose();
@@ -1261,7 +1286,9 @@ export function BuyerBillPopup({
       locality: null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      registrationClassification: "permanent",
+      ...(line.farmerRegistrationClassification
+        ? { registrationClassification: line.farmerRegistrationClassification }
+        : {}),
     });
     setVegetable({
       id: line.vegetableId,
@@ -1278,6 +1305,7 @@ export function BuyerBillPopup({
     setGrossText(formatWeightMajor(line.grossWeightHundredths));
     setPriceText(formatMoneyMinor(line.unitPricePerKgMinor));
     setQuantityText(String(line.packageQuantity));
+    setManRentText(line.manRentMinor > 0 ? formatMoneyMinor(line.manRentMinor) : "");
     setEntryDirty(true);
     setFocusTarget("gross");
   }
@@ -1324,6 +1352,7 @@ export function BuyerBillPopup({
     setDraftReferenceValue(null);
     setRevision(null);
     setBusinessDate(context.workingDate);
+    setManRentText("");
     setDirty(false);
     setEntryDirty(false);
     setRecall(emptyRecallMemory());
@@ -1348,7 +1377,7 @@ export function BuyerBillPopup({
     const hadLines = lines.length > 0;
     clearLineEntry(false);
     if (hadLines) {
-      const saved = await persistLines(lines, { ignoreOpenEntry: true });
+      const saved = await persistLines(lines);
       if (!saved) {
         return;
       }
@@ -1360,10 +1389,6 @@ export function BuyerBillPopup({
   }
 
   async function commitBuyer(party: PartyRecord): Promise<void> {
-    if (isTemporaryParty(party)) {
-      setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
-      return;
-    }
     const date = businessDate ?? context.workingDate;
     if (date && window.polivoSalesBilling) {
       setBusy(true);
@@ -1386,10 +1411,6 @@ export function BuyerBillPopup({
   }
 
   function commitFarmer(party: PartyRecord): void {
-    if (isTemporaryParty(party)) {
-      setError(TEMPORARY_DRAFT_BLOCKED_MESSAGE);
-      return;
-    }
     setFarmer(party);
     markEntryDirty();
     setError(null);
@@ -1704,6 +1725,20 @@ export function BuyerBillPopup({
           className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-4"
           aria-label="Posted totals"
         >
+          {(postedBill.packagingRentMinor ?? 0) > 0 ? (
+            <div>
+              <p className="type-label">Packaging rent (+)</p>
+              <p className="type-figure">
+                {formatDashboardMoney(postedBill.packagingRentMinor ?? 0)}
+              </p>
+            </div>
+          ) : null}
+          {(postedBill.manRentMinor ?? 0) > 0 ? (
+            <div>
+              <p className="type-label">Man rent (-)</p>
+              <p className="type-figure">{formatDashboardMoney(postedBill.manRentMinor ?? 0)}</p>
+            </div>
+          ) : null}
           <div>
             <p className="type-label">Bill total</p>
             <p className="type-total">{formatDashboardMoney(postedBill.totalAmountMinor)}</p>
@@ -1850,11 +1885,17 @@ export function BuyerBillPopup({
               <p className="type-value">{confirmSummary.packageQuantity}</p>
             </div>
             <div>
-              <p className="type-label">Packaging rent (preview only)</p>
+              <p className="type-label">Packaging rent (+)</p>
               <p className="type-figure">
                 {formatDashboardMoney(confirmSummary.packagingRentPreviewMinor)}
               </p>
             </div>
+            {confirmSummary.manRentMinor > 0 ? (
+              <div>
+                <p className="type-label">Man rent (-)</p>
+                <p className="type-figure">{formatDashboardMoney(confirmSummary.manRentMinor)}</p>
+              </div>
+            ) : null}
             <div>
               <p className="type-label">Final total (ADR 0003)</p>
               <p className="type-total">{formatDashboardMoney(confirmSummary.finalTotalMinor)}</p>
@@ -2101,9 +2142,6 @@ export function BuyerBillPopup({
                   setVegetable(value);
                   setPackageType(null);
                   markEntryDirty();
-                  if (value) {
-                    setFocusTarget("package");
-                  }
                 }}
                 onKeyDown={(event) => {
                   if (event.repeat) {
@@ -2121,12 +2159,14 @@ export function BuyerBillPopup({
                 label="Package"
                 value={packageType}
                 disabled={mutationsBlocked || !vegetable}
+                inputRef={packageInputRef}
                 search={searchPackages}
                 onChange={(value) => {
                   setPackageType(value);
                   markEntryDirty();
                   if (value) {
                     setFocusTarget("gross");
+                    grossRef.current?.focus();
                   }
                 }}
               />
@@ -2167,7 +2207,7 @@ export function BuyerBillPopup({
                 ) : null}
               </div>
             ) : null}
-            <div className="grid grid-cols-3 items-end gap-3">
+            <div className="grid grid-cols-4 items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor={`${baseId}-gross`}>Gross kg</Label>
                 <Input
@@ -2240,6 +2280,33 @@ export function BuyerBillPopup({
                     }
                     if (event.key === "Enter") {
                       event.preventDefault();
+                      setFocusTarget("man_rent");
+                    }
+                  }}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`${baseId}-man-rent`}>Man rent (-)</Label>
+                <Input
+                  id={`${baseId}-man-rent`}
+                  fieldSize="entry"
+                  ref={manRentRef}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0"
+                  value={manRentText}
+                  disabled={mutationsBlocked}
+                  onChange={(event) => {
+                    setManRentText(event.target.value);
+                    markEntryDirty();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.repeat) {
+                      event.preventDefault();
+                      return;
+                    }
+                    if (event.key === "Enter") {
+                      event.preventDefault();
                       void acceptLine();
                     }
                   }}
@@ -2261,6 +2328,7 @@ export function BuyerBillPopup({
                     <TableHead className="text-right">Price</TableHead>
                     <TableHead className="text-right">Qty</TableHead>
                     <TableHead className="text-right">Rent</TableHead>
+                    <TableHead className="text-right">Man rent</TableHead>
                     <TableHead className="text-right">Total</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -2291,6 +2359,9 @@ export function BuyerBillPopup({
                       <TableCell className="text-right tabular-nums">
                         {formatDashboardMoney(line.totalPackagingRentMinor)}
                       </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatDashboardMoney(line.manRentMinor)}
+                      </TableCell>
                       <TableCell className="type-figure text-right">
                         {formatDashboardMoney(line.buyerLineTotalMinor)}
                       </TableCell>
@@ -2307,7 +2378,7 @@ export function BuyerBillPopup({
           </section>
 
           <section
-            className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3 rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm"
+            className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] items-end gap-3 rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm"
             aria-label="Draft summary"
           >
             <div>
@@ -2319,12 +2390,16 @@ export function BuyerBillPopup({
               <p className="type-value">{summary.packageCount}</p>
             </div>
             <div>
-              <p className="type-label">Packaging rent (preview)</p>
+              <p className="type-label">Man rent (-)</p>
+              <p className="type-figure">{formatDashboardMoney(summary.manRentMinor)}</p>
+            </div>
+            <div>
+              <p className="type-label">Packaging rent (+)</p>
               <p className="type-figure">{formatDashboardMoney(summary.packagingRentMinor)}</p>
             </div>
             <div>
-              <p className="type-label">Nearest rupee (non-authoritative)</p>
-              <p className="type-figure">{formatDashboardMoney(summary.nearestRupeeTotalMinor)}</p>
+              <p className="type-label">Buyer total</p>
+              <p className="type-total">{formatDashboardMoney(summary.netBuyerTotalMinor)}</p>
             </div>
             {adrPreview?.totalTraderPaysMinor != null ? (
               <div>
@@ -2386,7 +2461,7 @@ export function BuyerBillPopup({
               type="button"
               variant="secondary"
               className="w-full"
-              disabled={mutationsBlocked || busy}
+              disabled={busy || loading || (mutationsBlocked && closeAction === "save_and_close")}
               onClick={() => void saveAndClose()}
             >
               Back / F10 save & close

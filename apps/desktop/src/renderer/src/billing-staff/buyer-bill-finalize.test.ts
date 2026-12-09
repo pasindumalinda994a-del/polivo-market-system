@@ -72,6 +72,15 @@ describe("checkFinalizePreconditions", () => {
     ).toEqual({ ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE });
   });
 
+  it("blocks drafts with a temporary farmer on an accepted line", () => {
+    expect(
+      checkFinalizePreconditions({
+        ...basePrecondition,
+        lines: [{ ...line, farmerRegistrationClassification: "temporary" }],
+      }),
+    ).toEqual({ ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE });
+  });
+
   it("blocks empty drafts and dirty entry lines", () => {
     expect(checkFinalizePreconditions({ ...basePrecondition, lines: [] })).toEqual({
       ok: false,
@@ -118,6 +127,39 @@ describe("buildFinalizeConfirmSummary", () => {
     expect(summary.outstandingAfterFinalizationMinor).toBe(200_000);
     expect(summary.readyToFinalize).toBe(true);
     expect(summary.unroundedTotalMinor).toBeNull();
+  });
+
+  it("marks confirm not ready when a line farmer is temporary", () => {
+    const preview: SalePreviewResponse = {
+      saleId: "sale-1",
+      draftRevision: 3,
+      draftReference: "D-00001",
+      traderId: "buyer-1",
+      businessDate: "2026-12-03",
+      commissionPolicyId: "policy-1",
+      commissionVersionId: "version-1",
+      calculationFingerprint: "fp-1",
+      readyToFinalize: true,
+      issues: [],
+      lines: [],
+      totalSaleAmountMinor: 200_000,
+      totalCommissionMinor: 15_000,
+      totalTraderPaysMinor: 200_000,
+      totalFarmerReceivesBeforeDeductionsMinor: 185_000,
+    };
+    const summary = buildFinalizeConfirmSummary({
+      buyerShortCode: "AM",
+      buyerDisplayName: "Amal",
+      workingDate: "2026-12-03",
+      draftReference: preview.draftReference ?? "sale-1",
+      lines: [{ ...line, farmerRegistrationClassification: "temporary" }],
+      preview,
+      packagingRentPreviewMinor: 0,
+      buyer: { registrationClassification: "permanent" },
+    });
+    expect(summary.readyToFinalize).toBe(false);
+    expect(summary.calculationFingerprint).toBeNull();
+    expect(summary.issues).toContain(TEMPORARY_FINALIZE_BLOCKED_MESSAGE);
     expect(summary.roundingAdjustmentMinor).toBeNull();
   });
 });

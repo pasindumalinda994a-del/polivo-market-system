@@ -61,6 +61,32 @@ function ensureIdempotencyKey(idempotencyKey?: string): string {
   return idempotencyKey && idempotencyKey.trim().length > 0 ? idempotencyKey : randomUUID();
 }
 
+export function parseHostJson<T>(
+  schema: { safeParse: (input: unknown) => { success: true; data: T } | { success: false } },
+  bodyText: string,
+): SalesBillingApiResult<T> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bodyText);
+  } catch {
+    return {
+      ok: false,
+      code: "CONTRACT_MISMATCH",
+      message:
+        "Desktop app received an unreadable response from the stall service. Restart the desktop app.",
+    };
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: "CONTRACT_MISMATCH",
+      message: "Desktop app and stall service schemas are out of sync. Restart the desktop app.",
+    };
+  }
+  return { ok: true, data: parsed.data };
+}
+
 export async function createSaleDraft(
   input: CreateSaleDraftRequest,
   idempotencyKey?: string,
@@ -78,10 +104,7 @@ export async function createSaleDraft(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to create sale draft.");
     }
-    return {
-      ok: true,
-      data: saleDraftRecordSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(saleDraftRecordSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -118,10 +141,7 @@ export async function listSaleDrafts(input?: {
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to list sale drafts.");
     }
-    return {
-      ok: true,
-      data: listSaleDraftsResponseSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(listSaleDraftsResponseSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -145,10 +165,7 @@ export async function getSaleDraft(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to load sale draft.");
     }
-    return {
-      ok: true,
-      data: saleDraftRecordSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(saleDraftRecordSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -176,10 +193,7 @@ export async function updateSaleDraft(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to update sale draft.");
     }
-    return {
-      ok: true,
-      data: saleDraftRecordSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(saleDraftRecordSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -207,10 +221,7 @@ export async function abandonSaleDraft(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to abandon sale draft.");
     }
-    return {
-      ok: true,
-      data: saleDraftRecordSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(saleDraftRecordSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -235,10 +246,7 @@ export async function previewSaleDraft(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to preview sale draft.");
     }
-    return {
-      ok: true,
-      data: salePreviewResponseSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(salePreviewResponseSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -266,10 +274,7 @@ export async function finalizeSaleDraft(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to finalize sale.");
     }
-    return {
-      ok: true,
-      data: finalizeSaleResponseSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(finalizeSaleResponseSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -297,10 +302,7 @@ export async function lookupSaleFinalization(
         "Unable to look up finalization result.",
       );
     }
-    return {
-      ok: true,
-      data: finalizeSaleResponseSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(finalizeSaleResponseSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -339,10 +341,7 @@ export async function listTraderBills(input?: {
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to list trader bills.");
     }
-    return {
-      ok: true,
-      data: listTraderBillsResponseSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(listTraderBillsResponseSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,
@@ -366,10 +365,7 @@ export async function getTraderBill(
     if (response.status < 200 || response.status >= 300) {
       return parseError(response.status, response.bodyText, "Unable to load trader bill.");
     }
-    return {
-      ok: true,
-      data: traderBillRecordSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseHostJson(traderBillRecordSchema, response.bodyText);
   } catch (error) {
     return {
       ok: false,

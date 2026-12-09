@@ -16,7 +16,7 @@ Promotion is not implemented. The later policy is a same-row change: the same id
 
 ## Financial boundary
 
-Temporary rows satisfy today's foreign keys, so financial commands reject them before a write. Sale drafts, sale corrections, payments, farmer-bill preview and issue, and opening-balance writes return `TEMPORARY_PARTY`. Statement reads may still resolve the id. No sale, payment, entitlement, or opening balance is created by identity work. Full U03 billing stays pending for Phase 43E.
+Temporary rows satisfy today's foreign keys. Non-posting sale drafts may reference temporary ids; sale finalization, sale corrections, payments, farmer-bill preview and issue, and opening-balance writes still return `TEMPORARY_PARTY`. Statement reads may still resolve the id. No posted sale, payment, entitlement, or opening balance is created by identity work. Temporary posting stays pending beyond Phase 43E draft linkage.
 
 ## Desktop
 

@@ -9,7 +9,7 @@ import type {
 import { commitWithRecovery } from "../payments/payment-commit";
 import { allocationsFromPreview } from "../payments/payment-format";
 import type { BuyerBillAcceptedLine } from "./buyer-bill-draft";
-import { isTemporaryParty } from "./buyer-bill-draft";
+import { draftHasTemporaryParty } from "./buyer-bill-draft";
 import { findObligationForBill, parseEnteredAmountMinor } from "./bill-to-bill-settlement";
 
 /** Layout B modes for Phase 43F finalization and posted view. */
@@ -65,14 +65,14 @@ export function checkFinalizePreconditions(
   if (!input.buyer) {
     return { ok: false, message: "Select a buyer before finalizing." };
   }
-  if (isTemporaryParty(input.buyer)) {
-    return { ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE };
-  }
   if (input.entryDirty) {
     return { ok: false, message: UNSAVED_LINE_FINALIZE_MESSAGE };
   }
   if (input.lines.length === 0) {
     return { ok: false, message: EMPTY_DRAFT_FINALIZE_MESSAGE };
+  }
+  if (draftHasTemporaryParty(input.buyer, input.lines)) {
+    return { ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE };
   }
   return { ok: true };
 }
@@ -85,6 +85,7 @@ export type FinalizeConfirmSummary = {
   lineCount: number;
   totalBillingWeightHundredths: number;
   vegetableSubtotalMinor: number;
+  manRentMinor: number;
   packageQuantity: number;
   packagingRentPreviewMinor: number;
   unroundedTotalMinor: number | null;
@@ -107,6 +108,7 @@ export function buildFinalizeConfirmSummary(input: {
   lines: readonly BuyerBillAcceptedLine[];
   preview: SalePreviewResponse;
   packagingRentPreviewMinor: number;
+  buyer?: { registrationClassification?: "permanent" | "temporary" } | null;
 }): FinalizeConfirmSummary {
   const totalBillingWeightHundredths = input.lines.reduce(
     (sum, line) => sum + line.netWeightHundredths,
@@ -118,6 +120,11 @@ export function buildFinalizeConfirmSummary(input: {
   );
   const packageQuantity = input.lines.reduce((sum, line) => sum + line.packageQuantity, 0);
   const finalTotalMinor = input.preview.totalTraderPaysMinor ?? 0;
+  const temporaryBlocked = draftHasTemporaryParty(input.buyer ?? null, input.lines);
+  const issues = input.preview.issues.map((issue) => issue.message);
+  if (temporaryBlocked) {
+    issues.push(TEMPORARY_FINALIZE_BLOCKED_MESSAGE);
+  }
   return {
     buyerShortCode: input.buyerShortCode,
     buyerDisplayName: input.buyerDisplayName,
@@ -126,17 +133,18 @@ export function buildFinalizeConfirmSummary(input: {
     lineCount: input.lines.length,
     totalBillingWeightHundredths,
     vegetableSubtotalMinor,
+    manRentMinor: input.preview.manRentMinor ?? 0,
     packageQuantity,
-    packagingRentPreviewMinor: input.packagingRentPreviewMinor,
+    packagingRentPreviewMinor: input.preview.packagingRentMinor ?? input.packagingRentPreviewMinor,
     // Decision 03 nearest-rupee remains preview-only; ADR total is authoritative.
     unroundedTotalMinor: null,
     roundingAdjustmentMinor: null,
     finalTotalMinor,
     receivedNowMinor: 0,
     outstandingAfterFinalizationMinor: finalTotalMinor,
-    readyToFinalize: input.preview.readyToFinalize,
-    issues: input.preview.issues.map((issue) => issue.message),
-    calculationFingerprint: input.preview.calculationFingerprint,
+    readyToFinalize: input.preview.readyToFinalize && !temporaryBlocked,
+    issues,
+    calculationFingerprint: temporaryBlocked ? null : input.preview.calculationFingerprint,
     draftRevision: input.preview.draftRevision,
   };
 }

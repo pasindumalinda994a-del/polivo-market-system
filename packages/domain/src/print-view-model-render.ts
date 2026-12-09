@@ -33,6 +33,8 @@ export type PrintableViewModel = {
       coveredBusinessDateFrom?: string;
       coveredBusinessDateTo?: string;
       totalAmountMinor: number;
+      packagingRentMinor?: number;
+      manRentMinor?: number;
       totalSaleAmountMinor?: number;
       totalCommissionMinor?: number;
       totalFarmerReceivesMinor?: number;
@@ -135,7 +137,23 @@ export function printViewModelToRenderInput(
         moneyCell(Number(line["unitPricePerKgMinor"] ?? 0)),
         moneyCell(Number(line["traderPaysMinor"] ?? line["saleAmountMinor"] ?? 0)),
       ]),
-      totals: [{ label: "Bill total", value: moneyCell(bill.totalAmountMinor) }],
+      totals: (() => {
+        const packagingRent = bill.packagingRentMinor ?? 0;
+        const manRent = bill.manRentMinor ?? 0;
+        if (packagingRent === 0 && manRent === 0) {
+          return [{ label: "Bill total", value: moneyCell(bill.totalAmountMinor) }];
+        }
+        const subtotal = bill.totalAmountMinor - packagingRent + manRent;
+        const rows = [{ label: "Subtotal", value: moneyCell(subtotal) }];
+        if (packagingRent > 0) {
+          rows.push({ label: "Packaging rent (+)", value: moneyCell(packagingRent) });
+        }
+        if (manRent > 0) {
+          rows.push({ label: "Man rent (-)", value: moneyCell(manRent) });
+        }
+        rows.push({ label: "Bill total", value: moneyCell(bill.totalAmountMinor) });
+        return rows;
+      })(),
       footnotes: ["Buyer bills do not show commission details."],
     };
   }

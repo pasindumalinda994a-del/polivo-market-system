@@ -10,7 +10,7 @@
 | 43B | Dashboard and popup shell | COMPLETE (local) | PARTIAL | N/A (read-only) | PARTIAL | NOT RUN (B01/B04/B10/B14) | 01 open | Live click-through | None |
 | 43C | Buyer/farmer details + temporary identity | COMPLETE (local) | PARTIAL | BLOCKED for temporary financial writes | PARTIAL | NOT RUN (F6/F7) | 01 open | Cloud `20261202190000` not pushed; promotion not run | `023` |
 | 43D | Catalog + package rules + preview | COMPLETE (local) | PARTIAL | BLOCKED (rent / nearest-rupee posting) | PARTIAL | NOT RUN (F5) | 02, 03 Unresolved (03 CONFLICT ADR 0003) | Cloud `20261203140000` not pushed | `024` |
-| 43E | Buyer draft Layout B | COMPLETE (local) | PARTIAL | N/A drafts non-posting; temporary draft linkage BLOCKED | PARTIAL | NOT RUN (E01–E06) | 02, 03 open | Electron | None |
+| 43E | Buyer draft Layout B | COMPLETE (local) | PARTIAL | N/A drafts non-posting; temporary draft linkage enabled (finalize still blocked) | PARTIAL | NOT RUN (E01–E06) | 02, 03 open | Electron | None |
 | 43F | Buyer finalize + posted view | COMPLETE (local) | PARTIAL | PARTIAL (ADR 0003 path only) | PARTIAL | NOT RUN (F01–F05) | 02, 03 open; temporary finalize BLOCKED | Nearest-rupee not posted | None |
 | 43G | Farmer bill issue Layout F | COMPLETE (local) | PARTIAL | PARTIAL (permanent farmer issue path) | PARTIAL | NOT RUN (G01–G28) | Temporary farmer issue BLOCKED | Physical print | None |
 | 43H | Bill-to-Bill receipts/payments/advances | COMPLETE (local UI + reuse Phase 26–29) | PARTIAL | PARTIAL / BLOCKED | PARTIAL | NOT RUN (H01–H44) | 01, 07 open | Billing-staff payment caps absent; return-credit creation deferred | None |

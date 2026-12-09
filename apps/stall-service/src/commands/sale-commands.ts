@@ -49,6 +49,7 @@ import {
   insertFinalizedTraderBill,
   insertSaleDraft,
   listCommissionBandsForSet,
+  listLockedFarmerBilledSaleLines,
   replaceSaleDraftWithExpectedRevision,
   type InsertSaleDraftLineInput,
   type SaleLineRecord,
@@ -168,12 +169,34 @@ function saleLinesToPolicyInputs(lines: readonly SaleLineRecord[]): PolicySaleLi
   });
 }
 
+function sumLineManRentMinor(lines: readonly { manRentMinor?: number }[]): number {
+  return lines.reduce((sum, line) => sum + (line.manRentMinor ?? 0), 0);
+}
+
+function sumLinePackagingRentMinor(lines: readonly { packagingRentMinor?: number }[]): number {
+  return lines.reduce((sum, line) => sum + (line.packagingRentMinor ?? 0), 0);
+}
+
+function computeLinePackagingRentMinor(
+  packageQuantity: number,
+  rentPerPackageMinor: number,
+): number {
+  const product = BigInt(packageQuantity) * BigInt(rentPerPackageMinor);
+  if (product > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw conflictError("Line packaging rent exceeds safe integer range.");
+  }
+  return Number(product);
+}
+
 function fingerprintFor(
   draftRevision: number,
   traderId: string,
   businessDate: string,
   policy: CommissionPolicy,
   bill: ReturnType<typeof calculateSaleBillWithPolicy>,
+  linePackageQuantities: readonly number[],
+  linePackagingRents: readonly number[],
+  lineManRents: readonly number[],
 ): string {
   const material = buildSaleCalculationFingerprintMaterial({
     draftRevision,
@@ -183,7 +206,12 @@ function fingerprintFor(
     businessDate,
     lines: bill.lines,
   });
-  return createHash("sha256").update(material, "utf8").digest("hex");
+  return createHash("sha256")
+    .update(
+      `${material}|pkgQtys:${linePackageQuantities.join(",")}|pkgRents:${linePackagingRents.join(",")}|manRents:${lineManRents.join(",")}`,
+      "utf8",
+    )
+    .digest("hex");
 }
 
 function todayUtcCalendarDate(nowIso: string): string {
@@ -202,6 +230,8 @@ function toDraftDto(sale: SaleRecord): SaleDraftRecordDto {
     status: "draft",
     revision: sale.revision,
     draftReference: sale.draftReference,
+    packagingRentMinor: sumLinePackagingRentMinor(sale.lines),
+    manRentMinor: sumLineManRentMinor(sale.lines),
     lines: sale.lines.map((line) => ({
       lineId: line.id,
       lineOrder: line.lineOrder,
@@ -210,6 +240,10 @@ function toDraftDto(sale: SaleRecord): SaleDraftRecordDto {
       packageTypeId: line.packageTypeId ?? "",
       unitPricePerKgMinor: line.unitPricePerKgMinor,
       packagingWeightHundredths: line.packagingWeightHundredths,
+      packageQuantity: line.packageQuantity,
+      rentPerPackageMinor: line.rentPerPackageMinor,
+      packagingRentMinor: line.packagingRentMinor,
+      manRentMinor: line.manRentMinor,
       weights: line.weights.map((weight) => ({
         rowKey: weight.rowKey,
         packageTypeId: weight.packageTypeId ?? undefined,
@@ -222,7 +256,12 @@ function toDraftDto(sale: SaleRecord): SaleDraftRecordDto {
   });
 }
 
-function assertActiveBuyer(tx: TxHandle, stallId: string, traderId: string) {
+function assertActiveBuyer(
+  tx: TxHandle,
+  stallId: string,
+  traderId: string,
+  options?: { allowTemporary?: boolean },
+) {
   const buyer = getBuyerById(tx, stallId, traderId);
   if (buyer === null) {
     throw notFoundError("Buyer not found for this stall.");
@@ -230,11 +269,18 @@ function assertActiveBuyer(tx: TxHandle, stallId: string, traderId: string) {
   if (!buyer.isActive) {
     throw conflictError("Buyer is inactive and cannot be used on a sale.");
   }
-  rejectTemporaryForFinancialWrite(buyer, "Buyer");
+  if (!options?.allowTemporary) {
+    rejectTemporaryForFinancialWrite(buyer, "Buyer");
+  }
   return buyer;
 }
 
-function assertActiveFarmer(tx: TxHandle, stallId: string, farmerId: string) {
+function assertActiveFarmer(
+  tx: TxHandle,
+  stallId: string,
+  farmerId: string,
+  options?: { allowTemporary?: boolean },
+) {
   const farmer = getFarmerById(tx, stallId, farmerId);
   if (farmer === null) {
     throw notFoundError("Farmer not found for this stall.");
@@ -242,7 +288,9 @@ function assertActiveFarmer(tx: TxHandle, stallId: string, farmerId: string) {
   if (!farmer.isActive) {
     throw conflictError("Farmer is inactive and cannot be used on a sale.");
   }
-  rejectTemporaryForFinancialWrite(farmer, "Farmer");
+  if (!options?.allowTemporary) {
+    rejectTemporaryForFinancialWrite(farmer, "Farmer");
+  }
   return farmer;
 }
 
@@ -287,6 +335,9 @@ function mapDraftLinesForInsert(
 ): InsertSaleDraftLineInput[] {
   return lines.map((line) => {
     const lineId = line.lineId ?? deps.createId();
+    const packageQuantity = line.packageQuantity ?? Math.max(line.weights.rows.length, 1);
+    const rentPerPackageMinor = line.rentPerPackageMinor ?? 0;
+    const packagingRentMinor = computeLinePackagingRentMinor(packageQuantity, rentPerPackageMinor);
     return {
       id: lineId,
       farmerId: line.farmerId,
@@ -294,6 +345,10 @@ function mapDraftLinesForInsert(
       packageTypeId: line.packageTypeId,
       unitPricePerKgMinor: line.unitPricePerKgMinor,
       packagingWeightHundredths: line.weights.packagingWeightHundredths ?? 0,
+      packageQuantity,
+      rentPerPackageMinor,
+      packagingRentMinor,
+      manRentMinor: line.manRentMinor ?? 0,
       notes: line.notes ?? null,
       weights: line.weights.rows.map((row, index) => ({
         id: deps.createId(),
@@ -312,12 +367,134 @@ function validateDraftReferences(
   traderId: string,
   lines: readonly SaleDraftLineInput[],
 ): void {
-  assertActiveBuyer(tx, stallId, traderId);
+  // Drafts are non-posting (ADR 0014). Temporary identities may link here; finalize still rejects them.
+  assertActiveBuyer(tx, stallId, traderId, { allowTemporary: true });
   for (const line of lines) {
-    assertActiveFarmer(tx, stallId, line.farmerId);
+    assertActiveFarmer(tx, stallId, line.farmerId, { allowTemporary: true });
     assertActiveVegetable(tx, stallId, line.vegetableId);
     assertActivePackageType(tx, stallId, line.packageTypeId);
   }
+}
+
+function assertLockedLinesUnchanged(
+  existing: SaleRecord,
+  lockedMap: Map<string, string>,
+  incomingLines: readonly SaleDraftLineInput[],
+): void {
+  if (lockedMap.size === 0) {
+    return;
+  }
+  const existingById = new Map(existing.lines.map((line) => [line.id, line]));
+  const incomingById = new Map<string, SaleDraftLineInput>();
+  for (const line of incomingLines) {
+    if (line.lineId !== undefined) {
+      incomingById.set(line.lineId, line);
+    }
+  }
+
+  for (const [lockedLineId, farmerBillNumber] of lockedMap.entries()) {
+    const prev = existingById.get(lockedLineId);
+    const next = incomingById.get(lockedLineId);
+    if (prev === undefined) {
+      continue;
+    }
+    if (next === undefined) {
+      throw conflictError(
+        `Cannot remove a line already included on farmer bill ${farmerBillNumber}.`,
+      );
+    }
+    const prevWeights = prev.weights.map((w) => w.grossWeightHundredths);
+    const nextWeights = next.weights.rows.map((w) => w.grossWeightHundredths);
+    const weightsEqual =
+      prevWeights.length === nextWeights.length &&
+      prevWeights.every((value, idx) => value === nextWeights[idx]);
+    const sameLine =
+      prev.farmerId === next.farmerId &&
+      prev.vegetableId === next.vegetableId &&
+      prev.packageTypeId === next.packageTypeId &&
+      prev.unitPricePerKgMinor === next.unitPricePerKgMinor &&
+      prev.packagingWeightHundredths === (next.weights.packagingWeightHundredths ?? 0) &&
+      prev.packageQuantity === (next.packageQuantity ?? Math.max(next.weights.rows.length, 1)) &&
+      weightsEqual;
+    if (!sameLine) {
+      throw conflictError(
+        `Cannot modify a line already included on farmer bill ${farmerBillNumber}.`,
+      );
+    }
+  }
+}
+
+function applyLockedLineSnapshots(
+  sale: SaleRecord,
+  lockedIds: ReadonlySet<string>,
+  bill: ReturnType<typeof calculateSaleBillWithPolicy>,
+): ReturnType<typeof calculateSaleBillWithPolicy> {
+  if (lockedIds.size === 0) {
+    return bill;
+  }
+  const existingById = new Map(sale.lines.map((line) => [line.id, line]));
+  const mergedLines = bill.lines.map((line) => {
+    if (line.lineId === undefined || !lockedIds.has(line.lineId)) {
+      return line;
+    }
+    const stored = existingById.get(line.lineId);
+    if (
+      stored === undefined ||
+      stored.lineSaleAmountMinor === null ||
+      stored.appliedCommissionAmountMinor === null ||
+      stored.farmerReceivesMinor === null ||
+      stored.traderPaysMinor === null ||
+      stored.netWeightHundredths === null ||
+      stored.commissionPolicyId === null ||
+      stored.commissionVersionId === null ||
+      stored.commissionBandId === null
+    ) {
+      return line;
+    }
+    return {
+      ...line,
+      grossWeightHundredths: stored.grossWeightHundredths ?? line.grossWeightHundredths,
+      netWeightHundredths: stored.netWeightHundredths,
+      saleAmountMinor: stored.lineSaleAmountMinor,
+      traderPaysMinor: stored.traderPaysMinor,
+      farmerReceivesBeforeDeductionsMinor: stored.farmerReceivesMinor,
+      commission: {
+        ...line.commission,
+        policyId: stored.commissionPolicyId,
+        versionId: stored.commissionVersionId,
+        bandId: stored.commissionBandId,
+        appliedRatePerKgMinor:
+          stored.appliedCommissionRatePerKgMinor ?? line.commission.appliedRatePerKgMinor,
+        commissionMinor: stored.appliedCommissionAmountMinor,
+      },
+    };
+  });
+
+  const farmerEntitlements = new Map<string, number>();
+  let totalSaleAmountMinor = 0;
+  let totalCommissionMinor = 0;
+  let totalTraderPaysMinor = 0;
+  let totalFarmerReceivesBeforeDeductionsMinor = 0;
+  for (const line of mergedLines) {
+    totalSaleAmountMinor += line.saleAmountMinor;
+    totalCommissionMinor += line.commission.commissionMinor;
+    totalTraderPaysMinor += line.traderPaysMinor;
+    totalFarmerReceivesBeforeDeductionsMinor += line.farmerReceivesBeforeDeductionsMinor;
+    farmerEntitlements.set(
+      line.farmerId,
+      (farmerEntitlements.get(line.farmerId) ?? 0) + line.farmerReceivesBeforeDeductionsMinor,
+    );
+  }
+
+  return {
+    ...bill,
+    lines: mergedLines,
+    totalSaleAmountMinor,
+    totalCommissionMinor,
+    totalTraderPaysMinor,
+    totalFarmerReceivesBeforeDeductionsMinor,
+    farmerEntitlements,
+  };
 }
 
 export function buildSalePreview(
@@ -336,6 +513,8 @@ export function buildSalePreview(
         ? saleLinesToPolicyInputs(sale.lines)
         : [];
 
+  const totalPackagingRentMinor = sumLinePackagingRentMinor(sale.lines);
+  const totalManRentMinor = sumLineManRentMinor(sale.lines);
   const readiness = validateSaleBillForFinalization(policy, lineInputs);
   if (policy === null || !readiness.ready) {
     return salePreviewResponseSchema.parse({
@@ -351,19 +530,78 @@ export function buildSalePreview(
       issues: readiness.issues,
       lines: [],
       totalSaleAmountMinor: null,
+      packagingRentMinor: totalPackagingRentMinor,
+      manRentMinor: totalManRentMinor,
       totalCommissionMinor: null,
       totalTraderPaysMinor: null,
       totalFarmerReceivesBeforeDeductionsMinor: null,
     });
   }
 
-  const bill = calculateSaleBillWithPolicy(policy, lineInputs);
+  const lockedRows = listLockedFarmerBilledSaleLines(database, sale.stallId, sale.id);
+  const lockedIds = new Set(lockedRows.map((row) => row.saleLineId));
+  const bill = applyLockedLineSnapshots(
+    sale,
+    lockedIds,
+    calculateSaleBillWithPolicy(policy, lineInputs),
+  );
+  const lineById = new Map(sale.lines.map((line) => [line.id, line]));
+  const linePackageQuantities = bill.lines.map(
+    (line) => lineById.get(line.lineId ?? "")?.packageQuantity ?? 1,
+  );
+  const lineRentPerPackage = bill.lines.map(
+    (line) => lineById.get(line.lineId ?? "")?.rentPerPackageMinor ?? 0,
+  );
+  const linePackagingRents = bill.lines.map(
+    (line) => lineById.get(line.lineId ?? "")?.packagingRentMinor ?? 0,
+  );
+  const lineManRents = bill.lines.map((line) => lineById.get(line.lineId ?? "")?.manRentMinor ?? 0);
+  const manRentIssues = bill.lines.flatMap((line, lineIndex) => {
+    const linePackagingRent = linePackagingRents[lineIndex] ?? 0;
+    const lineManRent = lineManRents[lineIndex] ?? 0;
+    if (lineManRent > line.saleAmountMinor + linePackagingRent) {
+      return [
+        {
+          code: "MAN_RENT_EXCEEDS_LINE_TOTAL",
+          message: "Man rent cannot exceed the line buyer subtotal.",
+          lineIndex,
+        },
+      ];
+    }
+    return [];
+  });
+  if (manRentIssues.length > 0) {
+    return salePreviewResponseSchema.parse({
+      saleId: sale.id,
+      draftRevision: sale.revision,
+      draftReference: sale.draftReference,
+      traderId: sale.traderId,
+      businessDate: sale.businessDate,
+      commissionPolicyId: policy.policyId,
+      commissionVersionId: policy.versionId,
+      calculationFingerprint: null,
+      readyToFinalize: false,
+      issues: manRentIssues,
+      lines: [],
+      totalSaleAmountMinor: bill.totalSaleAmountMinor,
+      packagingRentMinor: totalPackagingRentMinor,
+      manRentMinor: totalManRentMinor,
+      totalCommissionMinor: bill.totalCommissionMinor,
+      totalTraderPaysMinor: null,
+      totalFarmerReceivesBeforeDeductionsMinor: bill.totalFarmerReceivesBeforeDeductionsMinor,
+    });
+  }
+  const netTraderPaysMinor =
+    bill.totalSaleAmountMinor + totalPackagingRentMinor - totalManRentMinor;
   const calculationFingerprint = fingerprintFor(
     sale.revision,
     sale.traderId,
     sale.businessDate,
     policy,
     bill,
+    linePackageQuantities,
+    linePackagingRents,
+    lineManRents,
   );
 
   return salePreviewResponseSchema.parse({
@@ -377,27 +615,39 @@ export function buildSalePreview(
     calculationFingerprint,
     readyToFinalize: true,
     issues: [],
-    lines: bill.lines.map((line) => ({
-      lineId: line.lineId ?? "",
-      farmerId: line.farmerId,
-      vegetableId: line.vegetableId,
-      packageTypeId: line.packageTypeId,
-      unitPricePerKgMinor: line.unitPricePerKgMinor,
-      grossWeightHundredths: line.grossWeightHundredths,
-      packagingWeightHundredths: line.packagingWeightHundredths,
-      netWeightHundredths: line.netWeightHundredths,
-      saleAmountMinor: line.saleAmountMinor,
-      commissionPolicyId: line.commission.policyId,
-      commissionVersionId: line.commission.versionId,
-      commissionBandId: line.commission.bandId,
-      appliedCommissionRatePerKgMinor: line.commission.appliedRatePerKgMinor,
-      commissionAmountMinor: line.commission.commissionMinor,
-      traderPaysMinor: line.traderPaysMinor,
-      farmerReceivesBeforeDeductionsMinor: line.farmerReceivesBeforeDeductionsMinor,
-    })),
+    lines: bill.lines.map((line, index) => {
+      const packageQuantity = linePackageQuantities[index] ?? 1;
+      const rentPerPackageMinor = lineRentPerPackage[index] ?? 0;
+      const linePackagingRent = linePackagingRents[index] ?? 0;
+      const lineManRent = lineManRents[index] ?? 0;
+      return {
+        lineId: line.lineId ?? "",
+        farmerId: line.farmerId,
+        vegetableId: line.vegetableId,
+        packageTypeId: line.packageTypeId,
+        unitPricePerKgMinor: line.unitPricePerKgMinor,
+        packageQuantity,
+        grossWeightHundredths: line.grossWeightHundredths,
+        packagingWeightHundredths: line.packagingWeightHundredths,
+        netWeightHundredths: line.netWeightHundredths,
+        saleAmountMinor: line.saleAmountMinor,
+        rentPerPackageMinor,
+        packagingRentMinor: linePackagingRent,
+        commissionPolicyId: line.commission.policyId,
+        commissionVersionId: line.commission.versionId,
+        commissionBandId: line.commission.bandId,
+        appliedCommissionRatePerKgMinor: line.commission.appliedRatePerKgMinor,
+        commissionAmountMinor: line.commission.commissionMinor,
+        manRentMinor: lineManRent,
+        traderPaysMinor: line.saleAmountMinor + linePackagingRent - lineManRent,
+        farmerReceivesBeforeDeductionsMinor: line.farmerReceivesBeforeDeductionsMinor,
+      };
+    }),
     totalSaleAmountMinor: bill.totalSaleAmountMinor,
+    packagingRentMinor: totalPackagingRentMinor,
+    manRentMinor: totalManRentMinor,
     totalCommissionMinor: bill.totalCommissionMinor,
-    totalTraderPaysMinor: bill.totalTraderPaysMinor,
+    totalTraderPaysMinor: netTraderPaysMinor,
     totalFarmerReceivesBeforeDeductionsMinor: bill.totalFarmerReceivesBeforeDeductionsMinor,
   });
 }
@@ -418,6 +668,8 @@ function toTraderBillDto(args: {
     businessDate: args.bill.businessDate,
     status: "finalized",
     totalAmountMinor: args.bill.totalAmountMinor,
+    packagingRentMinor: args.bill.packagingRentMinor,
+    manRentMinor: args.bill.manRentMinor,
     paymentStatus: args.bill.paymentStatus,
     commissionPolicyId: args.bill.commissionPolicyId,
     commissionVersionId: args.bill.commissionVersionId,
@@ -436,6 +688,9 @@ function toTraderBillDto(args: {
       packageTypeDisplayName: line.packageTypeDisplayName!,
       unitPricePerKgMinor: line.unitPricePerKgMinor,
       packagingWeightHundredths: line.packagingWeightHundredths,
+      packageQuantity: line.packageQuantity,
+      rentPerPackageMinor: line.rentPerPackageMinor,
+      packagingRentMinor: line.packagingRentMinor,
       weights: line.weights.map((weight) => ({
         rowKey: weight.rowKey,
         packageTypeId: weight.packageTypeId ?? undefined,
@@ -449,6 +704,7 @@ function toTraderBillDto(args: {
       commissionBandId: line.commissionBandId!,
       appliedCommissionRatePerKgMinor: line.appliedCommissionRatePerKgMinor!,
       commissionAmountMinor: line.appliedCommissionAmountMinor!,
+      manRentMinor: line.manRentMinor,
       traderPaysMinor: line.traderPaysMinor!,
       farmerReceivesBeforeDeductionsMinor: line.farmerReceivesMinor!,
       notes: line.notes,
@@ -487,13 +743,16 @@ function createDraftDefinition(
       // Allocated inside this transaction; never consumes a trader (T-) bill number.
       ensureDraftSequenceForStall(tx, context.stallId);
       const draftReference = formatDraftReference(allocateNextDraftSequence(tx, context.stallId));
+      const mappedLines = mapDraftLinesForInsert(deps, input.lines);
       const created = insertSaleDraft(tx, {
         id: deps.createId(),
         stallId: context.stallId,
         traderId: input.traderId,
         businessDate,
         draftReference,
-        lines: mapDraftLinesForInsert(deps, input.lines),
+        packagingRentMinor: sumLinePackagingRentMinor(mappedLines),
+        manRentMinor: sumLineManRentMinor(input.lines),
+        lines: mappedLines,
         createdAt: now,
         updatedAt: now,
       });
@@ -535,15 +794,23 @@ function updateDraftDefinition(
           throw conflictError(OPEN_WORKING_BILL_CONFLICT_MESSAGE);
         }
       }
+      const lockedRows = listLockedFarmerBilledSaleLines(tx, context.stallId, existing.id);
+      const lockedMap = new Map(lockedRows.map((row) => [row.saleLineId, row.billNumber]));
+      assertLockedLinesUnchanged(existing, lockedMap, input.lines);
+      const lockedLineIds = new Set(lockedMap.keys());
       validateDraftReferences(tx, context.stallId, input.traderId, input.lines);
       try {
+        const mappedLines = mapDraftLinesForInsert(deps, input.lines);
         const updated = replaceSaleDraftWithExpectedRevision(tx, {
           stallId: context.stallId,
           saleId: input.saleId,
           expectedRevision: input.expectedRevision,
           traderId: input.traderId,
           businessDate: input.businessDate,
-          lines: mapDraftLinesForInsert(deps, input.lines),
+          packagingRentMinor: sumLinePackagingRentMinor(mappedLines),
+          manRentMinor: sumLineManRentMinor(input.lines),
+          lines: mappedLines,
+          lockedLineIds,
           updatedAt: deps.now(),
         });
         return toDraftDto(updated);
@@ -576,6 +843,13 @@ function abandonDraftDefinition(
       }
       if (existing.status !== "draft") {
         throw conflictError("Only draft sales can be abandoned.");
+      }
+      const lockedRows = listLockedFarmerBilledSaleLines(tx, context.stallId, existing.id);
+      if (lockedRows.length > 0) {
+        const billNumbers = [...new Set(lockedRows.map((row) => row.billNumber))].join(", ");
+        throw conflictError(
+          `Cannot abandon draft because one or more lines are already included on farmer bill ${billNumbers}.`,
+        );
       }
       try {
         const abandoned = abandonSaleDraftWithExpectedRevision(
@@ -691,12 +965,40 @@ function executeFinalizeSale(
     throw conflictError("No active commission policy is available for finalization.");
   }
 
+  const lockedRows = listLockedFarmerBilledSaleLines(tx, context.stallId, existing.id);
+  const lockedIds = new Set(lockedRows.map((row) => row.saleLineId));
+
   let bill;
   try {
-    bill = calculateSaleBillWithPolicy(policy, lineInputs);
+    bill = applyLockedLineSnapshots(
+      existing,
+      lockedIds,
+      calculateSaleBillWithPolicy(policy, lineInputs),
+    );
   } catch (error) {
     mapDomainError(error);
   }
+
+  const lineById = new Map(existing.lines.map((line) => [line.id, line]));
+  const linePackageQuantities = bill.lines.map(
+    (line) => lineById.get(line.lineId ?? "")?.packageQuantity ?? 1,
+  );
+  const linePackagingRents = bill.lines.map(
+    (line) => lineById.get(line.lineId ?? "")?.packagingRentMinor ?? 0,
+  );
+  const lineManRents = bill.lines.map((line) => lineById.get(line.lineId ?? "")?.manRentMinor ?? 0);
+  for (let index = 0; index < bill.lines.length; index += 1) {
+    const line = bill.lines[index]!;
+    const linePackagingRent = linePackagingRents[index] ?? 0;
+    const lineManRent = lineManRents[index] ?? 0;
+    if (lineManRent > line.saleAmountMinor + linePackagingRent) {
+      throw conflictError("Man rent cannot exceed the line buyer subtotal.");
+    }
+  }
+  const totalPackagingRentMinor = sumLinePackagingRentMinor(existing.lines);
+  const totalManRentMinor = sumLineManRentMinor(existing.lines);
+  const netTraderPaysMinor =
+    bill.totalSaleAmountMinor + totalPackagingRentMinor - totalManRentMinor;
 
   const calculationFingerprint = fingerprintFor(
     existing.revision,
@@ -704,6 +1006,9 @@ function executeFinalizeSale(
     existing.businessDate,
     policy,
     bill,
+    linePackageQuantities,
+    linePackagingRents,
+    lineManRents,
   );
   if (calculationFingerprint !== input.expectedCalculationFingerprint) {
     throw conflictError(
@@ -726,7 +1031,21 @@ function executeFinalizeSale(
     createdAt: now,
     updatedAt: now,
   });
-  for (const farmerId of bill.farmerEntitlements.keys()) {
+
+  // Exclude lines already posted via early farmer bill issuance so farmer ledgers are never double-posted.
+  const unlockedFarmerEntitlements = new Map<string, number>();
+  for (const line of bill.lines) {
+    if (line.lineId !== undefined && lockedIds.has(line.lineId)) {
+      continue;
+    }
+    unlockedFarmerEntitlements.set(
+      line.farmerId,
+      (unlockedFarmerEntitlements.get(line.farmerId) ?? 0) +
+        line.farmerReceivesBeforeDeductionsMinor,
+    );
+  }
+
+  for (const farmerId of unlockedFarmerEntitlements.keys()) {
     ensurePartyAccount(tx, {
       id: deps.createId(),
       stallId: context.stallId,
@@ -742,9 +1061,9 @@ function executeFinalizeSale(
       entryId: deps.createId(),
       partyKind: "trader" as const,
       partyId: buyer.id,
-      amountMinor: bill.totalTraderPaysMinor,
+      amountMinor: netTraderPaysMinor,
     },
-    ...[...bill.farmerEntitlements.entries()].map(([farmerId, amountMinor]) => ({
+    ...[...unlockedFarmerEntitlements.entries()].map(([farmerId, amountMinor]) => ({
       entryId: deps.createId(),
       partyKind: "farmer" as const,
       partyId: farmerId,
@@ -778,6 +1097,9 @@ function executeFinalizeSale(
     const farmer = assertActiveFarmer(tx, context.stallId, line.farmerId);
     const vegetable = assertActiveVegetable(tx, context.stallId, line.vegetableId);
     const packageType = assertActivePackageType(tx, context.stallId, line.packageTypeId);
+    const existingLine = lineById.get(line.lineId ?? "");
+    const linePackagingRent = existingLine?.packagingRentMinor ?? 0;
+    const lineManRent = existingLine?.manRentMinor ?? 0;
     return {
       lineId: line.lineId!,
       farmerId: farmer.id,
@@ -796,7 +1118,7 @@ function executeFinalizeSale(
       commissionPolicyId: line.commission.policyId,
       commissionVersionId: line.commission.versionId,
       commissionBandId: line.commission.bandId,
-      traderPaysMinor: line.traderPaysMinor,
+      traderPaysMinor: line.saleAmountMinor + linePackagingRent - lineManRent,
       farmerReceivesMinor: line.farmerReceivesBeforeDeductionsMinor,
     };
   });
@@ -815,7 +1137,7 @@ function executeFinalizeSale(
       postingId,
       totalSaleAmountMinor: bill.totalSaleAmountMinor,
       totalCommissionMinor: bill.totalCommissionMinor,
-      totalTraderPaysMinor: bill.totalTraderPaysMinor,
+      totalTraderPaysMinor: netTraderPaysMinor,
       totalFarmerReceivesMinor: bill.totalFarmerReceivesBeforeDeductionsMinor,
       lineSnapshots,
       finalizedAt: now,
@@ -840,7 +1162,9 @@ function executeFinalizeSale(
     stallAddress: stallPrintIdentity?.address ?? null,
     billNumber,
     businessDate: existing.businessDate,
-    totalAmountMinor: bill.totalTraderPaysMinor,
+    totalAmountMinor: netTraderPaysMinor,
+    packagingRentMinor: totalPackagingRentMinor,
+    manRentMinor: totalManRentMinor,
     totalCommissionMinor: bill.totalCommissionMinor,
     totalFarmerReceivesMinor: bill.totalFarmerReceivesBeforeDeductionsMinor,
     commissionPolicyId: policy.policyId,
@@ -859,7 +1183,7 @@ function executeFinalizeSale(
     billNumber,
     traderId: buyer.id,
     businessDate: existing.businessDate,
-    totalAmountMinor: bill.totalTraderPaysMinor,
+    totalAmountMinor: netTraderPaysMinor,
     totalCommissionMinor: bill.totalCommissionMinor,
     postingId,
     commissionPolicyId: policy.policyId,
