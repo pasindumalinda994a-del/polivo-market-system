@@ -224,6 +224,55 @@ function recentLine(
 }
 
 describe("BillingStaffWorkspace", () => {
+  it("toggles billing dark theme, persists preference, and resets on unmount", async () => {
+    window.localStorage.removeItem("polivo.billing.theme");
+    const user = userEvent.setup();
+    const { unmount } = renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
+    await screen.findAllByText("T-444445");
+
+    const toggle = screen.getByRole("button", { name: "Switch to dark theme" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+
+    await user.click(toggle);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("polivo.billing.theme")).toBe("dark");
+    expect(screen.getByRole("button", { name: "Switch to light theme" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    unmount();
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    window.localStorage.removeItem("polivo.billing.theme");
+  });
+
+  it("orders each side open, remaining, then settled", async () => {
+    renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
+    await screen.findAllByText("T-444445");
+    const titles = [
+      "Unpaid / drafts",
+      "Remaining balance",
+      "Received payments",
+      "Unpaid / unissued",
+      "Remaining payable",
+      "Paid to farmers",
+    ] as const;
+    const headings = titles.map((name) => screen.getByRole("heading", { name }));
+    for (let index = 0; index < headings.length - 1; index += 1) {
+      expect(
+        headings[index].compareDocumentPosition(headings[index + 1]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    expect(headings[0].closest("section")).toHaveAttribute("data-side", "buyer");
+    expect(headings[0].closest("section")).toHaveAttribute("data-tone", "open");
+    expect(headings[2].closest("section")).toHaveAttribute("data-tone", "settled");
+    expect(headings[3].closest("section")).toHaveAttribute("data-side", "farmer");
+    expect(headings[3].closest("section")).toHaveAttribute("data-tone", "open");
+    expect(headings[5].closest("section")).toHaveAttribute("data-tone", "settled");
+  });
+
   it("shows one bill id on paid and remaining cards and keeps recent ids", async () => {
     const user = userEvent.setup();
     renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
@@ -449,6 +498,7 @@ describe("BillingStaffWorkspace F10 Party not found stability", () => {
               packageRulesEpoch={helpers.packageRulesEpoch}
               onUnsavedChange={helpers.onUnsavedChange}
               onRegisterSaveClose={helpers.onRegisterSaveClose}
+              onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
               onDraftMutated={helpers.onDraftMutated}
               onRequestClose={helpers.onRequestClose}
             />
@@ -801,6 +851,7 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
             packageRulesEpoch={helpers.packageRulesEpoch}
             onUnsavedChange={helpers.onUnsavedChange}
             onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
             onDraftMutated={helpers.onDraftMutated}
             onRequestClose={helpers.onRequestClose}
           />
@@ -868,19 +919,23 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     );
     expect(screen.queryByText(/Farmer:/)).toBeNull();
     const farmerInput = screen.getByLabelText("Farmer short code") as HTMLInputElement;
+    const vegAfterAccept = screen.getByLabelText("Vegetable") as HTMLInputElement;
+    const pkgAfterAccept = screen.getByLabelText("Package") as HTMLInputElement;
     await waitFor(() => {
       expect(farmerInput).toHaveFocus();
-      expect(farmerInput).toHaveValue("SU");
+      expect(farmerInput).toHaveValue("");
+      expect(vegAfterAccept).toHaveValue("");
+      expect(pkgAfterAccept).toHaveValue("");
     });
-    expect(farmerInput.selectionStart).toBe(0);
-    expect(farmerInput.selectionEnd).toBe(2);
 
+    await user.type(farmerInput, "SU");
     await user.keyboard("{Enter}");
     await waitFor(() => {
       expect(screen.getByText(/Farmer:/)).toBeTruthy();
     });
-    const vegAfterAccept = screen.getByLabelText("Vegetable");
     await user.click(vegAfterAccept);
+    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.getByRole("option", { name: /TV19.*Tomato/ })).toBeTruthy();
     await user.keyboard("+");
     await waitFor(() => {
       expect(screen.getByText(/Selected: TV19/)).toBeTruthy();
@@ -897,6 +952,98 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Price / kg")).toHaveValue("100.00");
       expect(screen.getByLabelText("Package qty")).toHaveFocus();
+    });
+
+    // Single-clicking selects the row without entering edit mode; double-clicking a specific
+    // column cell focuses that column's input and Enter updates immediately.
+    const draftLinesSection = screen.getByRole("region", { name: "Draft lines" });
+    const row = draftLinesSection.querySelector("tbody tr") as HTMLTableRowElement;
+    const cells = row.querySelectorAll("td");
+
+    // Cell index 5 is Price: single click selects only, double click enters edit mode.
+    await user.click(cells[5]!);
+    expect(screen.queryByRole("button", { name: "Update line" })).toBeNull();
+
+    await user.dblClick(cells[5]!);
+    const editPriceInput = screen.getByLabelText("Price / kg") as HTMLInputElement;
+    await waitFor(() => {
+      expect(editPriceInput).toHaveFocus();
+      expect(editPriceInput.value).toBe("100.00");
+    });
+    expect(screen.getByRole("button", { name: "Update line" })).toBeTruthy();
+
+    await user.clear(editPriceInput);
+    await user.type(editPriceInput, "125");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(updateDraft).toHaveBeenLastCalledWith(
+        "sale-1",
+        expect.objectContaining({
+          lines: [expect.objectContaining({ unitPricePerKgMinor: 12_500 })],
+        }),
+        expect.any(String),
+      );
+      expect(screen.queryByRole("button", { name: "Update line" })).toBeNull();
+    });
+
+    // Cell index 6 is Qty.
+    const updatedRow = draftLinesSection.querySelector("tbody tr") as HTMLTableRowElement;
+    await user.dblClick(updatedRow.querySelectorAll("td")[6]!);
+    const editQtyInput = screen.getByLabelText("Package qty") as HTMLInputElement;
+    await waitFor(() => {
+      expect(editQtyInput).toHaveFocus();
+      expect(editQtyInput.value).toBe("1");
+      expect(screen.getByTestId("configured-packaging-rule")).toBeTruthy();
+    });
+    await user.clear(editQtyInput);
+    await user.type(editQtyInput, "2");
+    // Wait past EnterSubmitGuard's 350ms debounce between consecutive accepts.
+    await new Promise((resolve) => setTimeout(resolve, 360));
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(updateDraft).toHaveBeenLastCalledWith(
+        "sale-1",
+        expect.objectContaining({
+          lines: [expect.objectContaining({ packageQuantity: 2 })],
+        }),
+        expect.any(String),
+      );
+      expect(screen.queryByRole("button", { name: "Update line" })).toBeNull();
+    });
+
+    // Inline per-row delete button opens confirmation popup; Esc cancels without closing Buyer Bill.
+    await user.click(screen.getByRole("button", { name: "Delete line TV19" }));
+    expect(await screen.findByRole("dialog", { name: "Delete line" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Delete line" })).toBeNull();
+    });
+    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+
+    // Pressing Delete inside a text input does not open the Delete line popup.
+    const grossField = screen.getByLabelText("Gross kg");
+    await user.click(grossField);
+    await user.keyboard("{Delete}");
+    expect(screen.queryByRole("dialog", { name: "Delete line" })).toBeNull();
+
+    // Selecting the draft line row and pressing keyboard Delete opens the confirmation popup,
+    // and pressing Enter confirms and deletes the line.
+    const rowToDelete = draftLinesSection.querySelector("tbody tr") as HTMLTableRowElement;
+    await user.click(rowToDelete);
+    await user.keyboard("{Delete}");
+    expect(await screen.findByRole("dialog", { name: "Delete line" })).toBeTruthy();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(updateDraft).toHaveBeenLastCalledWith(
+        "sale-1",
+        expect.objectContaining({
+          lines: [],
+        }),
+        expect.any(String),
+      );
+      expect(screen.queryByRole("dialog", { name: "Delete line" })).toBeNull();
+      expect(screen.getByText("Line removed. Draft saved.")).toBeTruthy();
+      expect(screen.getByText("No accepted draft lines yet.")).toBeTruthy();
     });
   });
 });
@@ -1007,6 +1154,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
             packageRulesEpoch={helpers.packageRulesEpoch}
             onUnsavedChange={helpers.onUnsavedChange}
             onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
             onDraftMutated={helpers.onDraftMutated}
             onRequestClose={helpers.onRequestClose}
           />
@@ -1047,7 +1195,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     expect(createDraft).not.toHaveBeenCalled();
   });
 
-  it("blocks F10 close when an in-progress line has unsaved input", async () => {
+  it("opens Unfinished line as a popup dialog on F10, focuses Drop line and close, and closes on Enter", async () => {
     const user = userEvent.setup();
     setupCloseWorkspace();
     await screen.findAllByText("T-444445");
@@ -1058,10 +1206,155 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await user.type(screen.getByLabelText("Gross kg"), "12");
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
 
+    expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
     expect(
-      await screen.findByText("Finish or clear the in-progress line before saving the draft."),
+      screen.queryByText("Finish or clear the in-progress line before saving the draft."),
+    ).toBeNull();
+    const dropButton = screen.getByRole("button", { name: "Drop line and close" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(dropButton);
+    });
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+    });
+    expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
+  });
+
+  it("Keep editing dismisses the Unfinished line popup and keeps the typed line", async () => {
+    const user = userEvent.setup();
+    setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByLabelText("Buyer short code");
+
+    await user.type(screen.getByLabelText("Gross kg"), "12");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
+    });
+    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("12");
+  });
+
+  it("Esc clears only the unfinished line first, then a second Esc closes the Buyer bill", async () => {
+    const user = userEvent.setup();
+    setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByLabelText("Buyer short code");
+
+    await user.type(screen.getByLabelText("Gross kg"), "12");
+    await user.keyboard("{Escape}");
+
+    expect(
+      await screen.findByText("In-progress line cleared. Press Esc again to close."),
     ).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+    });
+    expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
+  });
+
+  it("Esc while Unfinished line popup is open stops propagation and closes only the nested popup", async () => {
+    const user = userEvent.setup();
+    setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByLabelText("Buyer short code");
+
+    await user.type(screen.getByLabelText("Gross kg"), "12");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
+
+    const windowEscSpy = vi.fn();
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        windowEscSpy(event);
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    try {
+      await user.keyboard("{Escape}");
+    } finally {
+      window.removeEventListener("keydown", onWindowKeyDown);
+    }
+
+    expect(windowEscSpy).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
+    });
+    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("12");
+  });
+
+  it("blocks letters and invalid decimals in Gross kg, Price / kg, and Package qty and blocks Enter advance when invalid", async () => {
+    const user = userEvent.setup();
+    setupCloseWorkspace();
+    await screen.findAllByText("T-444445");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByLabelText("Buyer short code");
+
+    const grossInput = screen.getByLabelText("Gross kg") as HTMLInputElement;
+    const priceInput = screen.getByLabelText("Price / kg") as HTMLInputElement;
+    const qtyInput = screen.getByLabelText("Package qty") as HTMLInputElement;
+    const manRentInput = screen.getByLabelText("Man rent (-)") as HTMLInputElement;
+
+    // Letters are prevented in Gross kg; Enter on empty/invalid stays on Gross kg.
+    await user.click(grossInput);
+    await user.type(grossInput, "abc");
+    expect(grossInput.value).toBe("");
+    await user.keyboard("{Enter}");
+    expect(grossInput).toHaveFocus();
+    expect(await screen.findByText("Enter a valid gross weight greater than 0.")).toBeTruthy();
+
+    // Valid decimal in Gross kg advances to Price / kg on Enter.
+    await user.type(grossInput, "12.5");
+    expect(grossInput.value).toBe("12.5");
+    await user.keyboard("{Enter}");
+    expect(priceInput).toHaveFocus();
+
+    // Letters are prevented in Price / kg; Enter on invalid stays on Price / kg.
+    await user.type(priceInput, "xyz");
+    expect(priceInput.value).toBe("");
+    await user.keyboard("{Enter}");
+    expect(priceInput).toHaveFocus();
+    expect(await screen.findByText("Enter a valid price greater than 0.")).toBeTruthy();
+
+    // Valid decimal in Price / kg advances to Package qty on Enter.
+    await user.type(priceInput, "150.25");
+    expect(priceInput.value).toBe("150.25");
+    await user.keyboard("{Enter}");
+    expect(qtyInput).toHaveFocus();
+
+    // Package qty accepts whole numbers only (blocks letters and decimals) and blocks Enter when 0/empty.
+    await user.clear(qtyInput);
+    await user.type(qtyInput, "ab.0");
+    expect(qtyInput.value).toBe("0");
+    await user.keyboard("{Enter}");
+    expect(qtyInput).toHaveFocus();
+    expect(
+      await screen.findByText("Enter a whole number package quantity of at least 1."),
+    ).toBeTruthy();
+
+    await user.clear(qtyInput);
+    await user.type(qtyInput, "3");
+    expect(qtyInput.value).toBe("3");
+    await user.keyboard("{Enter}");
+    expect(manRentInput).toHaveFocus();
   });
 
   it("closes an unchanged reopened draft on F10 without calling updateDraft", async () => {
@@ -1158,13 +1451,27 @@ describe("BillingStaffWorkspace F10 multi-package focus", () => {
       createTemporary: vi.fn(),
     };
     (window as { polivoVegetables?: unknown }).polivoVegetables = {
-      list: vi.fn(async () => ({
-        ok: true as const,
-        data: {
-          items: [{ id: "veg-tv20", shortCode: "TV20", displayName: "Beans", isActive: true }],
-          nextCursor: null,
-        },
-      })),
+      list: vi.fn(async (query?: { cursor?: string }) =>
+        query?.cursor === "veg-page-2"
+          ? {
+              ok: true as const,
+              data: {
+                items: [
+                  { id: "veg-tv20", shortCode: "TV20", displayName: "Beans", isActive: true },
+                ],
+                nextCursor: null,
+              },
+            }
+          : {
+              ok: true as const,
+              data: {
+                items: [
+                  { id: "veg-tv19", shortCode: "TV19", displayName: "Tomato", isActive: true },
+                ],
+                nextCursor: "veg-page-2",
+              },
+            },
+      ),
       get: vi.fn(),
     };
     (window as { polivoPackageTypes?: unknown }).polivoPackageTypes = {
@@ -1174,6 +1481,7 @@ describe("BillingStaffWorkspace F10 multi-package focus", () => {
           items: [
             { id: "pkg-bg1", shortCode: "BG1", displayName: "Bag", isActive: true },
             { id: "pkg-bx1", shortCode: "BX1", displayName: "Box", isActive: true },
+            { id: "pkg-cr1", shortCode: "CR1", displayName: "Crate", isActive: true },
           ],
           nextCursor: null,
         },
@@ -1246,6 +1554,7 @@ describe("BillingStaffWorkspace F10 multi-package focus", () => {
             packageRulesEpoch={helpers.packageRulesEpoch}
             onUnsavedChange={helpers.onUnsavedChange}
             onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
             onDraftMutated={helpers.onDraftMutated}
             onRequestClose={helpers.onRequestClose}
           />
@@ -1270,18 +1579,26 @@ describe("BillingStaffWorkspace F10 multi-package focus", () => {
 
     const vegInput = screen.getByLabelText("Vegetable");
     await user.click(vegInput);
+    // Focusing Vegetable shows all active vegetables across pages immediately with code and name.
+    expect(await screen.findByRole("option", { name: /TV19.*Tomato/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /TV20.*Beans/ })).toBeTruthy();
+
     await user.type(vegInput, "TV20");
-    expect(await screen.findByRole("option", { name: /TV20/ })).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+    });
     await user.keyboard("{Enter}");
 
     const packageInput = screen.getByLabelText("Package");
     await waitFor(() => {
       expect(packageInput).toHaveFocus();
     });
-    expect(await screen.findByRole("option", { name: /BG1/ })).toBeTruthy();
-    expect(await screen.findByRole("option", { name: /BX1/ })).toBeTruthy();
+    expect(await screen.findByRole("option", { name: /BG1.*Bag/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /BX1.*Box/ })).toBeTruthy();
+    // Packages without an active rule for TV20 are excluded.
+    expect(screen.queryByRole("option", { name: /CR1/ })).toBeNull();
 
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{ArrowDown}{Enter}");
     await waitFor(() => {
       expect(screen.getByText(/Selected: BX1/)).toBeTruthy();
       expect(screen.getByLabelText("Gross kg")).toHaveFocus();

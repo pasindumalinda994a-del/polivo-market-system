@@ -198,6 +198,7 @@ function renderBill(canReceive = true): void {
       staffKey="staff-1"
       onUnsavedChange={() => undefined}
       onRegisterSaveClose={() => undefined}
+      onRegisterEscapeEntry={() => undefined}
       onDraftMutated={() => undefined}
       onRequestClose={() => undefined}
     />,

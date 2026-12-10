@@ -7,6 +7,8 @@ import {
   buildBuyerBillLine,
   draftHasTemporaryParty,
   filterPackagesByActiveRules,
+  isAllowedDecimalInput,
+  isAllowedWholeNumberInput,
   isTemporaryParty,
   missingPackagingRuleMessage,
   noPackagingRulesForVegetableMessage,
@@ -14,9 +16,15 @@ import {
   parseManRentInput,
   pickOpenWorkingDraft,
   resolveBuyerBillCloseAction,
+  resolveBuyerBillEscapeAction,
   resolveDraftReferenceLabel,
+  shouldBlockNumericKeyDown,
+  stepDraftCarouselIndex,
   summarizeBuyerBillLines,
   toSaleDraftLines,
+  validateGrossKgForAdvance,
+  validatePackageQtyForAdvance,
+  validatePriceForAdvance,
 } from "./buyer-bill-draft";
 
 describe("buyer-bill-draft", () => {
@@ -329,7 +337,7 @@ describe("buyer-bill-draft", () => {
         lineCount: 0,
       }),
     ).toBe("close_directly");
-    // In-progress line input: route through save validation so input is not silently discarded.
+    // In-progress line input: ask the operator to drop that line; it never blocks closing.
     expect(
       resolveBuyerBillCloseAction({
         busy: false,
@@ -339,7 +347,27 @@ describe("buyer-bill-draft", () => {
         saleId: null,
         lineCount: 0,
       }),
-    ).toBe("save_and_close");
+    ).toBe("confirm_drop_entry");
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: false,
+        loading: false,
+        dirty: true,
+        entryDirty: true,
+        saleId: "sale-1",
+        lineCount: 2,
+      }),
+    ).toBe("confirm_drop_entry");
+    expect(
+      resolveBuyerBillCloseAction({
+        busy: true,
+        loading: false,
+        dirty: false,
+        entryDirty: true,
+        saleId: null,
+        lineCount: 0,
+      }),
+    ).toBe("noop");
     // Existing draft modified (e.g. buyer cleared or lines edited): validate and save.
     expect(
       resolveBuyerBillCloseAction({
@@ -362,6 +390,102 @@ describe("buyer-bill-draft", () => {
         lineCount: 1,
       }),
     ).toBe("save_and_close");
+  });
+
+  it("decides plain Esc on Buyer Bill: dismiss drop prompt, clear unfinished line, or fall through", () => {
+    // Open drop-line prompt: Esc dismisses it first.
+    expect(
+      resolveBuyerBillEscapeAction({
+        busy: false,
+        loading: false,
+        entryDirty: true,
+        confirmDropOpen: true,
+      }),
+    ).toBe("dismiss_confirm");
+    // Unfinished line: Esc clears only that line.
+    expect(
+      resolveBuyerBillEscapeAction({
+        busy: false,
+        loading: false,
+        entryDirty: true,
+        confirmDropOpen: false,
+      }),
+    ).toBe("clear_entry");
+    // No unfinished line: normal close path (second Esc).
+    expect(
+      resolveBuyerBillEscapeAction({
+        busy: false,
+        loading: false,
+        entryDirty: false,
+        confirmDropOpen: false,
+      }),
+    ).toBe("noop");
+    // In-flight request: do not touch the entry.
+    expect(
+      resolveBuyerBillEscapeAction({
+        busy: true,
+        loading: false,
+        entryDirty: true,
+        confirmDropOpen: false,
+      }),
+    ).toBe("noop");
+  });
+
+  it("steps through recent drafts with wrap-around for ArrowRight and ArrowLeft", () => {
+    expect(stepDraftCarouselIndex(null, "next", 0)).toBeNull();
+    expect(stepDraftCarouselIndex(null, "prev", 0)).toBeNull();
+    expect(stepDraftCarouselIndex(null, "next", 3)).toBe(0);
+    expect(stepDraftCarouselIndex(0, "next", 3)).toBe(1);
+    expect(stepDraftCarouselIndex(2, "next", 3)).toBe(0);
+    expect(stepDraftCarouselIndex(null, "prev", 3)).toBe(2);
+    expect(stepDraftCarouselIndex(0, "prev", 3)).toBe(2);
+    expect(stepDraftCarouselIndex(2, "prev", 3)).toBe(1);
+  });
+
+  it("filters numeric inputs and validates Gross kg, Price / kg, and Package qty before Enter advance", () => {
+    expect(isAllowedDecimalInput("")).toBe(true);
+    expect(isAllowedDecimalInput("12")).toBe(true);
+    expect(isAllowedDecimalInput("12.5")).toBe(true);
+    expect(isAllowedDecimalInput("12.50")).toBe(true);
+    expect(isAllowedDecimalInput("12.505")).toBe(false);
+    expect(isAllowedDecimalInput("12a")).toBe(false);
+    expect(isAllowedDecimalInput("-12")).toBe(false);
+    expect(isAllowedDecimalInput("1.2.3")).toBe(false);
+
+    expect(isAllowedWholeNumberInput("")).toBe(true);
+    expect(isAllowedWholeNumberInput("5")).toBe(true);
+    expect(isAllowedWholeNumberInput("5.5")).toBe(false);
+    expect(isAllowedWholeNumberInput("5a")).toBe(false);
+
+    const noMods = { ctrlKey: false, metaKey: false, altKey: false };
+    expect(shouldBlockNumericKeyDown({ key: "a", ...noMods }, "", "decimal")).toBe(true);
+    expect(shouldBlockNumericKeyDown({ key: "-", ...noMods }, "", "decimal")).toBe(true);
+    expect(shouldBlockNumericKeyDown({ key: "5", ...noMods }, "", "decimal")).toBe(false);
+    expect(shouldBlockNumericKeyDown({ key: ".", ...noMods }, "12", "decimal")).toBe(false);
+    expect(shouldBlockNumericKeyDown({ key: ".", ...noMods }, "12.5", "decimal")).toBe(true);
+    expect(shouldBlockNumericKeyDown({ key: ".", ...noMods }, "12", "integer")).toBe(true);
+    expect(shouldBlockNumericKeyDown({ key: "Backspace", ...noMods }, "12", "integer")).toBe(false);
+    expect(
+      shouldBlockNumericKeyDown(
+        { key: "v", ctrlKey: true, metaKey: false, altKey: false },
+        "",
+        "decimal",
+      ),
+    ).toBe(false);
+
+    expect(validateGrossKgForAdvance("").ok).toBe(false);
+    expect(validateGrossKgForAdvance("0").ok).toBe(false);
+    expect(validateGrossKgForAdvance(".").ok).toBe(false);
+    expect(validateGrossKgForAdvance("12.5").ok).toBe(true);
+
+    expect(validatePriceForAdvance("").ok).toBe(false);
+    expect(validatePriceForAdvance("0").ok).toBe(false);
+    expect(validatePriceForAdvance("125.50").ok).toBe(true);
+
+    expect(validatePackageQtyForAdvance("").ok).toBe(false);
+    expect(validatePackageQtyForAdvance("0").ok).toBe(false);
+    expect(validatePackageQtyForAdvance("1.5").ok).toBe(false);
+    expect(validatePackageQtyForAdvance("3").ok).toBe(true);
   });
 
   it("parses bill-level man rent input and subtracts it from net buyer total", () => {

@@ -523,6 +523,7 @@ export default function App() {
                 packageRulesEpoch={helpers.packageRulesEpoch}
                 onUnsavedChange={helpers.onUnsavedChange}
                 onRegisterSaveClose={helpers.onRegisterSaveClose}
+                onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
                 onDraftMutated={helpers.onDraftMutated}
                 onRequestClose={helpers.onRequestClose}
               />

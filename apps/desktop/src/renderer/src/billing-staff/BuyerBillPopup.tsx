@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
 import type {
   EligibleObligationsResponse,
   FinalizeSaleResponse,
   PaymentRecordDto,
+  SaleDraftListItemDto,
   SaleDraftRecordDto,
   SalePreviewResponse,
   TraderBillRecordDto,
@@ -13,6 +15,12 @@ import {
   AlertDescription,
   AlertTitle,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Label,
   LoadingState,
@@ -28,26 +36,30 @@ import {
 import type { BuyerRecord, FarmerRecord } from "../../../preload/index";
 import { formatMoneyMinor, formatWeightHundredths, newClientId } from "../billing/billing-format";
 import { classifyFinalizeFailure, shouldResolveFinalizeOutcome } from "../billing/finalize-failure";
-import {
-  ReferenceCombobox,
-  type ReferenceOption,
-  type ReferenceSearchResult,
-} from "../billing/ReferenceCombobox";
+import { ReferenceCombobox, type ReferenceOption } from "../billing/ReferenceCombobox";
 import { PrintActions } from "../printing/PrintActions";
 import {
   acceptedLineFromSaleDraftLine,
   buildBuyerBillLine,
   filterPackagesByActiveRules,
   formatWeightMajor,
+  isAllowedDecimalInput,
+  isAllowedWholeNumberInput,
   missingPackagingRuleMessage,
   noPackagingRulesForVegetableMessage,
   packagingRulesLoadFailedMessage,
   pickOpenWorkingDraft,
   resolveBuyerBillCloseAction,
+  resolveBuyerBillEscapeAction,
   resolveDraftReferenceLabel,
+  shouldBlockNumericKeyDown,
+  stepDraftCarouselIndex,
   type OpenWorkingDraftCandidate,
   summarizeBuyerBillLines,
   toSaleDraftLines,
+  validateGrossKgForAdvance,
+  validatePackageQtyForAdvance,
+  validatePriceForAdvance,
   type BuyerBillAcceptedLine,
 } from "./buyer-bill-draft";
 import { formatPackagesWithRulesLabel } from "./vegetable-package-rule-ui";
@@ -119,6 +131,8 @@ export type BuyerBillPopupProps = {
   packageRulesEpoch?: number;
   onUnsavedChange: (unsaved: boolean) => void;
   onRegisterSaveClose: (handler: (() => Promise<boolean>) | null) => void;
+  /** Lets the workspace Esc listener clear an unfinished line first. Returns true when it consumed Esc. */
+  onRegisterEscapeEntry: (handler: (() => boolean) | null) => void;
   onDraftMutated: () => void;
   onRequestClose: () => void;
 };
@@ -136,6 +150,41 @@ function identityClient(kind: "buyer" | "farmer") {
   return bridge;
 }
 
+function filterAndRankReferenceOptions(
+  options: ReferenceOption[],
+  query: string,
+): ReferenceOption[] {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return options;
+  }
+  const ranked: Array<{ option: ReferenceOption; rank: number; index: number }> = [];
+  for (let index = 0; index < options.length; index += 1) {
+    const option = options[index]!;
+    const code = option.shortCode.toLowerCase();
+    const name = option.displayName.toLowerCase();
+    let rank = -1;
+    if (code === q) {
+      rank = 0;
+    } else if (code.startsWith(q)) {
+      rank = 1;
+    } else if (code.includes(q)) {
+      rank = 2;
+    } else if (name.startsWith(q)) {
+      rank = 3;
+    } else if (name.includes(q)) {
+      rank = 4;
+    }
+    if (rank >= 0) {
+      ranked.push({ option, rank, index });
+    }
+  }
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.map((entry) => entry.option);
+}
+
+const MAX_CATALOG_PAGES = 10;
+
 export function BuyerBillPopup({
   context,
   hostAvailable,
@@ -152,6 +201,7 @@ export function BuyerBillPopup({
   packageRulesEpoch = 0,
   onUnsavedChange,
   onRegisterSaveClose,
+  onRegisterEscapeEntry,
   onDraftMutated,
   onRequestClose,
 }: BuyerBillPopupProps) {
@@ -185,6 +235,7 @@ export function BuyerBillPopup({
   );
   const [revision, setRevision] = useState<number | null>(null);
   const [businessDate, setBusinessDate] = useState(context.workingDate);
+  const [billDateFilter, setBillDateFilter] = useState<string>(context.workingDate ?? "");
   const [buyer, setBuyer] = useState<PartyRecord | null>(null);
   const [lines, setLines] = useState<BuyerBillAcceptedLine[]>([]);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
@@ -193,13 +244,23 @@ export function BuyerBillPopup({
   const [entryDirty, setEntryDirty] = useState(false);
   const [manRentText, setManRentText] = useState("");
   const [discardConfirm, setDiscardConfirm] = useState(false);
+  /** F10 with an unfinished line: ask before dropping that line and closing. */
+  const [dropEntryConfirm, setDropEntryConfirm] = useState(false);
+  /** Confirmation popup before deleting a draft line (inline button, sidebar button, or Delete key). */
+  const [deleteConfirmLine, setDeleteConfirmLine] = useState<BuyerBillAcceptedLine | null>(null);
   const [adrPreview, setAdrPreview] = useState<SalePreviewResponse | null>(null);
   const [history, setHistory] = useState<TraderBillListItem[]>([]);
+  const [recentDrafts, setRecentDrafts] = useState<SaleDraftListItemDto[]>([]);
+  const [selectedRecentDraftIndex, setSelectedRecentDraftIndex] = useState<number | null>(null);
   const [recall, setRecall] = useState<BuyerBillRecallMemory>(emptyRecallMemory());
 
   const [farmer, setFarmer] = useState<PartyRecord | null>(null);
   const [vegetable, setVegetable] = useState<ReferenceOption | null>(null);
   const [packageType, setPackageType] = useState<ReferenceOption | null>(null);
+  const [allActiveVegetables, setAllActiveVegetables] = useState<ReferenceOption[] | null>(null);
+  const [vegetablesLoadError, setVegetablesLoadError] = useState<string | null>(null);
+  const [allActivePackages, setAllActivePackages] = useState<ReferenceOption[] | null>(null);
+  const [packagesLoadError, setPackagesLoadError] = useState<string | null>(null);
   const [packageRules, setPackageRules] = useState<PackageRuleSnapshot[]>([]);
   const [packageRulesVegetableId, setPackageRulesVegetableId] = useState<string | null>(null);
   const [packageRulesLoadError, setPackageRulesLoadError] = useState<string | null>(null);
@@ -220,12 +281,21 @@ export function BuyerBillPopup({
   const priceRef = useRef<HTMLInputElement | null>(null);
   const quantityRef = useRef<HTMLInputElement | null>(null);
   const manRentRef = useRef<HTMLInputElement | null>(null);
+  const dropEntryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const requestGen = useRef(0);
+  const recentDraftsRequestGen = useRef(0);
+  const bareShiftPendingRef = useRef(false);
   const packageRulesRequestGen = useRef(0);
   const packagesWithRulesRequestGen = useRef(0);
   const autoMapPackageRequestGen = useRef(0);
 
   const draftMutationsAllowed = viewMode === "draft";
+  const mutationsBlocked = !hostAvailable || !signedIn || !draftMutationsAllowed;
+  const activeDateFilter = billDateFilter || context.workingDate || "";
+  const isFilteringOtherDate = Boolean(
+    activeDateFilter && context.workingDate && activeDateFilter !== context.workingDate,
+  );
   const canMutate =
     hostAvailable && signedIn && (canCreate || canEditDraft) && !busy && draftMutationsAllowed;
   const rulesReadyForVegetable =
@@ -501,7 +571,7 @@ export function BuyerBillPopup({
       : { ok: false as const, message: "Buyers bridge missing." };
     if (buyerResult.ok) {
       setBuyer(buyerResult.data);
-      await loadHistory(buyerResult.data.id);
+      await loadHistory(buyerResult.data.id, activeDateFilter || draft.businessDate);
     } else {
       // Classification unknown until identity reload succeeds — do not invent permanent.
       setBuyer({
@@ -570,7 +640,7 @@ export function BuyerBillPopup({
         farmerDisplayName: last.farmerDisplayName,
       });
       // §25: next line starts on seeded farmer short-code input, not a committed chip.
-      prepareNextLineFarmerEntry(last.farmerShortCode);
+      prepareNextLineFarmerEntry();
     } else {
       setFarmer(null);
       setFarmerSeedQuery("");
@@ -578,14 +648,15 @@ export function BuyerBillPopup({
     }
   }
 
-  async function loadHistory(traderId: string): Promise<void> {
+  const loadHistory = useCallback(async (traderId: string, dateFilter?: string): Promise<void> => {
     if (!window.polivoSalesBilling) {
       setHistory([]);
       return;
     }
     const result = await window.polivoSalesBilling.listTraderBills({
       traderId,
-      limit: 5,
+      limit: 10,
+      ...(dateFilter ? { businessDateFrom: dateFilter, businessDateTo: dateFilter } : {}),
     });
     if (!result.ok) {
       setHistory([]);
@@ -593,7 +664,14 @@ export function BuyerBillPopup({
     }
     const data = result.data as { items: TraderBillListItem[] };
     setHistory(data.items ?? []);
-  }
+  }, []);
+
+  useEffect(() => {
+    if (!buyer || viewMode !== "draft") {
+      return;
+    }
+    void loadHistory(buyer.id, activeDateFilter || undefined);
+  }, [buyer, viewMode, activeDateFilter, loadHistory]);
 
   function clearLineEntry(preserveFarmer: boolean): void {
     if (!preserveFarmer) {
@@ -601,18 +679,20 @@ export function BuyerBillPopup({
     }
     setVegetable(null);
     setPackageType(null);
+    setPackagesWithRulesLabel(null);
     setGrossText("");
     setPriceText("");
     setQuantityText("1");
     setManRentText("");
     setEditingLineId(null);
     setEntryDirty(false);
+    setDropEntryConfirm(false);
   }
 
-  /** Phase 43E §25: remount farmer input with previous code selected and focused. */
-  function prepareNextLineFarmerEntry(previousFarmerShortCode: string): void {
+  /** Remount farmer input blank and focused for the next line entry. */
+  function prepareNextLineFarmerEntry(): void {
     setFarmer(null);
-    setFarmerSeedQuery(previousFarmerShortCode);
+    setFarmerSeedQuery("");
     setFarmerSeedKey((key) => key + 1);
     setFocusTarget("farmer");
     window.setTimeout(() => {
@@ -621,7 +701,6 @@ export function BuyerBillPopup({
         return;
       }
       input.focus();
-      input.select();
     }, 0);
   }
 
@@ -642,10 +721,11 @@ export function BuyerBillPopup({
       return null;
     }
     setBusy(true);
+    const createDate = context.workingDate ?? businessDate ?? undefined;
     const result = await window.polivoSalesBilling.createDraft(
       {
         traderId: buyer.id,
-        businessDate: businessDate ?? undefined,
+        businessDate: createDate,
         lines: [],
       },
       newClientId("create"),
@@ -653,7 +733,7 @@ export function BuyerBillPopup({
     setBusy(false);
     if (!result.ok) {
       if (result.conflict && buyer) {
-        const lookup = await lookupWorkingDraft(buyer.id, businessDate ?? context.workingDate);
+        const lookup = await lookupWorkingDraft(buyer.id, createDate ?? null);
         if (lookup === "opened") {
           setInfo("Opened the existing working bill. Its lines were not changed.");
           setError(null);
@@ -736,8 +816,10 @@ export function BuyerBillPopup({
     return draft;
   }
 
-  async function saveDraft(): Promise<boolean> {
-    if (entryDirty) {
+  async function saveDraft(options: { dropEntry?: boolean } = {}): Promise<boolean> {
+    // `dropEntry` is used right after the unfinished line was cleared; the closure's
+    // `entryDirty` is still true in that case, so it must not block the save.
+    if (entryDirty && !options.dropEntry) {
       setError("Finish or clear the in-progress line before saving the draft.");
       return false;
     }
@@ -766,6 +848,11 @@ export function BuyerBillPopup({
     if (closeAction === "noop") {
       return false;
     }
+    if (closeAction === "confirm_drop_entry") {
+      // Unfinished line: ask first. Nothing is saved or discarded until the operator confirms.
+      setDropEntryConfirm(true);
+      return false;
+    }
     if (closeAction === "close_directly") {
       onRequestClose();
       return true;
@@ -775,6 +862,59 @@ export function BuyerBillPopup({
       onRequestClose();
     }
     return ok;
+  }
+
+  /** Confirmed from the drop-line prompt: discard only the unfinished line, then close. */
+  async function dropEntryAndClose(): Promise<boolean> {
+    if (busy || loading) {
+      return false;
+    }
+    clearLineEntry(false);
+    setError(null);
+    const action = resolveBuyerBillCloseAction({
+      busy,
+      loading,
+      dirty,
+      entryDirty: false,
+      saleId,
+      lineCount: lines.length,
+    });
+    if (action !== "save_and_close") {
+      onRequestClose();
+      return true;
+    }
+    const ok = await saveDraft({ dropEntry: true });
+    if (ok) {
+      onRequestClose();
+    }
+    return ok;
+  }
+
+  /** Dismiss the drop-line prompt and return focus to the in-progress line. */
+  function keepEditingEntry(): void {
+    setDropEntryConfirm(false);
+    grossRef.current?.focus();
+  }
+
+  /** Plain Esc from the workspace listener. Returns true when this popup consumed the key. */
+  function handleEscapeEntry(): boolean {
+    const action = resolveBuyerBillEscapeAction({
+      busy,
+      loading,
+      entryDirty,
+      confirmDropOpen: dropEntryConfirm && entryDirty,
+    });
+    if (action === "dismiss_confirm") {
+      keepEditingEntry();
+      return true;
+    }
+    if (action === "clear_entry") {
+      clearLineEntry(true);
+      setError(null);
+      setInfo("In-progress line cleared. Press Esc again to close.");
+      return true;
+    }
+    return false;
   }
 
   useEffect(() => {
@@ -799,6 +939,17 @@ export function BuyerBillPopup({
     businessDate,
     viewMode,
   ]);
+
+  useEffect(() => {
+    if (viewMode !== "draft") {
+      onRegisterEscapeEntry(null);
+      return () => onRegisterEscapeEntry(null);
+    }
+    onRegisterEscapeEntry(() => handleEscapeEntry());
+    return () => onRegisterEscapeEntry(null);
+    // Re-register when the Esc decision inputs change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, loading, entryDirty, dropEntryConfirm, viewMode]);
 
   async function acceptLine(): Promise<void> {
     if (!enterGuard.current.begin({ repeat: false })) {
@@ -883,7 +1034,7 @@ export function BuyerBillPopup({
       clearLineEntry(false);
       setSelectedLineId(built.line.lineId);
       setInfo("Line accepted. Draft saved.");
-      prepareNextLineFarmerEntry(built.line.farmerShortCode);
+      prepareNextLineFarmerEntry();
       setError(null);
       void refreshAdrPreview(saved.id);
     } finally {
@@ -1208,19 +1359,42 @@ export function BuyerBillPopup({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoPrintPending, postedBill?.id]);
 
-  async function removeSelectedLine(): Promise<void> {
-    if (!selectedLineId) {
-      setError("Select a draft line to remove.");
-      return;
-    }
-    const nextLines = lines.filter((line) => line.lineId !== selectedLineId);
+  async function removeLineById(lineId: string): Promise<void> {
+    setDeleteConfirmLine(null);
+    const nextLines = lines.filter((line) => line.lineId !== lineId);
     const saved = await persistLines(nextLines);
     if (!saved) {
       return;
     }
     setLines(nextLines);
-    setSelectedLineId(null);
+    if (editingLineId === lineId) {
+      clearLineEntry(false);
+    }
+    if (selectedLineId === lineId) {
+      setSelectedLineId(null);
+    }
     setInfo("Line removed. Draft saved.");
+    void refreshAdrPreview(saved.id);
+  }
+
+  function requestDeleteLine(line: BuyerBillAcceptedLine): void {
+    if (mutationsBlocked || busy || loading) {
+      return;
+    }
+    setSelectedLineId(line.lineId);
+    setDeleteConfirmLine(line);
+  }
+
+  function removeSelectedLine(): void {
+    if (!selectedLineId) {
+      setError("Select a draft line to remove.");
+      return;
+    }
+    const target = lines.find((line) => line.lineId === selectedLineId);
+    if (!target) {
+      return;
+    }
+    requestDeleteLine(target);
   }
 
   async function discardDraft(): Promise<void> {
@@ -1273,23 +1447,29 @@ export function BuyerBillPopup({
     setInfo("Reloaded the authoritative draft. Review before saving again.");
   }
 
-  function loadLineIntoEntry(line: BuyerBillAcceptedLine): void {
+  function loadLineIntoEntry(line: BuyerBillAcceptedLine, target: FocusTarget = "gross"): void {
     setEditingLineId(line.lineId);
     setSelectedLineId(line.lineId);
-    setFarmer({
-      id: line.farmerId,
-      shortCode: line.farmerShortCode,
-      displayName: line.farmerDisplayName,
-      isActive: true,
-      revision: 1,
-      contactNumber: null,
-      locality: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      ...(line.farmerRegistrationClassification
-        ? { registrationClassification: line.farmerRegistrationClassification }
-        : {}),
-    });
+    if (target === "farmer") {
+      setFarmer(null);
+      setFarmerSeedQuery(line.farmerShortCode);
+      setFarmerSeedKey((key) => key + 1);
+    } else {
+      setFarmer({
+        id: line.farmerId,
+        shortCode: line.farmerShortCode,
+        displayName: line.farmerDisplayName,
+        isActive: true,
+        revision: 1,
+        contactNumber: null,
+        locality: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        ...(line.farmerRegistrationClassification
+          ? { registrationClassification: line.farmerRegistrationClassification }
+          : {}),
+      });
+    }
     setVegetable({
       id: line.vegetableId,
       shortCode: line.vegetableShortCode,
@@ -1307,7 +1487,26 @@ export function BuyerBillPopup({
     setQuantityText(String(line.packageQuantity));
     setManRentText(line.manRentMinor > 0 ? formatMoneyMinor(line.manRentMinor) : "");
     setEntryDirty(true);
-    setFocusTarget("gross");
+    setError(null);
+    setFocusTarget(target);
+    window.setTimeout(() => {
+      const targetInput =
+        target === "farmer"
+          ? farmerInputRef.current
+          : target === "vegetable"
+            ? vegetableInputRef.current
+            : target === "package"
+              ? packageInputRef.current
+              : target === "price"
+                ? priceRef.current
+                : target === "quantity"
+                  ? quantityRef.current
+                  : target === "man_rent"
+                    ? manRentRef.current
+                    : grossRef.current;
+      targetInput?.focus();
+      targetInput?.select();
+    }, 0);
   }
 
   type WorkingDraftLookup = "opened" | "none" | "unavailable";
@@ -1388,11 +1587,207 @@ export function BuyerBillPopup({
     }
   }
 
+  async function loadRecentDrafts(): Promise<void> {
+    if (!hostAvailable || !signedIn || !window.polivoSalesBilling?.listDrafts) {
+      setRecentDrafts([]);
+      setSelectedRecentDraftIndex(null);
+      return;
+    }
+    const gen = ++recentDraftsRequestGen.current;
+    const collected: SaleDraftListItemDto[] = [];
+    let cursor: string | undefined;
+    // Fetch open drafts for the active date filter (latest first) across pages.
+    for (let page = 0; page < 10; page += 1) {
+      const listed = await window.polivoSalesBilling.listDrafts({
+        limit: 100,
+        ...(activeDateFilter ? { businessDate: activeDateFilter } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      if (gen !== recentDraftsRequestGen.current) {
+        return;
+      }
+      if (!listed.ok) {
+        if (page === 0) {
+          setRecentDrafts([]);
+          setSelectedRecentDraftIndex(null);
+        }
+        return;
+      }
+      const data = listed.data as {
+        items?: SaleDraftListItemDto[];
+        nextCursor?: string | null;
+      };
+      collected.push(...(data.items ?? []));
+      if (!data.nextCursor) {
+        break;
+      }
+      cursor = data.nextCursor;
+    }
+    setRecentDrafts(collected);
+    setSelectedRecentDraftIndex(null);
+  }
+
+  async function openRecentDraftById(draftId: string): Promise<void> {
+    if (busy || loading || !window.polivoSalesBilling?.getDraft) {
+      return;
+    }
+    setBusy(true);
+    const loaded = await window.polivoSalesBilling.getDraft(draftId);
+    setBusy(false);
+    if (!loaded.ok) {
+      setError(loaded.message);
+      return;
+    }
+    await applyLoadedDraft(loaded.data as SaleDraftRecordDto);
+    setInfo("Opened the working bill.");
+    setError(null);
+  }
+
+  useEffect(() => {
+    if (viewMode !== "draft" || buyer !== null || loading || !hostAvailable || !signedIn) {
+      return;
+    }
+    void loadRecentDrafts();
+    // Refresh open drafts whenever entering buyer-select state or changing the filter date.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, buyer, loading, hostAvailable, signedIn, activeDateFilter]);
+
+  useEffect(() => {
+    if (
+      viewMode !== "draft" ||
+      busy ||
+      loading ||
+      dropEntryConfirm ||
+      deleteConfirmLine !== null ||
+      discardConfirm ||
+      correctionOpen ||
+      returnsOpen
+    ) {
+      bareShiftPendingRef.current = false;
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "Shift" &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.repeat
+      ) {
+        bareShiftPendingRef.current = true;
+      } else {
+        bareShiftPendingRef.current = false;
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Shift" || !bareShiftPendingRef.current) {
+        return;
+      }
+      bareShiftPendingRef.current = false;
+      if (document.querySelector('[aria-label="Party not found"]') !== null) {
+        return;
+      }
+      if (buyer !== null) {
+        void shiftBuyer();
+      } else {
+        setFocusTarget("buyer");
+        buyerInputRef.current?.focus();
+        void loadRecentDrafts();
+      }
+    };
+    const cancelBareShift = () => {
+      bareShiftPendingRef.current = false;
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("pointerdown", cancelBareShift, true);
+    window.addEventListener("blur", cancelBareShift);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("pointerdown", cancelBareShift, true);
+      window.removeEventListener("blur", cancelBareShift);
+    };
+    // Keep standalone Shift tap synced with current buyer and draft state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    viewMode,
+    busy,
+    loading,
+    dropEntryConfirm,
+    deleteConfirmLine,
+    discardConfirm,
+    correctionOpen,
+    returnsOpen,
+    buyer,
+    lines,
+    saleId,
+    revision,
+    hostAvailable,
+    signedIn,
+    businessDate,
+  ]);
+
+  useEffect(() => {
+    if (
+      viewMode !== "draft" ||
+      mutationsBlocked ||
+      busy ||
+      loading ||
+      dropEntryConfirm ||
+      deleteConfirmLine !== null ||
+      discardConfirm ||
+      correctionOpen ||
+      returnsOpen ||
+      !selectedLineId
+    ) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" || event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[aria-label="Party not found"]') !== null) {
+        return;
+      }
+      const line = lines.find((item) => item.lineId === selectedLineId);
+      if (!line) {
+        return;
+      }
+      event.preventDefault();
+      setDeleteConfirmLine(line);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    viewMode,
+    mutationsBlocked,
+    busy,
+    loading,
+    dropEntryConfirm,
+    deleteConfirmLine,
+    discardConfirm,
+    correctionOpen,
+    returnsOpen,
+    selectedLineId,
+    lines,
+  ]);
+
   async function commitBuyer(party: PartyRecord): Promise<void> {
-    const date = businessDate ?? context.workingDate;
-    if (date && window.polivoSalesBilling) {
+    const lookupDate = activeDateFilter || context.workingDate;
+    if (lookupDate && window.polivoSalesBilling) {
       setBusy(true);
-      const lookup = await lookupWorkingDraft(party.id, date);
+      const lookup = await lookupWorkingDraft(party.id, lookupDate);
       setBusy(false);
       if (lookup === "opened") {
         setInfo("Opened the working bill for this buyer.");
@@ -1403,10 +1798,16 @@ export function BuyerBillPopup({
         return;
       }
     }
+    setBusinessDate(context.workingDate);
     setBuyer(party);
     setDirty(true);
     setError(null);
-    void loadHistory(party.id);
+    if (isFilteringOtherDate && context.workingDate) {
+      setInfo(
+        `No open draft for ${party.displayName} on ${activeDateFilter}. Started a new bill on Today (${context.workingDate}).`,
+      );
+    }
+    void loadHistory(party.id, activeDateFilter || undefined);
     setFocusTarget("farmer");
   }
 
@@ -1417,64 +1818,98 @@ export function BuyerBillPopup({
     setFocusTarget("vegetable");
   }
 
-  async function searchVegetables(query: string): Promise<ReferenceSearchResult> {
-    if (!window.polivoVegetables) {
-      return { ok: false, code: "UNAVAILABLE", message: "Vegetables bridge missing." };
+  const loadAllActiveVegetables = useCallback(async (): Promise<void> => {
+    if (typeof window.polivoVegetables?.list !== "function") {
+      setVegetablesLoadError("Vegetables bridge missing.");
+      return;
     }
-    const result = await window.polivoVegetables.list({
-      q: query || undefined,
-      active: "active",
-      limit: 20,
-    });
-    if (!result.ok) {
-      return { ok: false, code: "ERROR", message: result.message };
+    const collected: ReferenceOption[] = [];
+    const seenIds = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_CATALOG_PAGES; page += 1) {
+      const result = await window.polivoVegetables.list({
+        active: "active",
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (!result.ok) {
+        setVegetablesLoadError(result.message);
+        return;
+      }
+      for (const item of result.data.items) {
+        if (seenIds.has(item.id)) {
+          continue;
+        }
+        seenIds.add(item.id);
+        collected.push({
+          id: item.id,
+          shortCode: item.shortCode,
+          displayName: item.displayName,
+          active: item.isActive,
+        });
+      }
+      if (!result.data.nextCursor || result.data.nextCursor === cursor) {
+        break;
+      }
+      cursor = result.data.nextCursor;
     }
-    return {
-      ok: true,
-      items: result.data.items.map((item) => ({
-        id: item.id,
-        shortCode: item.shortCode,
-        displayName: item.displayName,
-        active: item.isActive,
-      })),
-    };
-  }
+    setVegetablesLoadError(null);
+    setAllActiveVegetables(collected);
+  }, []);
 
-  async function searchPackages(query: string): Promise<ReferenceSearchResult> {
-    if (!vegetable) {
-      return { ok: true, items: [] };
+  const loadAllActivePackages = useCallback(async (): Promise<void> => {
+    if (typeof window.polivoPackageTypes?.list !== "function") {
+      setPackagesLoadError("Package types bridge missing.");
+      return;
     }
-    if (packageRulesLoadError) {
-      return { ok: false, code: "ERROR", message: packageRulesLoadError };
+    const collected: ReferenceOption[] = [];
+    const seenIds = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_CATALOG_PAGES; page += 1) {
+      const result = await window.polivoPackageTypes.list({
+        active: "active",
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (!result.ok) {
+        setPackagesLoadError(result.message);
+        return;
+      }
+      for (const item of result.data.items) {
+        if (seenIds.has(item.id)) {
+          continue;
+        }
+        seenIds.add(item.id);
+        collected.push({
+          id: item.id,
+          shortCode: item.shortCode,
+          displayName: item.displayName,
+          active: item.isActive,
+        });
+      }
+      if (!result.data.nextCursor || result.data.nextCursor === cursor) {
+        break;
+      }
+      cursor = result.data.nextCursor;
     }
-    if (!rulesReadyForVegetable) {
-      return { ok: true, items: [] };
+    setPackagesLoadError(null);
+    setAllActivePackages(collected);
+  }, []);
+
+  useEffect(() => {
+    if (!hostAvailable || !signedIn) {
+      return;
     }
-    if (activeRulesForVegetable.length === 0) {
-      return { ok: true, items: [] };
+    void loadAllActiveVegetables();
+    void loadAllActivePackages();
+  }, [hostAvailable, signedIn, packageRulesEpoch, loadAllActiveVegetables, loadAllActivePackages]);
+
+  const eligiblePackagesForVegetable = useMemo(() => {
+    if (!vegetable || !rulesReadyForVegetable || allActivePackages === null) {
+      return [];
     }
-    if (!window.polivoPackageTypes) {
-      return { ok: false, code: "UNAVAILABLE", message: "Package types bridge missing." };
-    }
-    const result = await window.polivoPackageTypes.list({
-      q: query || undefined,
-      active: "active",
-      limit: 50,
-    });
-    if (!result.ok) {
-      return { ok: false, code: "ERROR", message: result.message };
-    }
-    const mapped = result.data.items.map((item) => ({
-      id: item.id,
-      shortCode: item.shortCode,
-      displayName: item.displayName,
-      active: item.isActive,
-    }));
-    return {
-      ok: true,
-      items: filterPackagesByActiveRules(mapped, packageRules).slice(0, 20),
-    };
-  }
+    return filterPackagesByActiveRules(allActivePackages, packageRules);
+  }, [vegetable, rulesReadyForVegetable, allActivePackages, packageRules]);
 
   function handlePlusInVegetable(): void {
     if (!recall.vegetableId || !recall.vegetableShortCode || !recall.vegetableDisplayName) {
@@ -1518,7 +1953,6 @@ export function BuyerBillPopup({
     saleId,
     draftReference: draftReferenceValue,
   });
-  const mutationsBlocked = !hostAvailable || !signedIn || !draftMutationsAllowed;
   const finishEnabled =
     effectiveCanFinalize &&
     hostAvailable &&
@@ -2011,6 +2445,102 @@ export function BuyerBillPopup({
           <AlertDescription>{info}</AlertDescription>
         </Alert>
       ) : null}
+      <Dialog
+        open={dropEntryConfirm && entryDirty}
+        onOpenChange={(open) => {
+          if (!open) {
+            keepEditingEntry();
+          }
+        }}
+      >
+        <DialogContent
+          className="max-w-md gap-3 p-5"
+          aria-label="Unfinished line"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            dropEntryButtonRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            grossRef.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            keepEditingEntry();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Unfinished line</DialogTitle>
+            <DialogDescription>
+              The unfinished line will not be added. Accepted lines are kept.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => keepEditingEntry()}>
+              Keep editing
+            </Button>
+            <Button
+              ref={dropEntryButtonRef}
+              type="button"
+              disabled={busy || loading}
+              onClick={() => void dropEntryAndClose()}
+            >
+              Drop line and close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={deleteConfirmLine !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteConfirmLine(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="max-w-md gap-3 p-5"
+          aria-label="Delete line"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            confirmDeleteButtonRef.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setDeleteConfirmLine(null);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Delete line</DialogTitle>
+            <DialogDescription>
+              {deleteConfirmLine
+                ? `${deleteConfirmLine.farmerShortCode} · ${deleteConfirmLine.vegetableShortCode} · ${formatWeightMajor(deleteConfirmLine.grossWeightHundredths)} kg · ${formatDashboardMoney(deleteConfirmLine.buyerLineTotalMinor)}`
+                : "This line will be removed from the draft."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setDeleteConfirmLine(null)}>
+              Cancel
+            </Button>
+            <Button
+              ref={confirmDeleteButtonRef}
+              type="button"
+              variant="destructive"
+              disabled={busy || loading || !deleteConfirmLine}
+              onClick={() => {
+                if (deleteConfirmLine) {
+                  void removeLineById(deleteConfirmLine.lineId);
+                }
+              }}
+            >
+              Delete line
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_14rem]`}>
         <div className={POPUP_COLUMN}>
@@ -2044,22 +2574,143 @@ export function BuyerBillPopup({
                   </Button>
                 </div>
               ) : canManageParties ? (
-                <PartyIdentitySelector
-                  kind="buyer"
-                  client={identityClient("buyer")}
-                  inputRef={buyerInputRef}
-                  disabled={mutationsBlocked || !canCreate || busy}
-                  registrationMode="popup"
-                  onCommit={commitBuyer}
-                  onCancelRegistration={() => {
-                    setFocusTarget("farmer");
-                    // Imperative focus: setFocusTarget is a no-op when already "farmer".
-                    // Defer past Radix dialog focus restore on close.
-                    window.setTimeout(() => {
-                      farmerInputRef.current?.focus();
-                    }, 0);
-                  }}
-                />
+                <div className="space-y-2">
+                  <PartyIdentitySelector
+                    kind="buyer"
+                    client={identityClient("buyer")}
+                    inputRef={buyerInputRef}
+                    disabled={mutationsBlocked || !canCreate || busy}
+                    registrationMode="popup"
+                    onCommit={commitBuyer}
+                    onQueryChange={(nextQuery) => {
+                      if (nextQuery.trim().length > 0) {
+                        setSelectedRecentDraftIndex(null);
+                      }
+                    }}
+                    onInputKeyDown={(event, query) => {
+                      if (query.trim().length > 0 || recentDrafts.length === 0) {
+                        return false;
+                      }
+                      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setSelectedRecentDraftIndex((current) =>
+                          stepDraftCarouselIndex(current, "next", recentDrafts.length),
+                        );
+                        return true;
+                      }
+                      if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setSelectedRecentDraftIndex((current) =>
+                          stepDraftCarouselIndex(current, "prev", recentDrafts.length),
+                        );
+                        return true;
+                      }
+                      if (event.key === "Enter" && selectedRecentDraftIndex !== null) {
+                        const picked = recentDrafts[selectedRecentDraftIndex];
+                        if (picked) {
+                          event.preventDefault();
+                          void openRecentDraftById(picked.id);
+                          return true;
+                        }
+                      }
+                      return false;
+                    }}
+                    onCancelRegistration={() => {
+                      setFocusTarget("farmer");
+                      // Imperative focus: setFocusTarget is a no-op when already "farmer".
+                      // Defer past Radix dialog focus restore on close.
+                      window.setTimeout(() => {
+                        farmerInputRef.current?.focus();
+                      }, 0);
+                    }}
+                  />
+                  {recentDrafts.length > 0 ? (
+                    (() => {
+                      const activeDraft =
+                        selectedRecentDraftIndex !== null
+                          ? (recentDrafts[selectedRecentDraftIndex] ?? null)
+                          : null;
+                      return (
+                        <div
+                          className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                            activeDraft
+                              ? "border-accent-primary/40 bg-bg-selected text-text-primary"
+                              : "border-border bg-bg-secondary/40 text-muted-foreground"
+                          }`}
+                          aria-label="Recent open drafts"
+                          data-testid="buyer-recent-drafts"
+                        >
+                          {activeDraft && selectedRecentDraftIndex !== null ? (
+                            <button
+                              type="button"
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              disabled={busy || loading}
+                              onClick={() => void openRecentDraftById(activeDraft.id)}
+                            >
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {selectedRecentDraftIndex + 1} / {recentDrafts.length}
+                              </span>
+                              <span className="truncate font-medium text-text-primary">
+                                {activeDraft.draftReference ?? activeDraft.id.slice(0, 8)} ·{" "}
+                                {activeDraft.traderDisplayName}
+                              </span>
+                              <span className="shrink-0 text-muted-foreground tabular-nums">
+                                ({activeDraft.lineCount}{" "}
+                                {activeDraft.lineCount === 1 ? "line" : "lines"})
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="truncate">Open drafts ({recentDrafts.length})</span>
+                          )}
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="hidden text-[11px] text-muted-foreground sm:inline">
+                              {activeDraft ? "Enter to load" : "Arrows browse"}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 w-6 p-0"
+                              aria-label="Previous open draft"
+                              disabled={busy || loading}
+                              onClick={() => {
+                                setSelectedRecentDraftIndex((current) =>
+                                  stepDraftCarouselIndex(current, "prev", recentDrafts.length),
+                                );
+                                buyerInputRef.current?.focus();
+                              }}
+                            >
+                              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 w-6 p-0"
+                              aria-label="Next open draft"
+                              disabled={busy || loading}
+                              onClick={() => {
+                                setSelectedRecentDraftIndex((current) =>
+                                  stepDraftCarouselIndex(current, "next", recentDrafts.length),
+                                );
+                                buyerInputRef.current?.focus();
+                              }}
+                            >
+                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : isFilteringOtherDate ? (
+                    <div
+                      className="rounded-md border border-border bg-bg-secondary/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+                      data-testid="buyer-recent-drafts-empty"
+                    >
+                      No open drafts for {activeDateFilter}.
+                    </div>
+                  ) : null}
+                </div>
               ) : (
                 <p className="text-sm text-muted-foreground">
                   Party registration capability is required to select a buyer.
@@ -2067,19 +2718,50 @@ export function BuyerBillPopup({
               )}
             </section>
             <header
-              className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 pt-1.5"
+              className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 pt-1.5"
               aria-label="Draft details"
             >
               <p className="type-meta">
                 Draft reference{" "}
                 <span className="font-mono font-medium text-text-primary">{draftReference}</span>
               </p>
-              <p className="type-meta">
-                Working date{" "}
-                <span className="font-medium text-text-primary tabular-nums">
-                  {businessDate ?? "Pending"}
-                </span>
-              </p>
+              <div className="flex items-center gap-1.5">
+                <Label htmlFor={`${baseId}-date-filter`} className="type-meta font-normal">
+                  Date
+                </Label>
+                <Input
+                  id={`${baseId}-date-filter`}
+                  type="date"
+                  aria-label="Filter date"
+                  className="h-7 w-auto px-2 text-xs tabular-nums"
+                  value={activeDateFilter}
+                  disabled={busy || loading}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    setBillDateFilter(nextDate || context.workingDate || "");
+                  }}
+                />
+                {isFilteringOtherDate && context.workingDate ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={busy || loading}
+                    onClick={() => setBillDateFilter(context.workingDate ?? "")}
+                  >
+                    Today
+                  </Button>
+                ) : null}
+              </div>
+              {isFilteringOtherDate && context.workingDate ? (
+                <p className="type-meta text-muted-foreground">
+                  Bill date{" "}
+                  <span className="font-medium text-text-primary tabular-nums">
+                    {businessDate ?? context.workingDate}
+                  </span>{" "}
+                  · New bills use Today ({context.workingDate})
+                </p>
+              ) : null}
               <p className="type-meta">
                 Revision{" "}
                 <span className="font-medium text-text-primary tabular-nums">
@@ -2137,7 +2819,11 @@ export function BuyerBillPopup({
                 value={vegetable}
                 disabled={mutationsBlocked || !buyer}
                 inputRef={vegetableInputRef}
-                search={searchVegetables}
+                options={allActiveVegetables ?? []}
+                optionsLoading={allActiveVegetables === null && !vegetablesLoadError}
+                optionsError={vegetablesLoadError}
+                filterOptions={filterAndRankReferenceOptions}
+                emptyMessage="No active vegetables"
                 onChange={(value) => {
                   setVegetable(value);
                   setPackageType(null);
@@ -2160,7 +2846,16 @@ export function BuyerBillPopup({
                 value={packageType}
                 disabled={mutationsBlocked || !vegetable}
                 inputRef={packageInputRef}
-                search={searchPackages}
+                options={eligiblePackagesForVegetable}
+                optionsLoading={
+                  Boolean(vegetable) &&
+                  (!rulesReadyForVegetable || allActivePackages === null) &&
+                  !packageRulesLoadError &&
+                  !packagesLoadError
+                }
+                optionsError={packageRulesLoadError ?? packagesLoadError}
+                filterOptions={filterAndRankReferenceOptions}
+                emptyMessage="No packages configured for this vegetable"
                 onChange={(value) => {
                   setPackageType(value);
                   markEntryDirty();
@@ -2214,10 +2909,17 @@ export function BuyerBillPopup({
                   id={`${baseId}-gross`}
                   fieldSize="entry"
                   ref={grossRef}
+                  inputMode="decimal"
+                  autoComplete="off"
                   value={grossText}
                   disabled={mutationsBlocked}
                   onChange={(event) => {
-                    setGrossText(event.target.value);
+                    const next = event.target.value;
+                    if (!isAllowedDecimalInput(next)) {
+                      return;
+                    }
+                    setGrossText(next);
+                    setError(null);
                     markEntryDirty();
                   }}
                   onKeyDown={(event) => {
@@ -2227,7 +2929,22 @@ export function BuyerBillPopup({
                     }
                     if (event.key === "Enter") {
                       event.preventDefault();
+                      const check = validateGrossKgForAdvance(grossText);
+                      if (!check.ok) {
+                        setError(check.message);
+                        return;
+                      }
+                      setError(null);
+                      if (editingLineId !== null) {
+                        void acceptLine();
+                        return;
+                      }
                       setFocusTarget("price");
+                      priceRef.current?.focus();
+                      return;
+                    }
+                    if (shouldBlockNumericKeyDown(event, grossText, "decimal")) {
+                      event.preventDefault();
                     }
                   }}
                 />
@@ -2238,10 +2955,17 @@ export function BuyerBillPopup({
                   id={`${baseId}-price`}
                   fieldSize="entry"
                   ref={priceRef}
+                  inputMode="decimal"
+                  autoComplete="off"
                   value={priceText}
                   disabled={mutationsBlocked}
                   onChange={(event) => {
-                    setPriceText(event.target.value);
+                    const next = event.target.value;
+                    if (!isAllowedDecimalInput(next)) {
+                      return;
+                    }
+                    setPriceText(next);
+                    setError(null);
                     markEntryDirty();
                   }}
                   onKeyDown={(event) => {
@@ -2256,7 +2980,22 @@ export function BuyerBillPopup({
                     }
                     if (event.key === "Enter") {
                       event.preventDefault();
+                      const check = validatePriceForAdvance(priceText);
+                      if (!check.ok) {
+                        setError(check.message);
+                        return;
+                      }
+                      setError(null);
+                      if (editingLineId !== null) {
+                        void acceptLine();
+                        return;
+                      }
                       setFocusTarget("quantity");
+                      quantityRef.current?.focus();
+                      return;
+                    }
+                    if (shouldBlockNumericKeyDown(event, priceText, "decimal")) {
+                      event.preventDefault();
                     }
                   }}
                 />
@@ -2267,10 +3006,17 @@ export function BuyerBillPopup({
                   id={`${baseId}-qty`}
                   fieldSize="entry"
                   ref={quantityRef}
+                  inputMode="numeric"
+                  autoComplete="off"
                   value={quantityText}
                   disabled={mutationsBlocked}
                   onChange={(event) => {
-                    setQuantityText(event.target.value);
+                    const next = event.target.value;
+                    if (!isAllowedWholeNumberInput(next)) {
+                      return;
+                    }
+                    setQuantityText(next);
+                    setError(null);
                     markEntryDirty();
                   }}
                   onKeyDown={(event) => {
@@ -2280,7 +3026,22 @@ export function BuyerBillPopup({
                     }
                     if (event.key === "Enter") {
                       event.preventDefault();
+                      const check = validatePackageQtyForAdvance(quantityText);
+                      if (!check.ok) {
+                        setError(check.message);
+                        return;
+                      }
+                      setError(null);
+                      if (editingLineId !== null) {
+                        void acceptLine();
+                        return;
+                      }
                       setFocusTarget("man_rent");
+                      manRentRef.current?.focus();
+                      return;
+                    }
+                    if (shouldBlockNumericKeyDown(event, quantityText, "integer")) {
+                      event.preventDefault();
                     }
                   }}
                 />
@@ -2297,7 +3058,12 @@ export function BuyerBillPopup({
                   value={manRentText}
                   disabled={mutationsBlocked}
                   onChange={(event) => {
-                    setManRentText(event.target.value);
+                    const next = event.target.value;
+                    if (!isAllowedDecimalInput(next)) {
+                      return;
+                    }
+                    setManRentText(next);
+                    setError(null);
                     markEntryDirty();
                   }}
                   onKeyDown={(event) => {
@@ -2308,6 +3074,10 @@ export function BuyerBillPopup({
                     if (event.key === "Enter") {
                       event.preventDefault();
                       void acceptLine();
+                      return;
+                    }
+                    if (shouldBlockNumericKeyDown(event, manRentText, "decimal")) {
+                      event.preventDefault();
                     }
                   }}
                 />
@@ -2330,43 +3100,111 @@ export function BuyerBillPopup({
                     <TableHead className="text-right">Rent</TableHead>
                     <TableHead className="text-right">Man rent</TableHead>
                     <TableHead className="text-right">Total</TableHead>
+                    <TableHead className="w-10 text-right">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {lines.map((line) => (
-                    <TableRow
-                      key={line.lineId}
-                      data-selected={selectedLineId === line.lineId}
-                      className={selectedLineId === line.lineId ? "bg-bg-selected" : undefined}
-                      onClick={() => setSelectedLineId(line.lineId)}
-                      onDoubleClick={() => loadLineIntoEntry(line)}
-                    >
-                      <TableCell>{line.farmerShortCode}</TableCell>
-                      <TableCell>{line.vegetableShortCode}</TableCell>
-                      <TableCell>{line.packageTypeShortCode}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatWeightMajor(line.grossWeightHundredths)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatWeightMajor(line.netWeightHundredths)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatDashboardMoney(line.unitPricePerKgMinor)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {line.packageQuantity}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatDashboardMoney(line.totalPackagingRentMinor)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatDashboardMoney(line.manRentMinor)}
-                      </TableCell>
-                      <TableCell className="type-figure text-right">
-                        {formatDashboardMoney(line.buyerLineTotalMinor)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {lines.map((line) => {
+                    const editColumn = (target: FocusTarget) => {
+                      setSelectedLineId(line.lineId);
+                      if (!mutationsBlocked) {
+                        loadLineIntoEntry(line, target);
+                      }
+                    };
+                    const cellClickClass = !mutationsBlocked ? "cursor-pointer" : undefined;
+                    return (
+                      <TableRow
+                        key={line.lineId}
+                        tabIndex={0}
+                        data-selected={selectedLineId === line.lineId}
+                        className={selectedLineId === line.lineId ? "bg-bg-selected" : undefined}
+                        onClick={() => setSelectedLineId(line.lineId)}
+                      >
+                        <TableCell
+                          className={cellClickClass}
+                          onDoubleClick={() => editColumn("farmer")}
+                        >
+                          {line.farmerShortCode}
+                        </TableCell>
+                        <TableCell
+                          className={cellClickClass}
+                          onDoubleClick={() => editColumn("vegetable")}
+                        >
+                          {line.vegetableShortCode}
+                        </TableCell>
+                        <TableCell
+                          className={cellClickClass}
+                          onDoubleClick={() => editColumn("package")}
+                        >
+                          {line.packageTypeShortCode}
+                        </TableCell>
+                        <TableCell
+                          className={`text-right tabular-nums ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("gross")}
+                        >
+                          {formatWeightMajor(line.grossWeightHundredths)}
+                        </TableCell>
+                        <TableCell
+                          className={`text-right tabular-nums ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("gross")}
+                        >
+                          {formatWeightMajor(line.netWeightHundredths)}
+                        </TableCell>
+                        <TableCell
+                          className={`text-right tabular-nums ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("price")}
+                        >
+                          {formatDashboardMoney(line.unitPricePerKgMinor)}
+                        </TableCell>
+                        <TableCell
+                          className={`text-right tabular-nums ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("quantity")}
+                        >
+                          {line.packageQuantity}
+                        </TableCell>
+                        <TableCell
+                          className={`text-right tabular-nums ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("quantity")}
+                        >
+                          {formatDashboardMoney(line.totalPackagingRentMinor)}
+                        </TableCell>
+                        <TableCell
+                          className={`text-right tabular-nums ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("man_rent")}
+                        >
+                          {formatDashboardMoney(line.manRentMinor)}
+                        </TableCell>
+                        <TableCell
+                          className={`type-figure text-right ${cellClickClass ?? ""}`}
+                          onDoubleClick={() => editColumn("gross")}
+                        >
+                          {formatDashboardMoney(line.buyerLineTotalMinor)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="h-6 w-6 p-0 text-muted-foreground hover:text-state-error"
+                            aria-label={`Delete line ${line.vegetableShortCode}`}
+                            title="Delete line"
+                            disabled={mutationsBlocked || busy}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              requestDeleteLine(line);
+                            }}
+                            onDoubleClick={(event) => {
+                              event.stopPropagation();
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
               {lines.length === 0 ? (
@@ -2419,7 +3257,7 @@ export function BuyerBillPopup({
               variant="outline"
               className="w-full"
               disabled={!selectedLineId || mutationsBlocked || busy}
-              onClick={() => void removeSelectedLine()}
+              onClick={() => removeSelectedLine()}
             >
               Delete line
             </Button>
@@ -2487,7 +3325,11 @@ export function BuyerBillPopup({
             <section className="space-y-2" aria-label="Buyer purchase history">
               <h3 className="type-card-title">Purchase history (read-only)</h3>
               {history.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No prior trader bills loaded.</p>
+                <p className="text-sm text-muted-foreground">
+                  {activeDateFilter
+                    ? `No buyer bills on ${activeDateFilter}.`
+                    : "No prior trader bills loaded."}
+                </p>
               ) : (
                 <ul className="space-y-1 text-sm">
                   {history.map((bill) => (

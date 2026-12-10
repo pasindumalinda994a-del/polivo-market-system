@@ -2163,3 +2163,341 @@ Changes:
 - Tests passed: `@polivo/db-local` `sales.test.ts` (3/3); integration `stall-service.sales-billing.test.ts` + `stall-service.billing-staff-dashboard.test.ts` (10/10); desktop Vitest `buyer-bill-draft.test.ts` + `buyer-bill-finalize.test.ts` + `BillingStaffWorkspace.test.tsx` (47/47).
 - Typecheck passed for `@polivo/stall-service` and `@polivo/desktop`; ESLint & Prettier clean on all modified files.
 - Live Electron confirmation pending operator. 
+
+## 44. Buyer Bill F10 / Esc blocked by an unfinished line (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill line entry, F10 / Back / F10 save & close, Esc
+
+### Symptom (owner)
+
+With a half-typed line (any line-entry field touched), F10 showed `Draft error: Finish or clear the in-progress line before saving the draft.` and Esc showed `Unsaved billing input is still open. Save or discard it before closing.` The owner had to clear the line by hand before closing.
+
+### Root cause
+
+`BuyerBillPopup.tsx` sets `entryDirty` on any line-entry edit. `resolveBuyerBillCloseAction` returned `save_and_close` for `entryDirty`, and `saveDraft()` rejected it. The Esc path (`closeDeepestLayer` in `popup-controller.ts`) treated `entryDirty` as unsaved and blocked. Radix dismisses the Buyer Bill dialog on Escape before the window listener runs, so the Esc decision must be made in `DialogContent` `onEscapeKeyDown`.
+
+### Fix (code, 2026-12-10)
+
+- `buyer-bill-draft.ts`: `resolveBuyerBillCloseAction` returns `confirm_drop_entry` when `entryDirty` (noop while busy/loading). New pure `resolveBuyerBillEscapeAction` returns `dismiss_confirm`, `clear_entry`, or `noop`.
+- `BuyerBillPopup.tsx`: F10 / Back with an unfinished line opens a centered nested `<Dialog>` popup (**Unfinished line**) with `Keep editing` (Esc / cancel) and `Drop line and close` (autofocused via `onOpenAutoFocus`, Enter). `onEscapeKeyDown` calls `preventDefault()` + `stopPropagation()` so Esc closes only the nested popup and returns focus to Gross kg (`onCloseAutoFocus`) without bubbling to Buyer Bill. Drop clears only the unfinished line, then saves accepted lines (if any) and closes. Esc directly on Buyer Bill clears the unfinished line and shows `In-progress line cleared. Press Esc again to close.` Accepted lines are never dropped. **Save draft** stays strict. New required prop `onRegisterEscapeEntry`.
+- `BillingStaffWorkspace.tsx`: `DialogContent` `onEscapeKeyDown` calls the popup's escape handler on the primary Buyer Bill and calls `preventDefault` when it consumes Esc. Second Esc follows the existing close path (guard only if accepted lines are unsaved).
+- `App.tsx` passes `onRegisterEscapeEntry` through `renderExistingPanel`.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill with no buyer → F10 closes immediately (no error).
+2. F10, type into Gross kg, press F10 → **Unfinished line** prompt appears; no red Draft error.
+3. Press Enter (Drop line and close) → popup closes; nothing is saved for the unfinished line.
+4. F10, type into Gross kg, press F10, then **Keep editing** (or Esc) → prompt closes, typed value kept.
+5. F10, type into Gross kg, press Esc → line clears with the status message; press Esc again → popup closes.
+6. Add an accepted line, then with a new unfinished line press Esc twice → first Esc clears the new line, second Esc closes. Accepted line remains saved.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 140/140 passed.
+- Desktop typecheck passed; ESLint and Prettier clean on touched files.
+- Live Electron confirmation pending operator.
+
+NOW:
+now we cany close using f10 or esc billing popup when without completing a line its show this errors
+when click f10
+Draft error
+Finish or clear the in-progress line before saving the draft.
+
+when click esc
+Unsaved billing input is still open. Save or discard it before closing.
+
+I need this to clear UX some times we have to close the billing pop up withlout completing the line what do you suggest better ux
+
+## 45. Buyer Bill keyboard Shift key & ArrowLeft/ArrowRight recent drafts switcher (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill draft, Buyer selection
+
+### Requirement (owner)
+
+Bind Buyer Bill's **Shift** action to the keyboard `Shift` key so tapping `Shift` focuses the Buyer field, and when the Buyer field is focused, `ArrowLeft` / `ArrowRight` move through the latest open draft bills and `Enter` loads the selected draft.
+
+### Fix (code, 2026-12-10)
+
+- `buyer-bill-draft.ts`: Added pure `stepDraftCarouselIndex` helper for wrap-around `ArrowRight` / `ArrowLeft` navigation.
+- `PartyIdentitySelector.tsx`: Added optional `onInputKeyDown` and `onQueryChange` props so the Buyer selector can handle empty-query arrow/Enter draft selection without affecting Farmer, F6, F7, or F9.
+- `BuyerBillPopup.tsx`:
+  - Added a standalone `Shift` tap listener (`keydown` → cancel on any other key / click / blur → trigger on `Shift` `keyup`) so `Shift + K`, `Shift + =` (`+` recall), and `Shift + Tab` keep working normally. When a buyer is selected, tapping `Shift` runs `shiftBuyer()` (saves accepted lines and focuses Buyer short code); when no buyer is selected, tapping `Shift` focuses Buyer short code and refreshes open drafts.
+  - Added a compact single-row **Open drafts** switcher under Buyer short code (loading all open drafts latest-first across pages via `listDrafts({ limit: 100, cursor })`). Shows `Open drafts (N)` when idle and only the single active draft (`1 / N · D-00012 · Kamal (3 lines)`) while browsing via `ArrowDown` / `ArrowRight` / `ArrowUp` / `ArrowLeft`, with `Enter` (or click) loading the active draft via `getDraft` + `applyLoadedDraft`. Typing any character resets the switcher to idle and resumes normal buyer search.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill, select a buyer, add a line, then tap and release `Shift` (standalone) → current bill saves, Buyer short code is focused, and **Latest drafts** pills appear below.
+2. Press `Shift + K` or `Shift + =` while entering a line → does **not** trigger Shift.
+3. With Buyer short code focused and empty, press `ArrowRight` / `ArrowLeft` → highlight moves across the latest draft bills; press `Enter` → highlighted draft loads and focus moves to Farmer.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 142/142 passed.
+- Desktop typecheck passed; ESLint and Prettier clean on touched files.
+- Live Electron confirmation pending operator.
+
+## 46. Buyer Bill post-accept Farmer, Vegetable, and Package fields not cleared (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill line entry
+
+### Symptom (owner)
+
+After adding a line in Buyer Bill and pressing Enter, focus moved to **Farmer**, but the previous vegetable (and package) text remained visible and the **Farmer** input remained prefilled with the previous farmer's short code.
+
+### Root cause
+
+1. In `apps/desktop/src/renderer/src/billing/ReferenceCombobox.tsx`, `selectOption` stored `formatOption(option)` into `query`, and `displayValue` used `editing || !value ? query : formatOption(value)`. When `BuyerBillPopup` cleared `vegetable` and `packageType` to `null`, `!value` became true and `displayValue` fell back to the stale `query`.
+2. In `apps/desktop/src/renderer/src/billing-staff/BuyerBillPopup.tsx`, `prepareNextLineFarmerEntry` seeded `farmerSeedQuery` with `previousFarmerShortCode` (old Phase 43E §25 behavior).
+
+### Fix (code, 2026-12-10)
+
+- `ReferenceCombobox.tsx`: Derived `displayValue` purely as `editing ? query : value ? formatOption(value) : ""` and reset `query` to `""` in `selectOption` so clearing `value` to `null` from the parent always displays a blank input with zero extra effects.
+- `BuyerBillPopup.tsx`: Updated `prepareNextLineFarmerEntry()` to clear `farmerSeedQuery` (`""`) and focus a blank Farmer input after accepting a line or reopening a draft, and cleared `packagesWithRulesLabel` in `clearLineEntry()`. (`+` recall memory for Vegetable and Price/kg remains available when explicitly pressed.)
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill, select a buyer, enter a complete line (Farmer, Vegetable, Package, Gross kg, Price, Qty, Man rent), and press `Enter`.
+2. Verify focus moves to **Farmer** and **Farmer**, **Vegetable**, and **Package** are all blank (`""`).
+3. Optional: after selecting a farmer, press `+` in Vegetable or Price/kg → previous recall still works on demand.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing/ReferenceCombobox.test.tsx src/renderer/src/billing-staff` — 22 files, 146/146 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+## 47. Buyer Bill numeric inputs allow invalid keyboard inputs & Enter advance (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill line entry (**Gross kg**, **Price / kg**, **Package qty**, **Man rent (-)**)
+
+### Symptom (owner)
+
+**Gross kg**, **Price / kg**, and **Package qty** accepted English letters and invalid characters, and pressing `Enter` moved focus to the next field even when the current field was empty or invalid.
+
+### Root cause
+
+`BuyerBillPopup.tsx` rendered these fields as plain text `<Input>` controls without key/value filtering and unconditionally moved focus on `Enter` without validating the field value first.
+
+### Fix (code, 2026-12-10)
+
+- `buyer-bill-draft.ts`: Added pure helpers `isAllowedDecimalInput` (`/^\d*(\.\d{0,2})?$/`), `isAllowedWholeNumberInput` (`/^\d*$/`), `shouldBlockNumericKeyDown`, `validateGrossKgForAdvance`, `validatePriceForAdvance`, and `validatePackageQtyForAdvance`.
+- `BuyerBillPopup.tsx`:
+  - **Gross kg**, **Price / kg**, and **Man rent (-)** (`inputMode="decimal"`): block invalid printable keys at `onKeyDown` and reject invalid edits/pastes in `onChange` while preserving `+`/`=` recall on **Price / kg**, navigation keys, and modifier shortcuts.
+  - **Package qty** (`inputMode="numeric"`): accepts whole numbers only (blocks letters, `.`, `-`, and non-digits).
+  - Pressing `Enter` in **Gross kg**, **Price / kg**, or **Package qty** validates the field first and keeps focus on the field with an inline error when empty, `0`, or invalid.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill and try typing letters (`abc`), `-`, or extra `.` into **Gross kg**, **Price / kg**, and **Package qty** → characters are prevented from entering.
+2. Verify decimals (e.g. `12.5`, `150.25`) work in **Gross kg** and **Price / kg**, while `.` is blocked in **Package qty**.
+3. Press `Enter` on empty or `0` in **Gross kg**, **Price / kg**, or **Package qty** → focus stays on that field with an inline error and does not jump to the next field.
+4. Verify `+` recall in **Price / kg** still recalls the previous price.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 144/144 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+NOW:
+Issue  – Numeric Input Fields Allow Invalid Keyboard Inputs
+The Gross Kg, Price, and Package Qty input fields currently allow users to enter English letters.
+
+When a letter is entered into the Gross Kg field and the Enter key is pressed, the focus moves to the Price field even though the Gross Kg field contains an invalid value.
+
+Expected Behaviour:
+- The Gross Kg, Price, and Package Qty fields should accept numeric values only.
+- Gross Kg and Price fields should support decimal values.
+- The Package Qty field should accept whole numbers only.
+- Invalid characters should be prevented from being entered at the input level.
+- If an input field contains an invalid value, pressing the Enter key should not move the focus to the next field.
+
+## 48. Buyer Bill column-click line edit focus & direct Enter update (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill Draft lines table & line editing
+
+### Requirement (owner)
+
+Clicking a specific column in a Buyer Bill draft line row should load that line into the top entry fields and automatically focus that exact column's input field, and pressing `Enter` while editing should update the line immediately instead of stepping through the remaining input fields.
+
+### Fix (code, 2026-12-10)
+
+- `BuyerBillPopup.tsx`:
+  - Extended `loadLineIntoEntry(line, target = "gross")` to focus and select the matching top input for each column (`Farmer`, `Vegetable`, `Pkg`, `Gross`/`Net`/`Total` → Gross kg, `Price` → Price / kg, `Qty`/`Rent` → Package qty, `Man rent` → Man rent (-)). Clicking `Farmer` switches Farmer to an editable input seeded with the line's farmer short code; other columns keep the Farmer chip selected.
+  - Wired `onClick` on `<TableRow>` for row selection only, and `onDoubleClick` on each Draft lines `<TableCell>` to enter edit mode (**Update line**) focused on that exact column.
+  - Updated `removeSelectedLine()` to clear line entry if the removed line was currently being edited.
+  - Updated `Enter` handling in **Gross kg**, **Price / kg**, and **Package qty**: when `editingLineId !== null`, `Enter` validates the field and calls `acceptLine()` immediately to update the line (new-line entry when `editingLineId === null` keeps sequential field progression).
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill with at least 1 accepted draft line.
+2. Click the **Price** cell in the Draft lines table → line loads into top inputs and **Price / kg** is focused and selected.
+3. Type a new price and press `Enter` → line updates immediately without moving to **Package qty** or **Man rent (-)**.
+4. Click the **Qty** or **Man rent** cell → that exact input is focused and selected, and `Enter` updates immediately.
+5. Add a brand-new line → `Enter` still advances sequentially (`Gross kg` → `Price / kg` → `Package qty` → `Man rent (-)` → add).
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 144/144 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+## 49. Buyer Bill inline per-row line delete button (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill Draft lines table
+
+### Requirement (owner)
+
+Add a direct line delete button on each Draft lines row so operators can delete any line in one click without selecting the row and moving to the sidebar first.
+
+### Fix (code, 2026-12-10)
+
+- `BuyerBillPopup.tsx`:
+  - Extracted `removeLineById(lineId)` (shared by both the inline row button and the existing sidebar **Delete line** button), which persists the remaining lines via `persistLines`, clears `selectedLineId` / `editingLineId` if matching, refreshes `adrPreview`, and shows `"Line removed. Draft saved."`.
+  - Added a narrow trailing action column after **Total** with a compact `Trash2` icon button (`aria-label="Delete line <veg>"`, `title="Delete line"`, `stopPropagation()` on click and double-click).
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill with 1 or more accepted lines.
+2. Click the trash icon button at the end of any row → that line is removed immediately, totals update, and the draft saves.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 144/144 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+## 50. Buyer Bill keyboard Delete key & Delete line confirmation popup (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill Draft lines table
+
+### Requirement (owner)
+
+Keyboard `Delete` key should delete the selected draft line, and all draft-line deletions (inline row trash button, sidebar **Delete line** button, and keyboard `Delete` key) should open a centered confirmation popup before removing the line.
+
+### Fix (code, 2026-12-10)
+
+- `BuyerBillPopup.tsx`:
+  - Added `deleteConfirmLine` state and a centered nested `@polivo/ui` `<Dialog>` (`Delete line`, `max-w-md`) displaying the line summary (`farmerShortCode · vegetableShortCode · gross kg · buyerLineTotalMinor`) with **Cancel** and autofocused destructive **Delete line** button (so `Enter` confirms immediately).
+  - Isolated `Esc` inside the confirmation popup (`onEscapeKeyDown` with `preventDefault()` + `stopPropagation()`) so `Esc` closes only the confirmation dialog without closing Buyer Bill.
+  - Guarded standalone `Shift` tap while `deleteConfirmLine !== null`.
+  - Routed the inline row `Trash2` button, sidebar **Delete line** button, and keyboard `Delete` key through `requestDeleteLine(line)` so every deletion confirms first.
+  - Made Draft lines `<TableRow>` focusable (`tabIndex={0}`) and added a `window` `keydown` listener for `Delete` in draft mode when a line is selected and no nested dialog is open (ignoring `<input>`, `<textarea>`, `<select>`, and `contentEditable` targets).
+  - Moved `const mutationsBlocked` declaration above the keyboard hooks so all handlers share the same initialized flag.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill with 1 or more accepted lines.
+2. Click the trash icon button at the end of a row → **Delete line** confirmation popup opens; press `Esc` → popup closes and Buyer Bill stays open with the line intact.
+3. Focus any text input (e.g., **Gross kg**) and press `Delete` → edits text normally and does NOT open the confirmation popup.
+4. Click a Draft lines row to select it, then press keyboard `Delete` → **Delete line** popup opens with **Delete line** focused; press `Enter` → line is removed, totals update, and the draft saves.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 144/144 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+## 51. Buyer Bill Vegetable & Package dropdown full list, instant filter, and arrow navigation (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill Vegetable & Package comboboxes
+
+### Requirement (owner)
+
+Focusing the **Vegetable** field should cleanly show all current active vegetables (`shortCode` + `displayName`), typing or selecting a vegetable should filter/select immediately without lag and cleanly hand off to **Package** (auto-selecting when 1 active rule exists, or focusing and opening the **Package** dropdown with only that vegetable's eligible packages when 2+ active rules exist), and `ArrowUp` / `ArrowDown` should navigate smoothly through the options.
+
+### Fix (code, 2026-12-10)
+
+- `ReferenceCombobox.tsx`:
+  - Added `blurTimerRef` cleanup on `onFocus`, option selection, clear, and unmount so rapid focus transitions never close a newly opened dropdown.
+  - Added optional `debounceMs` prop (default `300`, set to `0` in Buyer Bill) and derived `effectiveQuery` immediately when `debounceMs <= 0` or the query is blank, eliminating 300 ms debounce lag and stale-query flashes.
+  - Wired `ArrowDown` and `ArrowUp` to open the dropdown when closed, step cleanly across options, and call `scrollIntoView({ block: "nearest" })` on the highlighted option row.
+  - Styled option rows as a clean two-part `shortCode` (monospace bold) + `displayName` row with clear active highlight (`bg-bg-selected`).
+- `BuyerBillPopup.tsx`:
+  - Added paginated active catalog loaders (`loadAllActiveVegetables` and `loadAllActivePackages`, `limit: 100` + `nextCursor` loop, refreshed on mount and `packageRulesEpoch`) with `filterAndRankReferenceOptions` (ranking exact `shortCode` → `shortCode` prefix → `shortCode` contains → `displayName`).
+  - Memoized `searchVegetables` and `searchPackages` with `useCallback` so unrelated re-renders never reset the dropdown highlight back to index 0 mid-arrow-navigation, and returned `stale: true` while `packageRules` are mid-flight to avoid flashing `"No matches"`.
+  - Passed `debounceMs={0}` to the Vegetable and Package `<ReferenceCombobox>` fields while preserving 1-rule auto-map to **Gross kg** and 2+-rule auto-focus to **Package**.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill, select a buyer and farmer, and focus **Vegetable** → dropdown opens immediately showing all active vegetables (`code` + `name`) with no 20-item cutoff or `"Searching…"` flash.
+2. Use `ArrowDown` / `ArrowUp` to move through the vegetable list → highlight moves smoothly and scrolls long lists into view; or type a vegetable code and press `Enter` immediately.
+3. Select a vegetable with 2+ packaging rules → focus moves cleanly to **Package**, dropdown opens showing only that vegetable's active packages, and `ArrowDown` / `ArrowUp` + `Enter` selects the package and advances to **Gross kg**.
+4. Select a vegetable with 1 packaging rule → package auto-selects and focus advances directly to **Gross kg**.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing/ReferenceCombobox.test.tsx src/renderer/src/billing-staff` — 22 files, 149/149 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+## 52. Buyer Bill Vegetable & Package dropdown "No matches" fix and instant synchronous full list (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill Vegetable & Package comboboxes
+
+### Requirement (owner)
+
+Focusing an empty **Vegetable** or **Package** input must never show `"No matches"`; instead, it should immediately display all active vegetables (or all active packages configured for the selected vegetable) in a clean, professional dropdown.
+
+### Fix (code, 2026-12-10)
+
+- `ReferenceCombobox.tsx`:
+  - Removed `onBlur` query pollution (`setQuery(formatOption(value))` → `setQuery("")` + `setEditing(false)`) and cleared `query` on `onFocus` when `!editing`, so accepting a line and resetting `value` to `null` never leaves a stale `"CODE — Name"` query behind.
+  - Checked `if (result.stale) return;` before `setSearching(false)` and tracked `hasResolved` so loading/stale states never flash `"No matches"`.
+  - Restricted `"No matches"` strictly to non-empty filter queries (`activeFilterText.length > 0`); empty inputs show `"Loading…"` while loading or a contextual `emptyMessage` if the catalog truly has 0 items.
+  - Added synchronous `options` mode (`options`, `optionsLoading`, `optionsError`, `filterOptions`, `emptyMessage`) with `useMemo` filtering for frame-0 rendering on focus, plus elevated dropdown styling (`shadow-lg`, compact monospace code pill + aligned display name, crisp `bg-bg-selected` highlight).
+- `BuyerBillPopup.tsx`:
+  - Wired both **Vegetable** and **Package** `<ReferenceCombobox>` fields directly to synchronous `options` mode (`allActiveVegetables` and `eligiblePackagesForVegetable`) with `filterAndRankReferenceOptions`, explicit loading/error states, and contextual `emptyMessage` copy.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill, select a buyer and farmer, and focus **Vegetable** without typing → all active vegetables appear immediately with clean code badges and names; `"No matches"` never appears.
+2. Complete a line (`Add line`), select a farmer for line 2, and focus **Vegetable** again → all active vegetables appear immediately (never `"No matches"`).
+3. Select a vegetable with 2+ packaging rules → **Package** focuses and immediately shows all packages configured for that vegetable cleanly (never `"No matches"`).
+4. Type a non-matching string (e.g., `ZZZ`) → `"No matches"` appears only while the non-matching filter is typed; clearing the input immediately restores the full list.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing/ReferenceCombobox.test.tsx src/renderer/src/billing-staff` — 22 files, 150/150 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.
+
+## 53. Buyer Bill popup date filter (default Today, Today-only creation) (2026-12-10) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-10); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill popup
+
+### Requirement (owner)
+
+Add a date filter to the Buyer Bill popup that defaults to Today (`context.workingDate`), filters **Open drafts**, buyer draft lookup, and **Purchase history** by the selected date, and always creates brand-new bills on Today's working date (past/other dates only filter and open existing bills).
+
+### Fix (code, 2026-12-10)
+
+- `BuyerBillPopup.tsx`:
+  - Added `billDateFilter` state defaulting to Today (`context.workingDate`), with a compact `<input type="date" aria-label="Filter date">` and a quick **Today** reset button in the Draft details header.
+  - Filtered `loadRecentDrafts` (`listDrafts({ businessDate: activeDateFilter })`) by the selected date and added an explicit `"No open drafts for <date>."` notice when filtering another date with zero open drafts.
+  - Updated `commitBuyer` to look up an existing draft on `activeDateFilter`; if found, it opens that draft with its stored `businessDate`; if none exists on a non-Today date, it starts a new bill on **Today** (`context.workingDate`) with a clear status notice. Updated `ensureDraft` so brand-new draft creation always uses `context.workingDate`.
+  - Filtered `loadHistory` (`listTraderBills({ traderId, limit: 10, businessDateFrom, businessDateTo })`) by `activeDateFilter`, refreshing automatically whenever the buyer or filter date changes, with `"No buyer bills on <date>."` when empty.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill → **Date** defaults to Today and **Open drafts** shows Today's open drafts.
+2. Change **Date** to an earlier date → **Open drafts** and **Purchase history** filter to that date, and a **Today** button appears.
+3. Select a buyer who has an open draft on that earlier date → that existing draft opens; select a buyer with no draft on that earlier date → a new bill starts on **Today** with a status notice.
+4. Click **Today** → filter resets to Today and lists refresh for Today.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 145/145 passed.
+- Desktop typecheck, ESLint, and Prettier all clean.
+- Live Electron confirmation pending operator.

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -171,6 +171,7 @@ function renderBill(): void {
       staffKey="staff-1"
       onUnsavedChange={() => undefined}
       onRegisterSaveClose={() => undefined}
+      onRegisterEscapeEntry={() => undefined}
       onDraftMutated={() => undefined}
       onRequestClose={() => undefined}
     />,
@@ -272,7 +273,10 @@ describe("Buyer bill Shift and one open draft per working date", () => {
   it("loads the existing draft on create conflict and does not overwrite its lines", async () => {
     const user = userEvent.setup();
     let lookups = 0;
-    const listDrafts = vi.fn(async () => {
+    const listDrafts = vi.fn(async (input?: { traderId?: string }) => {
+      if (!input?.traderId) {
+        return { ok: true as const, data: { items: [], nextCursor: null } };
+      }
       lookups += 1;
       return {
         ok: true as const,
@@ -309,5 +313,216 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     expect(createDraft).toHaveBeenCalledTimes(1);
     expect(updateDraft).not.toHaveBeenCalled();
     expect(getDraft).toHaveBeenCalledWith(draftRecord.id);
+  });
+
+  it("triggers Shift on standalone keyboard Shift tap (not Shift+key) and loads recent drafts via ArrowLeft/ArrowRight + Enter", async () => {
+    const user = userEvent.setup();
+    const secondDraftItem = {
+      ...listItem,
+      id: "sale-draft-2",
+      draftReference: "D-00010",
+      traderDisplayName: "Nimal",
+      lineCount: 1,
+      updatedAt: "2026-12-08T09:10:00.000Z",
+    };
+    const secondDraftRecord = {
+      ...draftRecord,
+      id: "sale-draft-2",
+      draftReference: "D-00010",
+    };
+    const listDrafts = vi.fn(async (input?: { traderId?: string }) => ({
+      ok: true as const,
+      data: {
+        items: input?.traderId ? [listItem] : [secondDraftItem, listItem],
+        nextCursor: null,
+      },
+    }));
+    const getDraft = vi.fn(async (id: string) => ({
+      ok: true as const,
+      data: id === secondDraftRecord.id ? secondDraftRecord : draftRecord,
+    }));
+    const updateDraft = vi.fn(async () => ({
+      ok: true as const,
+      data: { ...draftRecord, revision: draftRecord.revision + 1 },
+    }));
+    installBridges({
+      listDrafts,
+      getDraft,
+      createDraft: vi.fn(),
+      updateDraft,
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    });
+    renderBill();
+
+    await selectBuyer();
+    expect(await screen.findByText("D-00009")).toBeTruthy();
+
+    // Shift + K (combo) must NOT trigger Shift.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "K", shiftKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+    expect(screen.queryByLabelText("Buyer short code")).toBeNull();
+
+    // Standalone Shift tap saves current draft and focuses Buyer short code.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+
+    const buyerInput = await screen.findByLabelText("Buyer short code");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(buyerInput);
+    });
+    const switcher = await screen.findByTestId("buyer-recent-drafts");
+    expect(switcher.textContent).toContain("Open drafts (2)");
+    expect(switcher.textContent).not.toContain("D-00010");
+    expect(switcher.textContent).not.toContain("D-00009");
+
+    // ArrowDown / ArrowRight move forward (latest down), ArrowUp / ArrowLeft move back up,
+    // showing only the single active draft at a time; Enter loads it.
+    await user.keyboard("{ArrowDown}");
+    expect(switcher.textContent).toContain("1 / 2");
+    expect(switcher.textContent).toContain("D-00010");
+    expect(switcher.textContent).not.toContain("D-00009");
+
+    await user.keyboard("{ArrowRight}");
+    expect(switcher.textContent).toContain("2 / 2");
+    expect(switcher.textContent).toContain("D-00009");
+    expect(switcher.textContent).not.toContain("D-00010");
+
+    await user.keyboard("{ArrowUp}");
+    expect(switcher.textContent).toContain("1 / 2");
+    expect(switcher.textContent).toContain("D-00010");
+    expect(switcher.textContent).not.toContain("D-00009");
+
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("D-00010")).toBeTruthy();
+    expect(getDraft).toHaveBeenCalledWith("sale-draft-2");
+  });
+
+  it("defaults Filter date to Today, filters Open drafts and Purchase history by date, and creates new bills on Today", async () => {
+    const user = userEvent.setup();
+    const pastDate = "2026-12-07";
+    const emptyPastDate = "2026-12-06";
+    const pastDraftItem = {
+      ...listItem,
+      id: "sale-draft-past",
+      draftReference: "D-00005",
+      businessDate: pastDate,
+      traderDisplayName: "Kamal",
+      lineCount: 1,
+    };
+    const listDrafts = vi.fn(async (input?: { traderId?: string; businessDate?: string }) => {
+      if (input?.businessDate === pastDate) {
+        return { ok: true as const, data: { items: [pastDraftItem], nextCursor: null } };
+      }
+      if (input?.businessDate === emptyPastDate) {
+        return { ok: true as const, data: { items: [], nextCursor: null } };
+      }
+      return { ok: true as const, data: { items: [listItem], nextCursor: null } };
+    });
+    const listTraderBills = vi.fn(
+      async (input?: { traderId?: string; businessDateFrom?: string; businessDateTo?: string }) => {
+        if (input?.businessDateFrom === emptyPastDate) {
+          return {
+            ok: true as const,
+            data: {
+              items: [
+                {
+                  id: "tb-past",
+                  saleId: "sale-past",
+                  traderId: buyer.id,
+                  traderDisplayName: buyer.displayName,
+                  billNumber: "T-00001",
+                  businessDate: emptyPastDate,
+                  totalAmountMinor: 500_000,
+                  paymentStatus: "paid",
+                  finalizedAt: "2026-12-06T09:00:00.000Z",
+                },
+              ],
+              nextCursor: null,
+            },
+          };
+        }
+        return { ok: true as const, data: { items: [], nextCursor: null } };
+      },
+    );
+    const createDraft = vi.fn(async (input: { businessDate?: string }) => ({
+      ok: true as const,
+      data: { ...draftRecord, businessDate: input.businessDate ?? workingDate },
+    }));
+
+    installBridges({
+      listDrafts,
+      getDraft: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          ...draftRecord,
+          id: pastDraftItem.id,
+          draftReference: "D-00005",
+          businessDate: pastDate,
+        },
+      })),
+      createDraft,
+      updateDraft: vi.fn(),
+      listTraderBills,
+    });
+    renderBill();
+
+    // Defaults to Today and fetches Today's open drafts.
+    const dateInput = screen.getByLabelText("Filter date") as HTMLInputElement;
+    expect(dateInput.value).toBe(workingDate);
+    await waitFor(() => {
+      expect(listDrafts).toHaveBeenCalledWith({
+        limit: 100,
+        businessDate: workingDate,
+      });
+    });
+
+    // Switching to another date filters Open drafts to that date.
+    fireEvent.change(dateInput, { target: { value: pastDate } });
+    await waitFor(() => {
+      expect(listDrafts).toHaveBeenCalledWith({
+        limit: 100,
+        businessDate: pastDate,
+      });
+    });
+    expect(await screen.findByTestId("buyer-recent-drafts")).toBeTruthy();
+
+    // Switching to a date with no open drafts shows an explicit empty notice.
+    fireEvent.change(dateInput, { target: { value: emptyPastDate } });
+    expect(await screen.findByText(`No open drafts for ${emptyPastDate}.`)).toBeTruthy();
+
+    // Selecting a buyer on a past date with no draft starts a new bill on Today
+    // and filters Purchase history by the selected date.
+    await selectBuyer();
+    expect(
+      await screen.findByText(
+        `No open draft for ${buyer.displayName} on ${emptyPastDate}. Started a new bill on Today (${workingDate}).`,
+      ),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(listTraderBills).toHaveBeenCalledWith({
+        traderId: buyer.id,
+        limit: 10,
+        businessDateFrom: emptyPastDate,
+        businessDateTo: emptyPastDate,
+      });
+    });
+    expect(await screen.findByText(/T-00001/)).toBeTruthy();
+
+    // Clicking Today resets the filter back to Today and reloads Purchase history for Today.
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    expect(dateInput.value).toBe(workingDate);
+    await waitFor(() => {
+      expect(listTraderBills).toHaveBeenCalledWith({
+        traderId: buyer.id,
+        limit: 10,
+        businessDateFrom: workingDate,
+        businessDateTo: workingDate,
+      });
+    });
+    expect(await screen.findByText(`No buyer bills on ${workingDate}.`)).toBeTruthy();
   });
 });

@@ -448,13 +448,21 @@ export function resolveDraftReferenceLabel(input: {
   return UNSAVED_DRAFT_REFERENCE_LABEL;
 }
 
-export type BuyerBillCloseAction = "noop" | "close_directly" | "save_and_close";
+export type BuyerBillCloseAction =
+  | "noop"
+  | "close_directly"
+  | "save_and_close"
+  /** An unfinished line is open: ask the operator to drop it before closing. */
+  | "confirm_drop_entry";
+
+export type BuyerBillEscapeAction = "noop" | "clear_entry" | "dismiss_confirm";
 
 /**
  * Decide what F10 / "Back / F10 save & close" should do for a draft Buyer Bill popup.
  *
  * - Ignore while a request or initial load is in flight.
- * - Preserve unsaved in-progress line input by routing through save validation (Phase 43E §38.3).
+ * - An unfinished in-progress line never blocks closing: ask the operator to drop it first
+ *   (`confirm_drop_entry`). The post-drop action is resolved again with `entryDirty: false`.
  * - Close directly when nothing changed, or when no draft has been created and zero lines were
  *   accepted (no empty 0-line draft is created on close).
  * - Otherwise save durably and close only if the save succeeds.
@@ -471,7 +479,7 @@ export function resolveBuyerBillCloseAction(input: {
     return "noop";
   }
   if (input.entryDirty) {
-    return "save_and_close";
+    return "confirm_drop_entry";
   }
   if (!input.dirty) {
     return "close_directly";
@@ -480,4 +488,137 @@ export function resolveBuyerBillCloseAction(input: {
     return "close_directly";
   }
   return "save_and_close";
+}
+
+/**
+ * Decide what a plain Esc does on the primary Buyer Bill popup before the generic close path runs.
+ *
+ * - While the drop-line confirmation is open, Esc dismisses it and keeps editing.
+ * - While an unfinished line is open, Esc clears only that line (accepted lines are untouched).
+ * - Otherwise the generic close path applies (`noop` here, handled by the workspace).
+ */
+export function resolveBuyerBillEscapeAction(input: {
+  busy: boolean;
+  loading: boolean;
+  entryDirty: boolean;
+  confirmDropOpen: boolean;
+}): BuyerBillEscapeAction {
+  if (input.confirmDropOpen) {
+    return "dismiss_confirm";
+  }
+  if (input.busy || input.loading) {
+    return "noop";
+  }
+  if (input.entryDirty) {
+    return "clear_entry";
+  }
+  return "noop";
+}
+
+/**
+ * Step the highlighted index in the Buyer Bill recent-drafts carousel.
+ *
+ * - `next` (ArrowRight): `null -> 0 -> 1 -> ... -> 0`.
+ * - `prev` (ArrowLeft): `null -> count - 1 -> ... -> 0`.
+ * - Empty list (`count <= 0`): always `null`.
+ */
+export function stepDraftCarouselIndex(
+  currentIndex: number | null,
+  direction: "prev" | "next",
+  count: number,
+): number | null {
+  if (count <= 0) {
+    return null;
+  }
+  if (currentIndex === null || currentIndex < 0 || currentIndex >= count) {
+    return direction === "next" ? 0 : count - 1;
+  }
+  return direction === "next" ? (currentIndex + 1) % count : (currentIndex - 1 + count) % count;
+}
+
+const DECIMAL_INPUT_PATTERN = /^\d*(\.\d{0,2})?$/;
+const WHOLE_NUMBER_INPUT_PATTERN = /^\d*$/;
+
+/** True when a decimal field value (Gross kg, Price / kg, Man rent) contains only digits and up to 2 decimal places. */
+export function isAllowedDecimalInput(value: string): boolean {
+  return DECIMAL_INPUT_PATTERN.test(value);
+}
+
+/** True when a whole-number field value (Package qty) contains digits only. */
+export function isAllowedWholeNumberInput(value: string): boolean {
+  return WHOLE_NUMBER_INPUT_PATTERN.test(value);
+}
+
+/**
+ * Return true when a keydown event should be prevented on a numeric-only input.
+ * Allows modifier shortcuts, non-printable keys (Backspace, Tab, Enter, Arrows, F-keys, Shift),
+ * digits 0-9, and a single decimal point in decimal mode.
+ */
+export function shouldBlockNumericKeyDown(
+  event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
+  currentValue: string,
+  mode: "decimal" | "integer",
+): boolean {
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    return false;
+  }
+  if (event.key.length > 1) {
+    return false;
+  }
+  if (/^\d$/.test(event.key)) {
+    return false;
+  }
+  if (mode === "decimal" && event.key === "." && !currentValue.includes(".")) {
+    return false;
+  }
+  return true;
+}
+
+export type FieldAdvanceValidationResult = { ok: true } | { ok: false; message: string };
+
+/** Validate Gross kg before Enter moves focus to Price / kg. */
+export function validateGrossKgForAdvance(text: string): FieldAdvanceValidationResult {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || !isAllowedDecimalInput(trimmed)) {
+    return { ok: false, message: "Enter a valid gross weight greater than 0." };
+  }
+  try {
+    const hundredths = weightHundredthsFromMajorDecimalString(trimmed);
+    if (hundredths <= 0) {
+      return { ok: false, message: "Enter a valid gross weight greater than 0." };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, message: "Enter a valid gross weight greater than 0." };
+  }
+}
+
+/** Validate Price / kg before Enter moves focus to Package qty. */
+export function validatePriceForAdvance(text: string): FieldAdvanceValidationResult {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || !isAllowedDecimalInput(trimmed)) {
+    return { ok: false, message: "Enter a valid price greater than 0." };
+  }
+  try {
+    const minor = moneyMinorFromMajorDecimalString(trimmed);
+    if (minor <= 0) {
+      return { ok: false, message: "Enter a valid price greater than 0." };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, message: "Enter a valid price greater than 0." };
+  }
+}
+
+/** Validate Package qty before Enter moves focus to Man rent (-). */
+export function validatePackageQtyForAdvance(text: string): FieldAdvanceValidationResult {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || !isAllowedWholeNumberInput(trimmed)) {
+    return { ok: false, message: "Enter a whole number package quantity of at least 1." };
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { ok: false, message: "Enter a whole number package quantity of at least 1." };
+  }
+  return { ok: true };
 }

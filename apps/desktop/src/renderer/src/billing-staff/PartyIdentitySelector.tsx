@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import {
   Button,
   Dialog,
@@ -51,6 +51,10 @@ type PartyIdentitySelectorProps = {
    * Used after F10 accept / draft continue so previous farmer code is editable and selectable.
    */
   initialQuery?: string;
+  /** Optional keydown hook for parent shortcuts (e.g. empty-query ArrowLeft/ArrowRight draft carousel). Return true to consume. */
+  onInputKeyDown?: (event: KeyboardEvent<HTMLInputElement>, query: string) => boolean | void;
+  /** Optional notification when the operator edits the short-code input. */
+  onQueryChange?: (query: string) => void;
 };
 
 function isTemporaryCode(value: string): boolean {
@@ -67,6 +71,8 @@ export function PartyIdentitySelector({
   onCancelRegistration,
   inputRef,
   initialQuery = "",
+  onInputKeyDown,
+  onQueryChange,
 }: PartyIdentitySelectorProps) {
   const labelId = useId();
   const listId = useId();
@@ -319,10 +325,15 @@ export function PartyIdentitySelector({
         aria-controls={open ? listId : undefined}
         placeholder="Short code"
         onChange={(event) => {
-          setQuery(event.target.value);
+          const next = event.target.value;
+          setQuery(next);
           setInline(false);
+          onQueryChange?.(next);
         }}
         onKeyDown={(event) => {
+          if (onInputKeyDown?.(event, query) === true) {
+            return;
+          }
           if (event.key === "ArrowDown" && open) {
             event.preventDefault();
             setIndex((current) => Math.min(current + 1, Math.max(items.length - 1, 0)));
