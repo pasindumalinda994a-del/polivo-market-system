@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  CircleX,
+  FileText,
+  Info,
+  Pencil,
+  Search,
+  Trash2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { calculateCommission, type CommissionPolicy } from "@polivo/domain";
 import type {
   EligibleObligationsResponse,
   FinalizeSaleResponse,
@@ -15,6 +28,7 @@ import {
   AlertDescription,
   AlertTitle,
   Button,
+  cn,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -41,12 +55,13 @@ import { PrintActions } from "../printing/PrintActions";
 import {
   acceptedLineFromSaleDraftLine,
   buildBuyerBillLine,
+  filterDraftItemsByQuery,
   filterPackagesByActiveRules,
+  filterTraderBillsByQuery,
   formatWeightMajor,
   isAllowedDecimalInput,
   isAllowedWholeNumberInput,
   missingPackagingRuleMessage,
-  noPackagingRulesForVegetableMessage,
   packagingRulesLoadFailedMessage,
   pickOpenWorkingDraft,
   resolveBuyerBillCloseAction,
@@ -54,6 +69,7 @@ import {
   resolveDraftReferenceLabel,
   shouldBlockNumericKeyDown,
   stepDraftCarouselIndex,
+  stepIsoDate,
   type OpenWorkingDraftCandidate,
   summarizeBuyerBillLines,
   toSaleDraftLines,
@@ -112,6 +128,9 @@ type TraderBillListItem = {
   businessDate: string;
   totalAmountMinor: number;
   paymentStatus: string;
+  traderId?: string;
+  traderDisplayName?: string;
+  traderShortCode?: string;
 };
 
 export type BuyerBillPopupProps = {
@@ -185,6 +204,45 @@ function filterAndRankReferenceOptions(
 
 const MAX_CATALOG_PAGES = 10;
 
+type BillNoticeTone = "info" | "warning" | "error";
+
+const BILL_NOTICE_STYLE: Record<BillNoticeTone, { Icon: LucideIcon; box: string; icon: string }> = {
+  info: { Icon: Info, box: "border-border bg-bg-surface", icon: "text-state-info" },
+  warning: { Icon: CircleAlert, box: "border-border bg-bg-surface", icon: "text-state-warning" },
+  error: {
+    Icon: CircleX,
+    box: "border-state-error/40 bg-state-error-bg",
+    icon: "text-state-error",
+  },
+};
+
+/** One-line notice with an icon. Errors use role="alert"; the rest use role="status". */
+function BillNotice({
+  tone,
+  children,
+  action,
+}: {
+  tone: BillNoticeTone;
+  children: ReactNode;
+  action?: ReactNode;
+}) {
+  const style = BILL_NOTICE_STYLE[tone];
+  const Icon = style.Icon;
+  return (
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      className={cn(
+        "flex min-h-8 items-center gap-2 rounded-md border px-2.5 py-1 text-sm leading-5 text-text-primary",
+        style.box,
+      )}
+    >
+      <Icon className={cn("h-4 w-4 shrink-0", style.icon)} aria-hidden="true" />
+      <div className="min-w-0 flex-1">{children}</div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}
+
 export function BuyerBillPopup({
   context,
   hostAvailable,
@@ -248,10 +306,16 @@ export function BuyerBillPopup({
   const [dropEntryConfirm, setDropEntryConfirm] = useState(false);
   /** Confirmation popup before deleting a draft line (inline button, sidebar button, or Delete key). */
   const [deleteConfirmLine, setDeleteConfirmLine] = useState<BuyerBillAcceptedLine | null>(null);
-  const [adrPreview, setAdrPreview] = useState<SalePreviewResponse | null>(null);
+  const [, setAdrPreview] = useState<SalePreviewResponse | null>(null);
   const [history, setHistory] = useState<TraderBillListItem[]>([]);
+  const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
   const [recentDrafts, setRecentDrafts] = useState<SaleDraftListItemDto[]>([]);
   const [selectedRecentDraftIndex, setSelectedRecentDraftIndex] = useState<number | null>(null);
+  const [billsFinderOpen, setBillsFinderOpen] = useState(false);
+  const [billsFinderTab, setBillsFinderTab] = useState<"drafts" | "bills">("drafts");
+  const [billsFinderQuery, setBillsFinderQuery] = useState("");
+  const [dateFinalizedBills, setDateFinalizedBills] = useState<TraderBillListItem[]>([]);
+  const [dateFinalizedBillsLoading, setDateFinalizedBillsLoading] = useState(false);
   const [recall, setRecall] = useState<BuyerBillRecallMemory>(emptyRecallMemory());
 
   const [farmer, setFarmer] = useState<PartyRecord | null>(null);
@@ -264,7 +328,10 @@ export function BuyerBillPopup({
   const [packageRules, setPackageRules] = useState<PackageRuleSnapshot[]>([]);
   const [packageRulesVegetableId, setPackageRulesVegetableId] = useState<string | null>(null);
   const [packageRulesLoadError, setPackageRulesLoadError] = useState<string | null>(null);
-  const [packagesWithRulesLabel, setPackagesWithRulesLabel] = useState<string | null>(null);
+  const [, setPackagesWithRulesLabel] = useState<string | null>(null);
+  const [activeCommissionPolicy, setActiveCommissionPolicy] = useState<CommissionPolicy | null>(
+    null,
+  );
   const [grossText, setGrossText] = useState("");
   const [priceText, setPriceText] = useState("");
   const [quantityText, setQuantityText] = useState("1");
@@ -285,6 +352,7 @@ export function BuyerBillPopup({
   const confirmDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const requestGen = useRef(0);
   const recentDraftsRequestGen = useRef(0);
+  const dateFinalizedBillsRequestGen = useRef(0);
   const bareShiftPendingRef = useRef(false);
   const packageRulesRequestGen = useRef(0);
   const packagesWithRulesRequestGen = useRef(0);
@@ -296,6 +364,23 @@ export function BuyerBillPopup({
   const isFilteringOtherDate = Boolean(
     activeDateFilter && context.workingDate && activeDateFilter !== context.workingDate,
   );
+  const canStepNextDate = Boolean(
+    activeDateFilter && (!context.workingDate || activeDateFilter < context.workingDate),
+  );
+  const filteredFinderDrafts = useMemo(
+    () => filterDraftItemsByQuery(recentDrafts, billsFinderQuery),
+    [recentDrafts, billsFinderQuery],
+  );
+  const filteredFinderBills = useMemo(
+    () => filterTraderBillsByQuery(dateFinalizedBills, billsFinderQuery),
+    [dateFinalizedBills, billsFinderQuery],
+  );
+  const buyerDraftOnFilterDate = useMemo(() => {
+    if (!buyer || !isFilteringOtherDate) {
+      return null;
+    }
+    return recentDrafts.find((draft) => draft.traderId === buyer.id && draft.id !== saleId) ?? null;
+  }, [buyer, isFilteringOtherDate, recentDrafts, saleId]);
   const canMutate =
     hostAvailable && signedIn && (canCreate || canEditDraft) && !busy && draftMutationsAllowed;
   const rulesReadyForVegetable =
@@ -307,9 +392,62 @@ export function BuyerBillPopup({
       ? (packageRules.find((rule) => rule.packageTypeId === packageType.id && rule.isActive) ??
         null)
       : null;
-  const activeRulesForVegetable = rulesReadyForVegetable
-    ? packageRules.filter((rule) => rule.isActive)
-    : [];
+  const liveLinePreview = useMemo(() => {
+    if (!activeRule || !grossText.trim() || !priceText.trim()) {
+      return null;
+    }
+    const built = buildBuyerBillLine({
+      farmerId: farmer?.id ?? "preview",
+      farmerShortCode: farmer?.shortCode ?? "",
+      farmerDisplayName: farmer?.displayName ?? "",
+      vegetableId: vegetable?.id ?? "preview",
+      vegetableShortCode: vegetable?.shortCode ?? "",
+      vegetableDisplayName: vegetable?.displayName ?? "",
+      packageTypeId: packageType?.id ?? "preview",
+      packageTypeShortCode: packageType?.shortCode ?? "",
+      packageTypeDisplayName: packageType?.displayName ?? "",
+      quantityText,
+      grossWeightText: grossText,
+      unitPriceText: priceText,
+      manRentText,
+      deductionPerPackageHundredths: activeRule.deductionWeightHundredths,
+      configuredRentPerPackageMinor: activeRule.rentPerPackageMinor,
+    });
+    if (!built.ok) {
+      return null;
+    }
+    let commissionMinor: number | null = null;
+    let commissionRatePerKgMinor: number | null = null;
+    if (activeCommissionPolicy) {
+      try {
+        const calc = calculateCommission(activeCommissionPolicy, {
+          sellingPricePerKgMinor: built.line.unitPricePerKgMinor,
+          netWeightHundredths: built.line.netWeightHundredths,
+        });
+        commissionMinor = calc.commissionMinor;
+        commissionRatePerKgMinor = calc.appliedRatePerKgMinor;
+      } catch {
+        commissionMinor = null;
+        commissionRatePerKgMinor = null;
+      }
+    }
+    return {
+      netWeightHundredths: built.line.netWeightHundredths,
+      buyerLineTotalMinor: built.line.buyerLineTotalMinor,
+      commissionMinor,
+      commissionRatePerKgMinor,
+    };
+  }, [
+    activeRule,
+    activeCommissionPolicy,
+    farmer,
+    vegetable,
+    packageType,
+    quantityText,
+    grossText,
+    priceText,
+    manRentText,
+  ]);
 
   useEffect(() => {
     onUnsavedChange(viewMode === "draft" && (dirty || entryDirty));
@@ -670,8 +808,8 @@ export function BuyerBillPopup({
     if (!buyer || viewMode !== "draft") {
       return;
     }
-    void loadHistory(buyer.id, activeDateFilter || undefined);
-  }, [buyer, viewMode, activeDateFilter, loadHistory]);
+    void loadHistory(buyer.id, historyScope === "date" ? activeDateFilter || undefined : undefined);
+  }, [buyer, viewMode, activeDateFilter, historyScope, loadHistory]);
 
   function clearLineEntry(preserveFarmer: boolean): void {
     if (!preserveFarmer) {
@@ -1638,19 +1776,73 @@ export function BuyerBillPopup({
       setError(loaded.message);
       return;
     }
+    setBillsFinderOpen(false);
     await applyLoadedDraft(loaded.data as SaleDraftRecordDto);
     setInfo("Opened the working bill.");
     setError(null);
   }
 
+  async function openFinalizedBillById(billId: string): Promise<void> {
+    if (busy || loading || !window.polivoSalesBilling?.getTraderBill) {
+      return;
+    }
+    if (entryDirty) {
+      setError("Save or clear the unfinished line before opening another bill.");
+      return;
+    }
+    setBusy(true);
+    const loaded = await window.polivoSalesBilling.getTraderBill(billId);
+    setBusy(false);
+    if (!loaded.ok) {
+      setError(loaded.message);
+      return;
+    }
+    setBillsFinderOpen(false);
+    setPostedBill(loaded.data as TraderBillRecordDto);
+    setViewMode("posted");
+    setError(null);
+  }
+
+  const loadDateFinalizedBills = useCallback(async (): Promise<void> => {
+    if (!hostAvailable || !signedIn || !window.polivoSalesBilling?.listTraderBills) {
+      setDateFinalizedBills([]);
+      return;
+    }
+    const gen = ++dateFinalizedBillsRequestGen.current;
+    setDateFinalizedBillsLoading(true);
+    const result = await window.polivoSalesBilling.listTraderBills({
+      limit: 50,
+      ...(activeDateFilter
+        ? { businessDateFrom: activeDateFilter, businessDateTo: activeDateFilter }
+        : {}),
+    });
+    if (gen !== dateFinalizedBillsRequestGen.current) {
+      return;
+    }
+    setDateFinalizedBillsLoading(false);
+    if (!result.ok) {
+      setDateFinalizedBills([]);
+      return;
+    }
+    const data = result.data as { items?: TraderBillListItem[] };
+    setDateFinalizedBills(data.items ?? []);
+  }, [hostAvailable, signedIn, activeDateFilter]);
+
   useEffect(() => {
-    if (viewMode !== "draft" || buyer !== null || loading || !hostAvailable || !signedIn) {
+    if (viewMode !== "draft" || loading || !hostAvailable || !signedIn) {
       return;
     }
     void loadRecentDrafts();
-    // Refresh open drafts whenever entering buyer-select state or changing the filter date.
+    // Refresh open drafts whenever entering draft mode or changing the filter date.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, buyer, loading, hostAvailable, signedIn, activeDateFilter]);
+
+  useEffect(() => {
+    if (!billsFinderOpen || viewMode !== "draft" || loading || !hostAvailable || !signedIn) {
+      return;
+    }
+    void loadDateFinalizedBills();
+  }, [billsFinderOpen, viewMode, loading, hostAvailable, signedIn, loadDateFinalizedBills]);
 
   useEffect(() => {
     if (
@@ -1659,6 +1851,7 @@ export function BuyerBillPopup({
       loading ||
       dropEntryConfirm ||
       deleteConfirmLine !== null ||
+      billsFinderOpen ||
       discardConfirm ||
       correctionOpen ||
       returnsOpen
@@ -1716,6 +1909,7 @@ export function BuyerBillPopup({
     loading,
     dropEntryConfirm,
     deleteConfirmLine,
+    billsFinderOpen,
     discardConfirm,
     correctionOpen,
     returnsOpen,
@@ -1736,6 +1930,7 @@ export function BuyerBillPopup({
       loading ||
       dropEntryConfirm ||
       deleteConfirmLine !== null ||
+      billsFinderOpen ||
       discardConfirm ||
       correctionOpen ||
       returnsOpen ||
@@ -1776,6 +1971,7 @@ export function BuyerBillPopup({
     loading,
     dropEntryConfirm,
     deleteConfirmLine,
+    billsFinderOpen,
     discardConfirm,
     correctionOpen,
     returnsOpen,
@@ -1902,6 +2098,31 @@ export function BuyerBillPopup({
     }
     void loadAllActiveVegetables();
     void loadAllActivePackages();
+    if (typeof window.polivoCommissionPolicy?.getActive === "function") {
+      let cancelled = false;
+      void window.polivoCommissionPolicy
+        .getActive()
+        .then((res) => {
+          if (cancelled || !res.ok || res.data.status !== "configured" || !res.data.activeVersion) {
+            return;
+          }
+          setActiveCommissionPolicy({
+            policyId: res.data.stallId,
+            versionId: res.data.activeVersion.id,
+            rateBasis: res.data.rateBasis,
+            roundingRuleId: "half_up_money_times_weight_v1",
+            algorithmVersion: "stall_default_bands_v1",
+            bands: res.data.activeVersion.bands,
+          });
+        })
+        .catch(() => {
+          // Commission preview is optional; ignore if unavailable or unpermitted.
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    return undefined;
   }, [hostAvailable, signedIn, packageRulesEpoch, loadAllActiveVegetables, loadAllActivePackages]);
 
   const eligiblePackagesForVegetable = useMemo(() => {
@@ -2077,63 +2298,78 @@ export function BuyerBillPopup({
         : null;
     return (
       <div className={POPUP_VIEW} aria-label="Posted buyer bill">
-        <header className="grid grid-cols-1 gap-3 md:grid-cols-4">
+        <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--bg-navigation)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
           <div>
-            <p className="type-label">Bill No</p>
-            <p className="font-mono text-sm font-medium text-text-primary">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Bill No
+            </p>
+            <p className="font-mono text-sm font-semibold text-text-primary">
               {postedBill.billNumber}
             </p>
           </div>
           <div>
-            <p className="type-label">Date</p>
-            <p className="type-value">{postedBill.businessDate}</p>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Date
+            </p>
+            <p className="type-value tabular-nums">{postedBill.businessDate}</p>
           </div>
           <div>
-            <p className="type-label">Buyer</p>
-            <p className="type-value">
-              {postedBill.traderShortCode} — {postedBill.traderDisplayName}
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Buyer
+            </p>
+            <p className="type-value truncate">
+              <span className="font-mono text-xs font-semibold">{postedBill.traderShortCode}</span>{" "}
+              — {postedBill.traderDisplayName}
             </p>
           </div>
           <div>
-            <p className="type-label">Financial status</p>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Status
+            </p>
             <p className="type-value font-semibold">
               {settlementLabelFromPaymentStatus(postedBill.paymentStatus)}
             </p>
           </div>
         </header>
-        {error ? (
-          <Alert variant="destructive">
-            <AlertTitle>Posted bill notice</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        {info ? (
-          <Alert>
-            <AlertTitle>Status</AlertTitle>
-            <AlertDescription>{info}</AlertDescription>
-          </Alert>
-        ) : null}
+        {error ? <BillNotice tone="error">{error}</BillNotice> : null}
+        {info ? <BillNotice tone="info">{info}</BillNotice> : null}
         <TableContainer fill>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Farmer</TableHead>
-                <TableHead>Vegetable</TableHead>
-                <TableHead className="text-right">Net wt</TableHead>
-                <TableHead className="text-right">Price</TableHead>
-                <TableHead className="text-right">Buyer pays</TableHead>
-                <TableHead className="text-right">Commission</TableHead>
-                <TableHead className="text-right">Farmer entitlement</TableHead>
+                <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Farmer
+                </TableHead>
+                <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Vegetable
+                </TableHead>
+                <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Net wt
+                </TableHead>
+                <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Price
+                </TableHead>
+                <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Buyer pays
+                </TableHead>
+                <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Commission
+                </TableHead>
+                <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                  Farmer entitlement
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {postedBill.lines.map((line) => (
                 <TableRow key={line.lineId}>
                   <TableCell>
-                    {line.farmerShortCode} — {line.farmerDisplayName}
+                    <span className="font-mono text-xs font-medium">{line.farmerShortCode}</span> —{" "}
+                    {line.farmerDisplayName}
                   </TableCell>
                   <TableCell>
-                    {line.vegetableCode} — {line.vegetableDisplayName}
+                    <span className="font-mono text-xs font-medium">{line.vegetableCode}</span> —{" "}
+                    {line.vegetableDisplayName}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {formatWeightHundredths(line.netWeightHundredths)}
@@ -2141,7 +2377,7 @@ export function BuyerBillPopup({
                   <TableCell className="text-right tabular-nums">
                     {formatMoneyMinor(line.unitPricePerKgMinor)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="text-right font-medium tabular-nums">
                     {formatMoneyMinor(line.traderPaysMinor)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
@@ -2156,84 +2392,97 @@ export function BuyerBillPopup({
           </Table>
         </TableContainer>
         <section
-          className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-4"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-bg-surface px-3.5 py-2.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
           aria-label="Posted totals"
         >
-          {(postedBill.packagingRentMinor ?? 0) > 0 ? (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            {(postedBill.packagingRentMinor ?? 0) > 0 ? (
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Pkg rent (+)
+                </p>
+                <p className="type-figure">
+                  {formatDashboardMoney(postedBill.packagingRentMinor ?? 0)}
+                </p>
+              </div>
+            ) : null}
+            {(postedBill.manRentMinor ?? 0) > 0 ? (
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Man rent (-)
+                </p>
+                <p className="type-figure">{formatDashboardMoney(postedBill.manRentMinor ?? 0)}</p>
+              </div>
+            ) : null}
             <div>
-              <p className="type-label">Packaging rent (+)</p>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Settled
+              </p>
               <p className="type-figure">
-                {formatDashboardMoney(postedBill.packagingRentMinor ?? 0)}
+                {settledMinor === null ? "—" : formatDashboardMoney(settledMinor)}
               </p>
             </div>
-          ) : null}
-          {(postedBill.manRentMinor ?? 0) > 0 ? (
             <div>
-              <p className="type-label">Man rent (-)</p>
-              <p className="type-figure">{formatDashboardMoney(postedBill.manRentMinor ?? 0)}</p>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Available credit
+              </p>
+              <p className="type-figure">{formatDashboardMoney(availableCreditMinor)}</p>
             </div>
-          ) : null}
-          <div>
-            <p className="type-label">Bill total</p>
-            <p className="type-total">{formatDashboardMoney(postedBill.totalAmountMinor)}</p>
           </div>
-          <div>
-            <p className="type-label">Settled</p>
-            <p className="type-value">
-              {settledMinor === null ? "—" : formatDashboardMoney(settledMinor)}
-            </p>
-          </div>
-          <div>
-            <p className="type-label">Outstanding</p>
-            <p className="type-total">
-              {outstandingMinor === null ? "—" : formatDashboardMoney(outstandingMinor)}
-            </p>
-          </div>
-          <div>
-            <p className="type-label">Available credit</p>
-            <p className="type-figure">{formatDashboardMoney(availableCreditMinor)}</p>
+          <div className="flex items-center gap-6">
+            <div className="text-right">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Outstanding
+              </p>
+              <p className="text-lg font-bold tabular-nums text-text-primary">
+                {outstandingMinor === null ? "—" : formatDashboardMoney(outstandingMinor)}
+              </p>
+            </div>
+            <div className="border-l border-border pl-6 text-right">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Bill total
+              </p>
+              <p className="text-xl font-bold tabular-nums text-text-primary">
+                {formatDashboardMoney(postedBill.totalAmountMinor)}
+              </p>
+            </div>
           </div>
         </section>
-        {canPrint ? (
-          <PrintActions documentKind="buyer_bill" documentId={postedBill.id} />
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            Print controls require documents.print. Financial status is independent of print status.
-          </p>
-        )}
-        {settlementDisabledReason ? (
-          <p className="text-sm text-muted-foreground">{settlementDisabledReason}</p>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
+        {canPrint ? <PrintActions documentKind="buyer_bill" documentId={postedBill.id} /> : null}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              disabled={settlementDisabledReason !== null}
+              title={settlementDisabledReason ?? undefined}
+              onClick={() => setSettlementMode("buyer_receipt")}
+            >
+              Receive payment
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={settlementDisabledReason !== null || availableCreditMinor <= 0}
+              title={settlementDisabledReason ?? undefined}
+              onClick={() => setSettlementMode("buyer_credit_apply")}
+            >
+              Apply credit
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!canCorrect}
+              title={canCorrect ? undefined : MISSING_CORRECT_CAPABILITY_MESSAGE}
+              onClick={() => setCorrectionOpen(true)}
+            >
+              Correction
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setReturnsOpen(true)}>
+              Return
+            </Button>
+          </div>
           <Button type="button" variant="outline" onClick={onRequestClose}>
             Close
-          </Button>
-          <Button
-            type="button"
-            disabled={settlementDisabledReason !== null}
-            onClick={() => setSettlementMode("buyer_receipt")}
-          >
-            Receive payment
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={settlementDisabledReason !== null || availableCreditMinor <= 0}
-            onClick={() => setSettlementMode("buyer_credit_apply")}
-          >
-            Apply credit
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={!canCorrect}
-            title={canCorrect ? undefined : MISSING_CORRECT_CAPABILITY_MESSAGE}
-            onClick={() => setCorrectionOpen(true)}
-          >
-            Correction
-          </Button>
-          <Button type="button" variant="outline" onClick={() => setReturnsOpen(true)}>
-            Return
           </Button>
         </div>
       </div>
@@ -2253,7 +2502,7 @@ export function BuyerBillPopup({
         : (confirmSummary?.outstandingAfterFinalizationMinor ?? 0);
     return (
       <div className="space-y-4" aria-label="Buyer bill finalization confirmation">
-        <header>
+        <header className="space-y-0.5">
           <h3 className="type-section">
             {viewMode === "pending"
               ? "Finalization in progress"
@@ -2264,107 +2513,131 @@ export function BuyerBillPopup({
                   : "Confirm Finish"}
           </h3>
           <p className="text-sm text-muted-foreground">
-            Authoritative ADR 0003 totals will be posted. Enter cash received today, or leave it
-            blank to finish unpaid.
+            Enter cash received today, or leave blank to finish unpaid.
           </p>
         </header>
-        {error ? (
-          <Alert variant="destructive">
-            <AlertTitle>Finalization notice</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        {info ? (
-          <Alert>
-            <AlertTitle>Status</AlertTitle>
-            <AlertDescription>{info}</AlertDescription>
-          </Alert>
-        ) : null}
+        {error ? <BillNotice tone="error">{error}</BillNotice> : null}
+        {info ? <BillNotice tone="info">{info}</BillNotice> : null}
         {confirmSummary ? (
-          <section className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-3">
-            <div>
-              <p className="type-label">Buyer</p>
-              <p className="type-value">
-                {confirmSummary.buyerShortCode} — {confirmSummary.buyerDisplayName}
-              </p>
-            </div>
-            <div>
-              <p className="type-label">Working date</p>
-              <p className="type-value">{confirmSummary.workingDate}</p>
-            </div>
-            <div>
-              <p className="type-label">Draft</p>
-              <p className="font-mono text-xs font-medium text-text-primary">
-                {confirmSummary.draftReference}
-              </p>
-            </div>
-            <div>
-              <p className="type-label">Lines</p>
-              <p className="type-value">{confirmSummary.lineCount}</p>
-            </div>
-            <div>
-              <p className="type-label">Billing weight</p>
-              <p className="type-figure">
-                {formatWeightHundredths(confirmSummary.totalBillingWeightHundredths)}
-              </p>
-            </div>
-            <div>
-              <p className="type-label">Vegetable subtotal</p>
-              <p className="type-figure">
-                {formatDashboardMoney(confirmSummary.vegetableSubtotalMinor)}
-              </p>
-            </div>
-            <div>
-              <p className="type-label">Package qty</p>
-              <p className="type-value">{confirmSummary.packageQuantity}</p>
-            </div>
-            <div>
-              <p className="type-label">Packaging rent (+)</p>
-              <p className="type-figure">
-                {formatDashboardMoney(confirmSummary.packagingRentPreviewMinor)}
-              </p>
-            </div>
-            {confirmSummary.manRentMinor > 0 ? (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_18rem]">
+            <section className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--bg-navigation)] bg-bg-surface p-3.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] sm:grid-cols-3">
               <div>
-                <p className="type-label">Man rent (-)</p>
-                <p className="type-figure">{formatDashboardMoney(confirmSummary.manRentMinor)}</p>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Buyer
+                </p>
+                <p className="type-value">
+                  <span className="font-mono text-xs font-semibold">
+                    {confirmSummary.buyerShortCode}
+                  </span>{" "}
+                  — {confirmSummary.buyerDisplayName}
+                </p>
               </div>
-            ) : null}
-            <div>
-              <p className="type-label">Final total (ADR 0003)</p>
-              <p className="type-total">{formatDashboardMoney(confirmSummary.finalTotalMinor)}</p>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${baseId}-received-today`}>Amount received today</Label>
-              <Input
-                id={`${baseId}-received-today`}
-                inputMode="decimal"
-                autoComplete="off"
-                disabled={!canReceive || viewMode !== "confirm" || busy}
-                value={amountReceivedText}
-                placeholder="0"
-                onChange={(event) => {
-                  setAmountReceivedText(event.target.value);
-                  setError(null);
-                }}
-              />
-              {!canReceive ? (
-                <p className="text-xs text-muted-foreground">
-                  {MISSING_RECEIVE_CAPABILITY_MESSAGE}
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Date
                 </p>
-              ) : amountReceived && !amountReceived.ok ? (
-                <p className="text-xs text-destructive">{amountReceived.message}</p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  Blank or 0 finishes the bill unpaid.
+                <p className="type-value tabular-nums">{confirmSummary.workingDate}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Draft
                 </p>
-              )}
-            </div>
-            <div>
-              <p className="type-label">Outstanding after finalization</p>
-              <p className="type-figure">{formatDashboardMoney(outstandingAfterMinor)}</p>
-            </div>
-          </section>
+                <p className="font-mono text-xs font-semibold text-text-primary">
+                  {confirmSummary.draftReference}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Lines
+                </p>
+                <p className="type-value tabular-nums">{confirmSummary.lineCount}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Billing weight
+                </p>
+                <p className="type-figure">
+                  {formatWeightHundredths(confirmSummary.totalBillingWeightHundredths)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Package qty
+                </p>
+                <p className="type-value tabular-nums">{confirmSummary.packageQuantity}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Subtotal
+                </p>
+                <p className="type-figure">
+                  {formatDashboardMoney(confirmSummary.vegetableSubtotalMinor)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Pkg rent (+)
+                </p>
+                <p className="type-figure">
+                  {formatDashboardMoney(confirmSummary.packagingRentPreviewMinor)}
+                </p>
+              </div>
+              {confirmSummary.manRentMinor > 0 ? (
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                    Man rent (-)
+                  </p>
+                  <p className="type-figure">{formatDashboardMoney(confirmSummary.manRentMinor)}</p>
+                </div>
+              ) : null}
+            </section>
+            <section className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-bg-surface p-3.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]">
+              <div className="flex items-baseline justify-between border-b border-border pb-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Final total
+                </p>
+                <p className="text-xl font-bold tabular-nums text-text-primary">
+                  {formatDashboardMoney(confirmSummary.finalTotalMinor)}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`${baseId}-received-today`}>Amount received today</Label>
+                <Input
+                  id={`${baseId}-received-today`}
+                  fieldSize="entry"
+                  className="text-right tabular-nums"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  disabled={!canReceive || viewMode !== "confirm" || busy}
+                  value={amountReceivedText}
+                  placeholder="0"
+                  onChange={(event) => {
+                    setAmountReceivedText(event.target.value);
+                    setError(null);
+                  }}
+                />
+                {!canReceive ? (
+                  <p className="text-xs text-muted-foreground">
+                    {MISSING_RECEIVE_CAPABILITY_MESSAGE}
+                  </p>
+                ) : amountReceived && !amountReceived.ok ? (
+                  <p className="text-xs text-destructive">{amountReceived.message}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Blank or 0 finishes the bill unpaid.
+                  </p>
+                )}
+              </div>
+              <div className="flex items-baseline justify-between border-t border-border pt-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Outstanding
+                </p>
+                <p className="text-base font-semibold tabular-nums text-text-primary">
+                  {formatDashboardMoney(outstandingAfterMinor)}
+                </p>
+              </div>
+            </section>
+          </div>
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button
@@ -2402,48 +2675,66 @@ export function BuyerBillPopup({
   }
 
   return (
-    <div className={POPUP_VIEW} aria-label="Buyer bill draft">
+    <div className={`${POPUP_VIEW} relative`} aria-label="Buyer bill draft">
       {isReturnedStockResale ? (
-        <Alert>
-          <AlertTitle>Returned-stock resale</AlertTitle>
-          <AlertDescription>
-            {RESALE_FINALIZE_BLOCKED_UI_MESSAGE}
-            {context.returnLotId
-              ? ` Lot ${context.returnLotId.slice(0, 8)}. Vegetable locked from the lot.`
-              : ""}
-            {context.resaleQuantityHundredths
-              ? ` Qty ${formatReturnKg(context.resaleQuantityHundredths)}.`
-              : ""}
-            {context.resaleUnitPricePerKgMinor
-              ? ` Price ${formatReturnMoney(context.resaleUnitPricePerKgMinor)}/kg.`
-              : ""}{" "}
-            Farmer entitlement remains zero. F10 may save a draft; Finish stays gated.
-          </AlertDescription>
-        </Alert>
+        <BillNotice tone="warning">
+          {RESALE_FINALIZE_BLOCKED_UI_MESSAGE}
+          {context.returnLotId ? ` Lot ${context.returnLotId.slice(0, 8)}.` : ""}
+          {context.resaleQuantityHundredths
+            ? ` Qty ${formatReturnKg(context.resaleQuantityHundredths)}.`
+            : ""}
+          {context.resaleUnitPricePerKgMinor
+            ? ` Price ${formatReturnMoney(context.resaleUnitPricePerKgMinor)}/kg.`
+            : ""}{" "}
+          Farmer entitlement stays zero.
+        </BillNotice>
       ) : null}
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>Draft error</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {conflict ? (
-        <Alert variant="destructive">
-          <AlertTitle>Stale draft</AlertTitle>
-          <AlertDescription>{conflict}</AlertDescription>
-          <div className="mt-2">
-            <Button type="button" variant="outline" onClick={() => void reloadAuthoritative()}>
-              Reload authoritative draft
-            </Button>
-          </div>
-        </Alert>
-      ) : null}
-      {info ? (
-        <Alert>
-          <AlertTitle>Status</AlertTitle>
-          <AlertDescription>{info}</AlertDescription>
-        </Alert>
+      {error || conflict || info ? (
+        <div className="pointer-events-none absolute bottom-14 left-2 right-[13.25rem] z-40 flex flex-col gap-1.5">
+          {error ? (
+            <div className="pointer-events-auto shadow-md">
+              <BillNotice tone="error">{error}</BillNotice>
+            </div>
+          ) : null}
+          {conflict ? (
+            <div className="pointer-events-auto shadow-md">
+              <BillNotice
+                tone="error"
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void reloadAuthoritative()}
+                  >
+                    Reload authoritative draft
+                  </Button>
+                }
+              >
+                {conflict}
+              </BillNotice>
+            </div>
+          ) : null}
+          {info ? (
+            <div className="pointer-events-auto shadow-md">
+              <BillNotice
+                tone="info"
+                action={
+                  <button
+                    type="button"
+                    className="rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-neutral-bg hover:text-text-primary"
+                    aria-label="Dismiss status"
+                    onClick={() => setInfo(null)}
+                  >
+                    ×
+                  </button>
+                }
+              >
+                {info}
+              </BillNotice>
+            </div>
+          ) : null}
+        </div>
       ) : null}
       <Dialog
         open={dropEntryConfirm && entryDirty}
@@ -2542,40 +2833,276 @@ export function BuyerBillPopup({
         </DialogContent>
       </Dialog>
 
-      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_14rem]`}>
-        <div className={POPUP_COLUMN}>
-          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-            <section className="min-w-0 flex-1 space-y-2" aria-label="Buyer selection">
-              {buyer ? (
-                <div className="rounded-md border border-accent-primary/30 bg-bg-selected px-3 py-2 text-sm">
-                  Buyer: <strong>{buyer.shortCode}</strong> — {buyer.displayName}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="ml-2"
-                    disabled={mutationsBlocked || lines.length > 0}
-                    onClick={() => {
-                      setBuyer(null);
-                      setHistory([]);
-                      setDirty(true);
-                      setFocusTarget("buyer");
-                    }}
-                  >
-                    Change
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="ml-2"
-                    disabled={mutationsBlocked || busy}
-                    onClick={() => void shiftBuyer()}
-                  >
-                    Shift
-                  </Button>
+      <Dialog
+        open={billsFinderOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBillsFinderOpen(false);
+          }
+        }}
+      >
+        <DialogContent
+          className="w-[34rem] max-w-[92vw]"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setBillsFinderOpen(false);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Find buyer bills & drafts</DialogTitle>
+            <DialogDescription>
+              Filter open drafts and finalized bills by date and buyer. New bills always start on
+              Today ({context.workingDate || "working date"}).
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
+                  isFilteringOtherDate
+                    ? "border-state-info/50 bg-state-info-bg/40"
+                    : "border-border",
+                )}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 w-6 p-0"
+                  aria-label="Previous day in finder"
+                  disabled={busy || loading || !activeDateFilter}
+                  onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, -1))}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+                <Input
+                  type="date"
+                  aria-label="Finder date"
+                  className={cn(
+                    "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
+                    isFilteringOtherDate && "font-semibold text-state-info",
+                  )}
+                  value={activeDateFilter}
+                  disabled={busy || loading}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    setBillDateFilter(nextDate || context.workingDate || "");
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 w-6 p-0"
+                  aria-label="Next day in finder"
+                  disabled={busy || loading || !canStepNextDate}
+                  onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, 1))}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
+                disabled={busy || loading || !isFilteringOtherDate || !context.workingDate}
+                onClick={() => setBillDateFilter(context.workingDate ?? "")}
+              >
+                Today
+              </Button>
+            </div>
+
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                type="text"
+                aria-label="Filter bills by buyer or reference"
+                placeholder="Filter by buyer name, code, or bill ref…"
+                className="h-8 pl-8 pr-8 text-xs"
+                value={billsFinderQuery}
+                onChange={(event) => setBillsFinderQuery(event.target.value)}
+              />
+              {billsFinderQuery.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label="Clear bill filter"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-text-primary"
+                  onClick={() => setBillsFinderQuery("")}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 rounded-md border border-border bg-state-neutral-bg/60 p-0.5 text-xs tabular-nums">
+              <button
+                type="button"
+                className={cn(
+                  "rounded-sm px-2.5 py-1 font-medium transition-colors",
+                  billsFinderTab === "drafts"
+                    ? "bg-bg-surface text-text-primary shadow-xs"
+                    : "text-muted-foreground hover:text-text-primary",
+                )}
+                onClick={() => setBillsFinderTab("drafts")}
+              >
+                Open drafts ({filteredFinderDrafts.length})
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "rounded-sm px-2.5 py-1 font-medium transition-colors",
+                  billsFinderTab === "bills"
+                    ? "bg-bg-surface text-text-primary shadow-xs"
+                    : "text-muted-foreground hover:text-text-primary",
+                )}
+                onClick={() => setBillsFinderTab("bills")}
+              >
+                Finalized bills ({filteredFinderBills.length})
+              </button>
+            </div>
+
+            <div className="h-72 overflow-y-auto rounded-md border border-border bg-bg-base/40">
+              {billsFinderTab === "drafts" ? (
+                filteredFinderDrafts.length === 0 ? (
+                  <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                    {billsFinderQuery.trim().length > 0
+                      ? "No matching open drafts."
+                      : `No open drafts on ${activeDateFilter || "this date"}.`}
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-border">
+                    {filteredFinderDrafts.map((draft) => (
+                      <li key={draft.id}>
+                        <button
+                          type="button"
+                          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-bg-selected"
+                          disabled={busy || loading}
+                          onClick={() => void openRecentDraftById(draft.id)}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
+                              {draft.draftReference ?? draft.id.slice(0, 8)}
+                            </span>
+                            <span className="truncate font-medium text-text-primary">
+                              {draft.traderDisplayName}
+                            </span>
+                          </div>
+                          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                            {draft.lineCount} {draft.lineCount === 1 ? "line" : "lines"}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : dateFinalizedBillsLoading ? (
+                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                  Loading finalized bills…
                 </div>
-              ) : canManageParties ? (
-                <div className="space-y-2">
+              ) : filteredFinderBills.length === 0 ? (
+                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                  {billsFinderQuery.trim().length > 0
+                    ? "No matching finalized bills."
+                    : `No finalized bills on ${activeDateFilter || "this date"}.`}
+                </div>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {filteredFinderBills.map((bill) => (
+                    <li key={bill.id}>
+                      <button
+                        type="button"
+                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs tabular-nums transition-colors hover:bg-bg-selected"
+                        disabled={busy || loading}
+                        onClick={() => void openFinalizedBillById(bill.id)}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
+                            {bill.billNumber}
+                          </span>
+                          <span className="truncate font-medium text-text-primary">
+                            {bill.traderDisplayName ?? bill.businessDate}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            {bill.paymentStatus === "fully_paid"
+                              ? "Paid"
+                              : bill.paymentStatus === "partially_paid"
+                                ? "Partial"
+                                : bill.paymentStatus === "unpaid"
+                                  ? "Unpaid"
+                                  : bill.paymentStatus}
+                          </span>
+                          <span className="font-semibold text-text-primary">
+                            {formatDashboardMoney(bill.totalAmountMinor)}
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_12.5rem]`}>
+        <div className={`${POPUP_COLUMN} gap-2`}>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--bg-navigation)] bg-bg-surface px-3 py-1.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]">
+            <section className="min-w-0" aria-label="Buyer selection">
+              <div className="grid grid-cols-[18.5rem_minmax(0,1fr)] items-end gap-2">
+                {buyer ? (
+                  <div className="min-w-0 space-y-1">
+                    <Label>Buyer short code</Label>
+                    <div className="flex h-8 min-w-0 items-center justify-between gap-2 rounded-sm border border-input bg-bg-surface pl-2 pr-1 text-sm">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="shrink-0 rounded-sm bg-bg-selected px-1.5 py-0.5 font-mono text-xs font-semibold text-text-primary">
+                          {buyer.shortCode}
+                        </span>
+                        {buyer.displayName.trim().toLowerCase() !==
+                        buyer.shortCode.trim().toLowerCase() ? (
+                          <span className="truncate font-medium text-text-primary">
+                            {buyer.displayName}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          className="inline-flex h-6 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
+                          disabled={mutationsBlocked || lines.length > 0}
+                          onClick={() => {
+                            setBuyer(null);
+                            setHistory([]);
+                            setDirty(true);
+                            setFocusTarget("buyer");
+                          }}
+                        >
+                          Change
+                        </button>
+                        <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+                        <button
+                          type="button"
+                          className="inline-flex h-6 items-center rounded-sm border border-border bg-state-neutral-bg px-2 text-[11px] font-semibold text-text-primary transition-colors hover:bg-bg-selected disabled:pointer-events-none disabled:opacity-40"
+                          disabled={mutationsBlocked || busy}
+                          onClick={() => void shiftBuyer()}
+                        >
+                          Shift
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : canManageParties ? (
                   <PartyIdentitySelector
+                    compact
                     kind="buyer"
                     client={identityClient("buyer")}
                     inputRef={buyerInputRef}
@@ -2624,7 +3151,27 @@ export function BuyerBillPopup({
                       }, 0);
                     }}
                   />
-                  {recentDrafts.length > 0 ? (
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Party registration capability is required to select a buyer.
+                  </p>
+                )}
+
+                <div className="flex h-8 min-w-0 items-center">
+                  {buyer ? (
+                    buyerDraftOnFilterDate ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        className="h-8 max-w-full truncate border-state-info/40 bg-state-info-bg/40 px-2.5 text-xs text-state-info hover:bg-state-info-bg"
+                        disabled={busy || loading}
+                        onClick={() => void openRecentDraftById(buyerDraftOnFilterDate.id)}
+                      >
+                        Open {buyerDraftOnFilterDate.draftReference ?? "draft"}
+                      </Button>
+                    ) : null
+                  ) : recentDrafts.length > 0 ? (
                     (() => {
                       const activeDraft =
                         selectedRecentDraftIndex !== null
@@ -2632,10 +3179,10 @@ export function BuyerBillPopup({
                           : null;
                       return (
                         <div
-                          className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                          className={`flex h-8 w-full max-w-[15rem] items-center justify-between gap-1.5 rounded-md border px-2 text-xs ${
                             activeDraft
                               ? "border-accent-primary/40 bg-bg-selected text-text-primary"
-                              : "border-border bg-bg-secondary/40 text-muted-foreground"
+                              : "border-border bg-state-neutral-bg/60 text-muted-foreground"
                           }`}
                           aria-label="Recent open drafts"
                           data-testid="buyer-recent-drafts"
@@ -2643,7 +3190,7 @@ export function BuyerBillPopup({
                           {activeDraft && selectedRecentDraftIndex !== null ? (
                             <button
                               type="button"
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                               disabled={busy || loading}
                               onClick={() => void openRecentDraftById(activeDraft.id)}
                             >
@@ -2654,18 +3201,21 @@ export function BuyerBillPopup({
                                 {activeDraft.draftReference ?? activeDraft.id.slice(0, 8)} ·{" "}
                                 {activeDraft.traderDisplayName}
                               </span>
-                              <span className="shrink-0 text-muted-foreground tabular-nums">
-                                ({activeDraft.lineCount}{" "}
-                                {activeDraft.lineCount === 1 ? "line" : "lines"})
-                              </span>
                             </button>
                           ) : (
-                            <span className="truncate">Open drafts ({recentDrafts.length})</span>
+                            <button
+                              type="button"
+                              className="truncate text-left font-medium hover:text-text-primary"
+                              disabled={busy || loading}
+                              onClick={() => {
+                                setBillsFinderTab("drafts");
+                                setBillsFinderOpen(true);
+                              }}
+                            >
+                              Open drafts ({recentDrafts.length})
+                            </button>
                           )}
-                          <div className="flex shrink-0 items-center gap-1">
-                            <span className="hidden text-[11px] text-muted-foreground sm:inline">
-                              {activeDraft ? "Enter to load" : "Arrows browse"}
-                            </span>
+                          <div className="flex shrink-0 items-center gap-0.5">
                             <Button
                               type="button"
                               variant="ghost"
@@ -2704,97 +3254,150 @@ export function BuyerBillPopup({
                     })()
                   ) : isFilteringOtherDate ? (
                     <div
-                      className="rounded-md border border-border bg-bg-secondary/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+                      className="flex h-8 w-full max-w-[15rem] items-center truncate rounded-md border border-border bg-state-neutral-bg/60 px-2.5 text-xs text-muted-foreground"
                       data-testid="buyer-recent-drafts-empty"
                     >
                       No open drafts for {activeDateFilter}.
                     </div>
                   ) : null}
                 </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  Party registration capability is required to select a buyer.
-                </p>
-              )}
+              </div>
             </section>
             <header
-              className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 pt-1.5"
+              className="flex shrink-0 items-center gap-1.5 border-l border-border pl-3"
               aria-label="Draft details"
             >
-              <p className="type-meta">
-                Draft reference{" "}
-                <span className="font-mono font-medium text-text-primary">{draftReference}</span>
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Label htmlFor={`${baseId}-date-filter`} className="type-meta font-normal">
+              <span
+                className="inline-flex h-8 w-[6.75rem] shrink-0 items-center justify-center truncate rounded-sm border border-border bg-state-neutral-bg px-2 font-mono text-xs font-semibold text-text-primary"
+                title={draftReference}
+              >
+                {draftReference}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Label htmlFor={`${baseId}-date-filter`} className="sr-only">
                   Date
                 </Label>
-                <Input
-                  id={`${baseId}-date-filter`}
-                  type="date"
-                  aria-label="Filter date"
-                  className="h-7 w-auto px-2 text-xs tabular-nums"
-                  value={activeDateFilter}
-                  disabled={busy || loading}
-                  onChange={(event) => {
-                    const nextDate = event.target.value;
-                    setBillDateFilter(nextDate || context.workingDate || "");
-                  }}
-                />
-                {isFilteringOtherDate && context.workingDate ? (
+                <div
+                  className={cn(
+                    "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
+                    isFilteringOtherDate
+                      ? "border-state-info/50 bg-state-info-bg/40"
+                      : "border-border",
+                  )}
+                >
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="xs"
-                    disabled={busy || loading}
-                    onClick={() => setBillDateFilter(context.workingDate ?? "")}
+                    className="h-6 w-6 p-0"
+                    aria-label="Previous day"
+                    disabled={busy || loading || !activeDateFilter}
+                    onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, -1))}
                   >
-                    Today
+                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
-                ) : null}
+                  <Input
+                    id={`${baseId}-date-filter`}
+                    type="date"
+                    aria-label="Filter date"
+                    className={cn(
+                      "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
+                      isFilteringOtherDate && "font-semibold text-state-info",
+                    )}
+                    value={activeDateFilter}
+                    disabled={busy || loading}
+                    onChange={(event) => {
+                      const nextDate = event.target.value;
+                      setBillDateFilter(nextDate || context.workingDate || "");
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 w-6 p-0"
+                    aria-label="Next day"
+                    disabled={busy || loading || !canStepNextDate}
+                    onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, 1))}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
+                  disabled={busy || loading || !isFilteringOtherDate || !context.workingDate}
+                  onClick={() => setBillDateFilter(context.workingDate ?? "")}
+                >
+                  Today
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8 w-[4.75rem] shrink-0 justify-center gap-1 px-1.5"
+                  aria-label="Find bills and drafts"
+                  disabled={busy || loading}
+                  onClick={() => {
+                    setBillsFinderQuery(buyer?.shortCode ?? "");
+                    setBillsFinderTab("drafts");
+                    setBillsFinderOpen(true);
+                  }}
+                >
+                  <FileText
+                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span>Bills</span>
+                  <span className="rounded-sm bg-state-neutral-bg px-1 font-mono text-[10px] font-semibold tabular-nums text-text-primary">
+                    {recentDrafts.length}
+                  </span>
+                </Button>
               </div>
-              {isFilteringOtherDate && context.workingDate ? (
-                <p className="type-meta text-muted-foreground">
-                  Bill date{" "}
-                  <span className="font-medium text-text-primary tabular-nums">
-                    {businessDate ?? context.workingDate}
-                  </span>{" "}
-                  · New bills use Today ({context.workingDate})
-                </p>
-              ) : null}
-              <p className="type-meta">
-                Revision{" "}
-                <span className="font-medium text-text-primary tabular-nums">
-                  {revision ?? "—"}
-                </span>
-              </p>
             </header>
           </div>
 
           <section
-            className="space-y-2.5 rounded-lg border border-border p-3"
+            className="space-y-1.5 rounded-lg border border-border bg-bg-surface p-2 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
             aria-label="Line entry"
           >
-            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3">
+            <div className="grid grid-cols-3 items-end gap-2">
               {farmer ? (
-                <div className="rounded-md border border-accent-primary/30 bg-bg-selected px-3 py-2 text-sm">
-                  Farmer: <strong>{farmer.shortCode}</strong> — {farmer.displayName}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="ml-2"
-                    disabled={mutationsBlocked}
-                    onClick={() => {
-                      setFarmer(null);
-                      markEntryDirty();
-                      setFocusTarget("farmer");
-                    }}
-                  >
-                    Change
-                  </Button>
+                <div className="space-y-1">
+                  <Label>
+                    Farmer short code<span className="sr-only">Farmer:</span>
+                  </Label>
+                  <div className="flex h-8 min-w-0 items-center justify-between gap-2 rounded-sm border border-input bg-bg-surface pl-2 pr-1 text-sm">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded-sm bg-bg-selected px-1.5 py-0.5 font-mono text-xs font-semibold text-text-primary">
+                        {farmer.shortCode}
+                      </span>
+                      {farmer.displayName.trim().toLowerCase() !==
+                      farmer.shortCode.trim().toLowerCase() ? (
+                        <span className="truncate font-medium text-text-primary">
+                          {farmer.displayName}
+                        </span>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="inline-flex h-6 shrink-0 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
+                      disabled={mutationsBlocked}
+                      onClick={() => {
+                        setFarmer(null);
+                        markEntryDirty();
+                        setFocusTarget("farmer");
+                      }}
+                    >
+                      Change
+                    </button>
+                  </div>
                 </div>
               ) : canManageParties ? (
                 <PartyIdentitySelector
+                  compact
                   key={`farmer-seed-${farmerSeedKey}`}
                   kind="farmer"
                   client={identityClient("farmer")}
@@ -2811,12 +3414,13 @@ export function BuyerBillPopup({
                   }}
                 />
               ) : (
-                <p className="text-sm">Farmer selection unavailable.</p>
+                <p className="text-sm text-muted-foreground">Farmer selection unavailable.</p>
               )}
               <ReferenceCombobox
                 id={`${baseId}-vegetable`}
                 label="Vegetable"
                 value={vegetable}
+                hideSelectedHint
                 disabled={mutationsBlocked || !buyer}
                 inputRef={vegetableInputRef}
                 options={allActiveVegetables ?? []}
@@ -2844,6 +3448,7 @@ export function BuyerBillPopup({
                 id={`${baseId}-package`}
                 label="Package"
                 value={packageType}
+                hideSelectedHint
                 disabled={mutationsBlocked || !vegetable}
                 inputRef={packageInputRef}
                 options={eligiblePackagesForVegetable}
@@ -2865,49 +3470,14 @@ export function BuyerBillPopup({
                   }
                 }}
               />
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button
-                  type="button"
-                  disabled={mutationsBlocked || busy}
-                  onClick={() => void acceptLine()}
-                >
-                  {editingLineId ? "Update line" : "Add line"}
-                </Button>
-                {editingLineId ? (
-                  <Button type="button" variant="outline" onClick={() => clearLineEntry(true)}>
-                    Cancel edit
-                  </Button>
-                ) : null}
-              </div>
             </div>
-            {packageRulesLoadError ||
-            packagesWithRulesLabel ||
-            (vegetable && rulesReadyForVegetable && activeRulesForVegetable.length === 0) ||
-            activeRule ? (
-              <div className="space-y-0.5 text-xs text-muted-foreground">
-                {packageRulesLoadError ? <p>{packageRulesLoadError}</p> : null}
-                {packagesWithRulesLabel ? (
-                  <p data-testid="packages-with-rules-hint">{packagesWithRulesLabel}</p>
-                ) : vegetable && rulesReadyForVegetable && activeRulesForVegetable.length === 0 ? (
-                  <p data-testid="packages-with-rules-hint">
-                    {noPackagingRulesForVegetableMessage(vegetable.shortCode)}
-                  </p>
-                ) : null}
-                {activeRule ? (
-                  <p data-testid="configured-packaging-rule">
-                    Deduction/package: {formatWeightMajor(activeRule.deductionWeightHundredths)} kg
-                    {" · "}
-                    Rent/package: {formatDashboardMoney(activeRule.rentPerPackageMinor)}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-            <div className="grid grid-cols-4 items-end gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_9.5rem] items-end gap-2">
               <div className="space-y-1">
                 <Label htmlFor={`${baseId}-gross`}>Gross kg</Label>
                 <Input
                   id={`${baseId}-gross`}
                   fieldSize="entry"
+                  className="text-right tabular-nums"
                   ref={grossRef}
                   inputMode="decimal"
                   autoComplete="off"
@@ -2954,6 +3524,7 @@ export function BuyerBillPopup({
                 <Input
                   id={`${baseId}-price`}
                   fieldSize="entry"
+                  className="text-right tabular-nums"
                   ref={priceRef}
                   inputMode="decimal"
                   autoComplete="off"
@@ -3005,6 +3576,7 @@ export function BuyerBillPopup({
                 <Input
                   id={`${baseId}-qty`}
                   fieldSize="entry"
+                  className="text-right tabular-nums"
                   ref={quantityRef}
                   inputMode="numeric"
                   autoComplete="off"
@@ -3051,6 +3623,7 @@ export function BuyerBillPopup({
                 <Input
                   id={`${baseId}-man-rent`}
                   fieldSize="entry"
+                  className="text-right tabular-nums"
                   ref={manRentRef}
                   inputMode="decimal"
                   autoComplete="off"
@@ -3082,25 +3655,110 @@ export function BuyerBillPopup({
                   }}
                 />
               </div>
+              <div className="flex items-center justify-end gap-1.5">
+                <Button
+                  type="button"
+                  className="h-9 flex-1"
+                  disabled={mutationsBlocked || busy}
+                  onClick={() => void acceptLine()}
+                >
+                  {editingLineId ? "Update line" : "Add line"}
+                </Button>
+                {editingLineId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="h-9 shrink-0 px-2"
+                    onClick={() => clearLineEntry(true)}
+                  >
+                    Cancel
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            <div
+              className="grid grid-cols-5 divide-x divide-border rounded-md border border-border bg-state-neutral-bg/60 text-xs tabular-nums"
+              aria-label="Line summary"
+              data-testid="buyer-line-summary"
+            >
+              <div
+                className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1"
+                data-testid={activeRule ? "configured-packaging-rule" : undefined}
+              >
+                <span className="shrink-0 text-muted-foreground">Deduction</span>
+                <span className="truncate font-medium text-text-primary">
+                  {activeRule
+                    ? `${formatWeightMajor(activeRule.deductionWeightHundredths)} kg`
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1">
+                <span className="shrink-0 text-muted-foreground">Rent</span>
+                <span className="truncate font-medium text-text-primary">
+                  {activeRule ? formatDashboardMoney(activeRule.rentPerPackageMinor) : "—"}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1">
+                <span className="shrink-0 text-muted-foreground">Commission</span>
+                <span className="truncate font-medium text-text-primary">
+                  {liveLinePreview?.commissionMinor != null
+                    ? formatDashboardMoney(liveLinePreview.commissionMinor)
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1">
+                <span className="shrink-0 text-muted-foreground">Net</span>
+                <span className="truncate font-medium text-text-primary">
+                  {liveLinePreview
+                    ? `${formatWeightMajor(liveLinePreview.netWeightHundredths)} kg`
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1">
+                <span className="shrink-0 text-muted-foreground">Line total</span>
+                <span className="truncate font-semibold text-text-primary">
+                  {liveLinePreview
+                    ? formatDashboardMoney(liveLinePreview.buyerLineTotalMinor)
+                    : "—"}
+                </span>
+              </div>
             </div>
           </section>
 
-          <section aria-label="Draft lines" className="flex min-h-32 flex-1 flex-col">
+          <section aria-label="Draft lines" className="flex min-h-40 flex-1 flex-col">
             <TableContainer fill>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Farmer</TableHead>
-                    <TableHead>Vegetable</TableHead>
-                    <TableHead>Pkg</TableHead>
-                    <TableHead className="text-right">Gross</TableHead>
-                    <TableHead className="text-right">Net</TableHead>
-                    <TableHead className="text-right">Price</TableHead>
-                    <TableHead className="text-right">Qty</TableHead>
-                    <TableHead className="text-right">Rent</TableHead>
-                    <TableHead className="text-right">Man rent</TableHead>
-                    <TableHead className="text-right">Total</TableHead>
-                    <TableHead className="w-10 text-right">
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Farmer
+                    </TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Vegetable
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Gross
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Net
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Price
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Qty
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      PKG rent
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Man rent
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Total
+                    </TableHead>
+                    <TableHead className="w-16 text-right">
                       <span className="sr-only">Actions</span>
                     </TableHead>
                   </TableRow>
@@ -3114,31 +3772,39 @@ export function BuyerBillPopup({
                       }
                     };
                     const cellClickClass = !mutationsBlocked ? "cursor-pointer" : undefined;
+                    const isSelected = selectedLineId === line.lineId;
                     return (
                       <TableRow
                         key={line.lineId}
                         tabIndex={0}
-                        data-selected={selectedLineId === line.lineId}
-                        className={selectedLineId === line.lineId ? "bg-bg-selected" : undefined}
+                        data-selected={isSelected}
+                        className={
+                          isSelected
+                            ? "bg-bg-selected shadow-[inset_3px_0_0_var(--accent-primary)]"
+                            : undefined
+                        }
                         onClick={() => setSelectedLineId(line.lineId)}
                       >
                         <TableCell
                           className={cellClickClass}
                           onDoubleClick={() => editColumn("farmer")}
                         >
-                          {line.farmerShortCode}
+                          <span className="inline-flex items-center rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                            {line.farmerShortCode}
+                          </span>
                         </TableCell>
                         <TableCell
                           className={cellClickClass}
                           onDoubleClick={() => editColumn("vegetable")}
                         >
-                          {line.vegetableShortCode}
-                        </TableCell>
-                        <TableCell
-                          className={cellClickClass}
-                          onDoubleClick={() => editColumn("package")}
-                        >
-                          {line.packageTypeShortCode}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                              {line.vegetableShortCode}
+                            </span>
+                            <span className="font-medium text-text-primary">
+                              {line.vegetableDisplayName}
+                            </span>
+                          </span>
                         </TableCell>
                         <TableCell
                           className={`text-right tabular-nums ${cellClickClass ?? ""}`}
@@ -3177,30 +3843,50 @@ export function BuyerBillPopup({
                           {formatDashboardMoney(line.manRentMinor)}
                         </TableCell>
                         <TableCell
-                          className={`type-figure text-right ${cellClickClass ?? ""}`}
+                          className={`text-right font-semibold tabular-nums text-text-primary ${cellClickClass ?? ""}`}
                           onDoubleClick={() => editColumn("gross")}
                         >
                           {formatDashboardMoney(line.buyerLineTotalMinor)}
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="h-6 w-6 p-0 text-muted-foreground hover:text-state-error"
-                            aria-label={`Delete line ${line.vegetableShortCode}`}
-                            title="Delete line"
-                            disabled={mutationsBlocked || busy}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              requestDeleteLine(line);
-                            }}
-                            onDoubleClick={(event) => {
-                              event.stopPropagation();
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-0.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 w-6 p-0 text-muted-foreground hover:text-text-primary"
+                              aria-label={`Edit line ${line.vegetableShortCode}`}
+                              title="Edit line"
+                              disabled={mutationsBlocked || busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                loadLineIntoEntry(line);
+                              }}
+                              onDoubleClick={(event) => {
+                                event.stopPropagation();
+                              }}
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 w-6 p-0 text-muted-foreground hover:text-state-error"
+                              aria-label={`Delete line ${line.vegetableShortCode}`}
+                              title="Delete line"
+                              disabled={mutationsBlocked || busy}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                requestDeleteLine(line);
+                              }}
+                              onDoubleClick={(event) => {
+                                event.stopPropagation();
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     );
@@ -3208,7 +3894,7 @@ export function BuyerBillPopup({
                 </TableBody>
               </Table>
               {lines.length === 0 ? (
-                <p className="px-3 py-3 text-sm text-muted-foreground">
+                <p className="px-3 py-6 text-center text-sm text-muted-foreground">
                   No accepted draft lines yet.
                 </p>
               ) : null}
@@ -3216,156 +3902,228 @@ export function BuyerBillPopup({
           </section>
 
           <section
-            className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] items-end gap-3 rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-stretch overflow-hidden rounded-lg border border-border bg-bg-surface text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
             aria-label="Draft summary"
           >
-            <div>
-              <p className="type-label">Vegetable subtotal</p>
-              <p className="type-figure">{formatDashboardMoney(summary.vegetableSubtotalMinor)}</p>
-            </div>
-            <div>
-              <p className="type-label">Bags</p>
-              <p className="type-value">{summary.packageCount}</p>
-            </div>
-            <div>
-              <p className="type-label">Man rent (-)</p>
-              <p className="type-figure">{formatDashboardMoney(summary.manRentMinor)}</p>
-            </div>
-            <div>
-              <p className="type-label">Packaging rent (+)</p>
-              <p className="type-figure">{formatDashboardMoney(summary.packagingRentMinor)}</p>
-            </div>
-            <div>
-              <p className="type-label">Buyer total</p>
-              <p className="type-total">{formatDashboardMoney(summary.netBuyerTotalMinor)}</p>
-            </div>
-            {adrPreview?.totalTraderPaysMinor != null ? (
-              <div>
-                <p className="type-label">ADR 0003 trader pays preview</p>
-                <p className="type-total">
-                  {formatDashboardMoney(adrPreview.totalTraderPaysMinor)}
+            <div className="grid grid-cols-4 divide-x divide-border">
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Items · Bags
+                </p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                  {lines.length} {lines.length === 1 ? "line" : "lines"} · {summary.packageCount}{" "}
+                  {summary.packageCount === 1 ? "bag" : "bags"}
                 </p>
               </div>
-            ) : null}
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Subtotal
+                </p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                  {formatDashboardMoney(summary.vegetableSubtotalMinor)}
+                </p>
+              </div>
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  PKG rent (+)
+                </p>
+                <p
+                  className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                    summary.packagingRentMinor > 0 ? "text-text-primary" : "text-muted-foreground"
+                  }`}
+                >
+                  {formatDashboardMoney(summary.packagingRentMinor)}
+                </p>
+              </div>
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Man rent (-)
+                </p>
+                <p
+                  className={`mt-0.5 text-sm font-semibold tabular-nums ${
+                    summary.manRentMinor > 0 ? "text-text-primary" : "text-muted-foreground"
+                  }`}
+                >
+                  {formatDashboardMoney(summary.manRentMinor)}
+                </p>
+              </div>
+            </div>
+            <div className="flex min-w-[12.5rem] flex-col justify-center border-l border-border bg-[color-mix(in_srgb,var(--bg-navigation)_6%,var(--bg-surface))] px-4 py-2 text-right">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                Buyer total
+              </p>
+              <p className="mt-0.5 text-2xl font-bold leading-tight tabular-nums text-text-primary">
+                {formatDashboardMoney(summary.netBuyerTotalMinor)}
+              </p>
+            </div>
           </section>
         </div>
 
-        <div className={POPUP_COLUMN}>
-          <aside className="space-y-2" aria-label="Buyer bill actions">
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              disabled={!selectedLineId || mutationsBlocked || busy}
-              onClick={() => removeSelectedLine()}
-            >
-              Delete line
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              disabled={mutationsBlocked || busy}
-              onClick={() => {
-                if (selectedLineId) {
-                  const line = lines.find((item) => item.lineId === selectedLineId);
-                  if (line) {
-                    loadLineIntoEntry(line);
+        <div className={`${POPUP_COLUMN} gap-2`}>
+          <aside
+            className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+            aria-label="Buyer bill actions"
+          >
+            <div className="space-y-1.5">
+              <Button
+                type="button"
+                className="w-full"
+                disabled={!finishEnabled}
+                onClick={() => void beginFinalizeReview("finish")}
+              >
+                Finish
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-full"
+                disabled={!finishEnabled || !canPrint}
+                onClick={() => void beginFinalizeReview("finish_and_print")}
+              >
+                Finish + Print
+              </Button>
+            </div>
+
+            <div className="space-y-1.5 border-t border-border pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={mutationsBlocked || busy}
+                onClick={() => void saveDraft()}
+              >
+                Save draft
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={busy || loading || (mutationsBlocked && closeAction === "save_and_close")}
+                onClick={() => void saveAndClose()}
+              >
+                Back / F10 save & close
+              </Button>
+            </div>
+
+            <div className="space-y-1.5 border-t border-border pt-2">
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full justify-start"
+                disabled={!selectedLineId || mutationsBlocked || busy}
+                onClick={() => {
+                  if (selectedLineId) {
+                    const line = lines.find((item) => item.lineId === selectedLineId);
+                    if (line) {
+                      loadLineIntoEntry(line);
+                    }
                   }
-                }
-              }}
-            >
-              Edit line
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="w-full"
-              disabled={mutationsBlocked || busy}
-              onClick={() => setDiscardConfirm(true)}
-            >
-              Discard draft
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              className="w-full"
-              disabled={mutationsBlocked || busy}
-              onClick={() => void saveDraft()}
-            >
-              Save draft
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              className="w-full"
-              disabled={busy || loading || (mutationsBlocked && closeAction === "save_and_close")}
-              onClick={() => void saveAndClose()}
-            >
-              Back / F10 save & close
-            </Button>
-            <Button
-              type="button"
-              className="w-full"
-              disabled={!finishEnabled}
-              onClick={() => void beginFinalizeReview("finish")}
-            >
-              Finish
-            </Button>
-            <Button
-              type="button"
-              className="w-full"
-              disabled={!finishEnabled || !canPrint}
-              onClick={() => void beginFinalizeReview("finish_and_print")}
-            >
-              Finish + Print
-            </Button>
+                }}
+              >
+                Edit line
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full justify-start"
+                disabled={!selectedLineId || mutationsBlocked || busy}
+                onClick={() => removeSelectedLine()}
+              >
+                Delete line
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full justify-start text-state-error hover:bg-state-error-bg hover:text-state-error"
+                disabled={mutationsBlocked || busy}
+                onClick={() => setDiscardConfirm(true)}
+              >
+                Discard draft
+              </Button>
+            </div>
           </aside>
-          <ScrollPanel framed={false} className="space-y-3 border-t border-border pt-3">
+
+          <ScrollPanel
+            framed={false}
+            className="rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+          >
             <section className="space-y-2" aria-label="Buyer purchase history">
-              <h3 className="type-card-title">Purchase history (read-only)</h3>
+              <div className="flex items-center justify-between gap-1">
+                <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                  Purchase history
+                </h3>
+                <div
+                  className="inline-flex items-center rounded-sm border border-border bg-state-neutral-bg/70 p-0.5 text-[10px]"
+                  role="group"
+                  aria-label="Purchase history date scope"
+                >
+                  <button
+                    type="button"
+                    className={cn(
+                      "rounded-xs px-1.5 py-0.5 font-medium transition-colors",
+                      historyScope === "date"
+                        ? "bg-bg-surface text-text-primary shadow-xs"
+                        : "text-muted-foreground hover:text-text-primary",
+                    )}
+                    onClick={() => setHistoryScope("date")}
+                  >
+                    Date
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(
+                      "rounded-xs px-1.5 py-0.5 font-medium transition-colors",
+                      historyScope === "all"
+                        ? "bg-bg-surface text-text-primary shadow-xs"
+                        : "text-muted-foreground hover:text-text-primary",
+                    )}
+                    onClick={() => setHistoryScope("all")}
+                  >
+                    All
+                  </button>
+                </div>
+              </div>
               {history.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  {activeDateFilter
+                <p className="text-xs text-muted-foreground">
+                  {historyScope === "date" && activeDateFilter
                     ? `No buyer bills on ${activeDateFilter}.`
-                    : "No prior trader bills loaded."}
+                    : "No prior buyer bills."}
                 </p>
               ) : (
-                <ul className="space-y-1 text-sm">
+                <ul className="space-y-1.5 text-xs">
                   {history.map((bill) => (
-                    <li
-                      key={bill.id}
-                      className="rounded-md border border-border px-2.5 py-1.5 tabular-nums"
-                    >
-                      {bill.billNumber} · {bill.businessDate} ·{" "}
-                      {formatDashboardMoney(bill.totalAmountMinor)} · {bill.paymentStatus}
+                    <li key={bill.id}>
+                      <button
+                        type="button"
+                        className="w-full rounded-md border border-border bg-bg-base/60 px-2 py-1.5 text-left tabular-nums transition-colors hover:border-accent-primary/40 hover:bg-bg-selected/70 disabled:pointer-events-none disabled:opacity-50"
+                        disabled={busy || loading}
+                        onClick={() => void openFinalizedBillById(bill.id)}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono font-semibold text-text-primary">
+                            {bill.billNumber}
+                          </span>
+                          <span className="font-semibold text-text-primary">
+                            {formatDashboardMoney(bill.totalAmountMinor)}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                          <span>{bill.businessDate}</span>
+                          <span>
+                            {bill.paymentStatus === "fully_paid"
+                              ? "Paid"
+                              : bill.paymentStatus === "partially_paid"
+                                ? "Partial"
+                                : bill.paymentStatus === "unpaid"
+                                  ? "Unpaid"
+                                  : bill.paymentStatus}
+                          </span>
+                        </div>
+                      </button>
                     </li>
                   ))}
                 </ul>
               )}
-            </section>
-
-            <section
-              className="space-y-2 rounded-md border border-dashed border-border p-3"
-              aria-label="Bill to bill foundation"
-            >
-              <h3 className="type-card-title">Bill-to-Bill</h3>
-              <p className="text-sm text-muted-foreground">
-                Finalize first. Receipt, Bill-to-Bill allocation, and credit application open from
-                the posted bill view (Layout A). Finalize posts Received Now = Rs.0; settle money in
-                a separate recoverable operation.
-              </p>
-              <div className="flex flex-col gap-2">
-                <Button type="button" disabled>
-                  Allocate previous bills
-                </Button>
-                <Button type="button" disabled>
-                  Receive payment
-                </Button>
-                <Button type="button" disabled>
-                  Apply credit
-                </Button>
-              </div>
             </section>
           </ScrollPanel>
         </div>

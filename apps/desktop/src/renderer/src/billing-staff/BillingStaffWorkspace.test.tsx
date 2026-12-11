@@ -938,7 +938,7 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     expect(screen.getByRole("option", { name: /TV19.*Tomato/ })).toBeTruthy();
     await user.keyboard("+");
     await waitFor(() => {
-      expect(screen.getByText(/Selected: TV19/)).toBeTruthy();
+      expect((screen.getByLabelText("Vegetable") as HTMLInputElement).value).toContain("TV19");
       expect(screen.getByLabelText("Gross kg")).toHaveFocus();
     });
     expect(screen.queryByRole("button", { name: /Recall vegetable/i })).toBeNull();
@@ -960,11 +960,11 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     const row = draftLinesSection.querySelector("tbody tr") as HTMLTableRowElement;
     const cells = row.querySelectorAll("td");
 
-    // Cell index 5 is Price: single click selects only, double click enters edit mode.
-    await user.click(cells[5]!);
+    // Cell index 4 is Price: single click selects only, double click enters edit mode.
+    await user.click(cells[4]!);
     expect(screen.queryByRole("button", { name: "Update line" })).toBeNull();
 
-    await user.dblClick(cells[5]!);
+    await user.dblClick(cells[4]!);
     const editPriceInput = screen.getByLabelText("Price / kg") as HTMLInputElement;
     await waitFor(() => {
       expect(editPriceInput).toHaveFocus();
@@ -1600,7 +1600,7 @@ describe("BillingStaffWorkspace F10 multi-package focus", () => {
 
     await user.keyboard("{ArrowDown}{ArrowUp}{ArrowDown}{Enter}");
     await waitFor(() => {
-      expect(screen.getByText(/Selected: BX1/)).toBeTruthy();
+      expect((screen.getByLabelText("Package") as HTMLInputElement).value).toContain("BX1");
       expect(screen.getByLabelText("Gross kg")).toHaveFocus();
     });
   });

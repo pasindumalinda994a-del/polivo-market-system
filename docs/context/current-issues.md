@@ -2501,3 +2501,33 @@ Add a date filter to the Buyer Bill popup that defaults to Today (`context.worki
 - Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 145/145 passed.
 - Desktop typecheck, ESLint, and Prettier all clean.
 - Live Electron confirmation pending operator.
+
+## 54. Buyer Bill date stepper, unified Bills & Drafts finder, and interactive Purchase history UX (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop retest pending  
+**Environment** Billing Staff F10 Layout B Buyer Bill popup
+
+### Requirement (owner)
+
+Improve the Buyer Bill date and buyer bill filtering UX so operators can quickly step dates, filter open drafts and finalized bills by date and buyer, and open bills cleanly with professional UI quality.
+
+### Fix (code, 2026-12-11)
+
+- `buyer-bill-draft.ts`: Added pure `stepIsoDate`, `filterDraftItemsByQuery`, and `filterTraderBillsByQuery` helpers with unit tests in `buyer-bill-draft.test.ts`.
+- `BuyerBillPopup.tsx`:
+  - Replaced the bare date input in the Draft details header with a segmented date control (`Previous day`, date picker, `Next day`, and `Today` reset) with a clear `state-info` tint when filtering a past date.
+  - Added a **Bills** trigger button (with live open-draft count badge) and made the inline `Open drafts (N)` pill clickable to open a unified **Find buyer bills & drafts** dialog featuring date stepping, instant buyer/reference search, and segmented **Open drafts** / **Finalized bills** tabs (while preserving `ArrowLeft`/`ArrowRight` + `Enter` draft cycling on the empty Buyer input).
+  - Added a one-click **Open draft** header pill when a selected buyer has an open draft on a newly chosen past date.
+  - Upgraded the right-sidebar **Purchase history** with a `Date` / `All` scope toggle and clickable finalized bill rows that open the bill directly in `posted` view.
+
+### Operator retest (do this next)
+
+1. Open F10 Buyer Bill and use `<` / `>` in the top date bar to step backward/forward by day → past-date highlight and `Today` button appear cleanly; `>` disables at Today.
+2. Click **Bills** (or `Open drafts (N)`) → **Find buyer bills & drafts** opens; type a buyer name, code, or bill ref to filter both **Open drafts** and **Finalized bills**, and click any row to open it.
+3. Select a buyer and toggle **Purchase history** between **Date** and **All**, then click any finalized bill row → bill opens directly in posted view.
+
+### Verification so far
+
+- Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 148/148 passed.
+- Desktop typecheck passed; ESLint and Prettier clean on touched files.
+- Live Electron confirmation pending operator.

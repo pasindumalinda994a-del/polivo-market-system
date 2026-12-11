@@ -211,7 +211,7 @@ describe("Buyer bill Shift and one open draft per working date", () => {
 
     await selectBuyer();
     expect(await screen.findByText("D-00009")).toBeTruthy();
-    expect(screen.getAllByText("TV19")).toHaveLength(2);
+    expect(screen.getAllByText("Tomato")).toHaveLength(2);
     expect(createDraft).not.toHaveBeenCalled();
     expect(listDrafts).toHaveBeenCalledWith({
       traderId: buyer.id,
@@ -236,7 +236,7 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     await user.type(screen.getByLabelText("Buyer short code"), "KS");
     await user.keyboard("{Enter}");
     expect(await screen.findByText("D-00009")).toBeTruthy();
-    expect(screen.getAllByText("TV19")).toHaveLength(2);
+    expect(screen.getAllByText("Tomato")).toHaveLength(2);
     expect(createDraft).not.toHaveBeenCalled();
     expect(getDraft).toHaveBeenCalledTimes(2);
   });
@@ -309,7 +309,7 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     expect(
       await screen.findByText("Opened the existing working bill. Its lines were not changed."),
     ).toBeTruthy();
-    expect(screen.getAllByText("TV19")).toHaveLength(2);
+    expect(screen.getAllByText("Tomato")).toHaveLength(2);
     expect(createDraft).toHaveBeenCalledTimes(1);
     expect(updateDraft).not.toHaveBeenCalled();
     expect(getDraft).toHaveBeenCalledWith(draftRecord.id);

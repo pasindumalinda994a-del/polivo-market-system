@@ -909,24 +909,26 @@ export function BillingStaffWorkspace({
               {popup.guardMessage ? (
                 <p className="shrink-0 text-sm text-state-error">{popup.guardMessage}</p>
               ) : null}
-              <div className="flex shrink-0 justify-end border-t border-border pt-2.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() =>
-                    setPopup((current) =>
-                      applyBillingStaffShortcut(current, "close_layer", {
-                        capabilities,
-                        invokingControlId:
-                          current.context?.invokingControlId ?? "billing-staff-nav-buyer_bill",
-                        unsaved: unsavedRef.current,
-                      }),
-                    )
-                  }
-                >
-                  Close
-                </Button>
-              </div>
+              {popup.context?.popupType !== "buyer_bill" ? (
+                <div className="flex shrink-0 justify-end border-t border-border pt-2.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      setPopup((current) =>
+                        applyBillingStaffShortcut(current, "close_layer", {
+                          capabilities,
+                          invokingControlId:
+                            current.context?.invokingControlId ?? "billing-staff-nav-buyer_bill",
+                          unsaved: unsavedRef.current,
+                        }),
+                      )
+                    }
+                  >
+                    Close
+                  </Button>
+                </div>
+              ) : null}
             </DensityProvider>
           </DialogContent>
         </Dialog>

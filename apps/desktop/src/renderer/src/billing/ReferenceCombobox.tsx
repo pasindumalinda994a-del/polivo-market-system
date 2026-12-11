@@ -46,6 +46,8 @@ type ReferenceComboboxProps = {
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
   /** Debounce delay in ms before calling async search (0 for instant). */
   debounceMs?: number;
+  /** Suppress the "Selected: CODE — Name" helper line below the input. */
+  hideSelectedHint?: boolean;
 };
 
 function formatOption(option: ReferenceOption): string {
@@ -81,6 +83,7 @@ export function ReferenceCombobox({
   inputRef: externalInputRef,
   onKeyDown: onKeyDownProp,
   debounceMs = 300,
+  hideSelectedHint = false,
 }: ReferenceComboboxProps) {
   const reactId = useId();
   const fieldId = idProp ?? reactId;
@@ -314,10 +317,12 @@ export function ReferenceCombobox({
           </button>
         ) : null}
       </div>
-      {value ? (
+      {value && (!hideSelectedHint || showInactiveWarning) ? (
         <p className="text-xs text-muted-foreground">
-          Selected: {value.shortCode} — {value.displayName}
-          {showInactiveWarning ? " (inactive — finalization may be blocked)" : ""}
+          {!hideSelectedHint ? `Selected: ${value.shortCode} — ${value.displayName}` : ""}
+          {showInactiveWarning
+            ? `${!hideSelectedHint ? " " : ""}(inactive — finalization may be blocked)`
+            : ""}
         </p>
       ) : null}
       {open && !disabled ? (

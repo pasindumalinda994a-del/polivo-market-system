@@ -622,3 +622,79 @@ export function validatePackageQtyForAdvance(text: string): FieldAdvanceValidati
   }
   return { ok: true };
 }
+
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Step a YYYY-MM-DD calendar date by `deltaDays` using UTC to avoid DST/timezone drift.
+ * Returns the original string unchanged if not a valid YYYY-MM-DD date.
+ */
+export function stepIsoDate(isoDate: string, deltaDays: number): string {
+  const match = ISO_DATE_PATTERN.exec(isoDate.trim());
+  if (!match) {
+    return isoDate;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  if (Number.isNaN(dt.getTime())) {
+    return isoDate;
+  }
+  const y = String(dt.getUTCFullYear()).padStart(4, "0");
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Filter open draft rows by buyer name, short code, or draft reference (case-insensitive).
+ */
+export function filterDraftItemsByQuery<
+  T extends {
+    id: string;
+    draftReference?: string | null;
+    traderDisplayName: string;
+    traderShortCode?: string | null;
+  },
+>(items: readonly T[], query: string): T[] {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return [...items];
+  }
+  return items.filter((item) => {
+    const ref = (item.draftReference ?? item.id).toLowerCase();
+    const name = item.traderDisplayName.toLowerCase();
+    const code = (item.traderShortCode ?? "").toLowerCase();
+    return ref.includes(normalized) || name.includes(normalized) || code.includes(normalized);
+  });
+}
+
+/**
+ * Filter finalized trader bill rows by bill number, buyer name, short code, or business date.
+ */
+export function filterTraderBillsByQuery<
+  T extends {
+    billNumber: string;
+    traderDisplayName?: string | null;
+    traderShortCode?: string | null;
+    businessDate?: string;
+  },
+>(items: readonly T[], query: string): T[] {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return [...items];
+  }
+  return items.filter((item) => {
+    const billNo = item.billNumber.toLowerCase();
+    const name = (item.traderDisplayName ?? "").toLowerCase();
+    const code = (item.traderShortCode ?? "").toLowerCase();
+    const date = (item.businessDate ?? "").toLowerCase();
+    return (
+      billNo.includes(normalized) ||
+      name.includes(normalized) ||
+      code.includes(normalized) ||
+      date.includes(normalized)
+    );
+  });
+}

@@ -55,6 +55,8 @@ type PartyIdentitySelectorProps = {
   onInputKeyDown?: (event: KeyboardEvent<HTMLInputElement>, query: string) => boolean | void;
   /** Optional notification when the operator edits the short-code input. */
   onQueryChange?: (query: string) => void;
+  /** Buyer Bill popup: no bordered card, 36 px fast-entry input. Other surfaces keep the default. */
+  compact?: boolean;
 };
 
 function isTemporaryCode(value: string): boolean {
@@ -73,6 +75,7 @@ export function PartyIdentitySelector({
   initialQuery = "",
   onInputKeyDown,
   onQueryChange,
+  compact = false,
 }: PartyIdentitySelectorProps) {
   const labelId = useId();
   const listId = useId();
@@ -312,7 +315,11 @@ export function PartyIdentitySelector({
   );
 
   return (
-    <div className="space-y-2 rounded-lg border border-border p-3">
+    <div
+      className={
+        compact ? "relative space-y-1" : "relative space-y-2 rounded-lg border border-border p-3"
+      }
+    >
       <Label id={labelId} htmlFor={`${labelId}-input`}>
         {kind === "buyer" ? "Buyer" : "Farmer"} short code
       </Label>
@@ -351,31 +358,44 @@ export function PartyIdentitySelector({
           id={listId}
           role="listbox"
           aria-label="Identity suggestions"
-          className="max-h-40 overflow-auto rounded-md border border-border"
+          className="absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-auto rounded-md border border-border bg-bg-surface py-1 shadow-lg"
         >
-          {items.length === 0 ? <li className="px-3 py-2 text-sm">No matching identity</li> : null}
-          {items.map((item, itemIndex) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                role="option"
-                aria-selected={itemIndex === index}
-                className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm ${itemIndex === index ? "bg-bg-secondary" : ""}`}
-                onMouseEnter={() => setIndex(itemIndex)}
-                onClick={() => {
-                  setOpen(false);
-                  onCommit(item);
-                }}
-              >
-                <span>
-                  {item.shortCode} — {item.displayName}
-                </span>
-                <span>
-                  {item.registrationClassification === "temporary" ? "Temporary" : "Registered"}
-                </span>
-              </button>
-            </li>
-          ))}
+          {items.length === 0 ? (
+            <li className="px-3 py-1.5 text-sm text-muted-foreground">No matching identity</li>
+          ) : null}
+          {items.map((item, itemIndex) => {
+            const showDisplayName =
+              item.displayName.trim().toLowerCase() !== item.shortCode.trim().toLowerCase();
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={itemIndex === index}
+                  className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-sm transition-colors ${
+                    itemIndex === index ? "bg-bg-selected text-text-primary" : "text-text-primary"
+                  }`}
+                  onMouseEnter={() => setIndex(itemIndex)}
+                  onClick={() => {
+                    setOpen(false);
+                    onCommit(item);
+                  }}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="shrink-0 rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-semibold text-text-primary">
+                      {item.shortCode}
+                    </span>{" "}
+                    {showDisplayName ? (
+                      <span className="truncate">— {item.displayName}</span>
+                    ) : null}
+                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {item.registrationClassification === "temporary" ? "Temporary" : "Registered"}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       {inline && registrationMode === "inline" ? (

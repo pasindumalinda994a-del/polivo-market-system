@@ -6,7 +6,9 @@ import {
   activePackageTypeIdsFromRules,
   buildBuyerBillLine,
   draftHasTemporaryParty,
+  filterDraftItemsByQuery,
   filterPackagesByActiveRules,
+  filterTraderBillsByQuery,
   isAllowedDecimalInput,
   isAllowedWholeNumberInput,
   isTemporaryParty,
@@ -20,6 +22,7 @@ import {
   resolveDraftReferenceLabel,
   shouldBlockNumericKeyDown,
   stepDraftCarouselIndex,
+  stepIsoDate,
   summarizeBuyerBillLines,
   toSaleDraftLines,
   validateGrossKgForAdvance,
@@ -624,5 +627,56 @@ describe("buyer-bill-draft", () => {
     expect(summaryAfter.packageCount).toBe(3);
     expect(summaryAfter.packagingRentMinor).toBe(54_000);
     expect(summaryAfter.netBuyerTotalMinor).toBe(674_000);
+  });
+
+  it("steps ISO dates across month and year boundaries without timezone drift", () => {
+    expect(stepIsoDate("2026-12-10", -1)).toBe("2026-12-09");
+    expect(stepIsoDate("2026-12-10", 1)).toBe("2026-12-11");
+    expect(stepIsoDate("2026-03-01", -1)).toBe("2026-02-28");
+    expect(stepIsoDate("2026-01-01", -1)).toBe("2025-12-31");
+    expect(stepIsoDate("not-a-date", -1)).toBe("not-a-date");
+  });
+
+  it("filters open draft items by reference, buyer name, or short code", () => {
+    const drafts = [
+      {
+        id: "d1",
+        draftReference: "D-00012",
+        traderDisplayName: "Kamal Perera",
+        traderShortCode: "KP1",
+      },
+      {
+        id: "d2",
+        draftReference: "D-00015",
+        traderDisplayName: "Nimal Silva",
+        traderShortCode: "NS2",
+      },
+    ];
+    expect(filterDraftItemsByQuery(drafts, "")).toHaveLength(2);
+    expect(filterDraftItemsByQuery(drafts, "kamal")).toEqual([drafts[0]]);
+    expect(filterDraftItemsByQuery(drafts, "NS2")).toEqual([drafts[1]]);
+    expect(filterDraftItemsByQuery(drafts, "00012")).toEqual([drafts[0]]);
+    expect(filterDraftItemsByQuery(drafts, "zzz")).toEqual([]);
+  });
+
+  it("filters finalized trader bills by bill number, buyer name, short code, or date", () => {
+    const bills = [
+      {
+        billNumber: "B-00101",
+        traderDisplayName: "Kamal Perera",
+        traderShortCode: "KP1",
+        businessDate: "2026-12-09",
+      },
+      {
+        billNumber: "B-00102",
+        traderDisplayName: "Nimal Silva",
+        traderShortCode: "NS2",
+        businessDate: "2026-12-10",
+      },
+    ];
+    expect(filterTraderBillsByQuery(bills, "")).toHaveLength(2);
+    expect(filterTraderBillsByQuery(bills, "b-00101")).toEqual([bills[0]]);
+    expect(filterTraderBillsByQuery(bills, "nimal")).toEqual([bills[1]]);
+    expect(filterTraderBillsByQuery(bills, "2026-12-09")).toEqual([bills[0]]);
   });
 });
