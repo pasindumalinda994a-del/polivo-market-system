@@ -33,6 +33,8 @@ export type PopupContext = {
   mode: PopupMode;
   invokingControlId: string;
   partyId: string | null;
+  /** Buyer or farmer short code for Open bills tab labels; optional until party is known. */
+  partyShortCode?: string | null;
   billId: string | null;
   draftId: string | null;
   /** Human-readable draft reference (ADR 0029) for immediate header display; `draftId` stays the API key. */
@@ -235,6 +237,7 @@ export function applyBillingStaffShortcut(
     mode,
     invokingControlId: input.invokingControlId,
     partyId: input.context?.partyId ?? null,
+    partyShortCode: input.context?.partyShortCode ?? null,
     billId: input.context?.billId ?? null,
     draftId: input.context?.draftId ?? null,
     draftReference: input.context?.draftReference ?? null,

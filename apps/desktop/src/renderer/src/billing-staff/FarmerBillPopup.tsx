@@ -105,6 +105,20 @@ export type FarmerBillPopupProps = {
   onRegisterSaveClose: (handler: (() => Promise<boolean>) | null) => void;
   onDraftMutated: () => void;
   onRequestClose: () => void;
+  /** Keep the Open bills tab label in sync with party / bill identity. */
+  onBillTabMetaChange?: (
+    patch: Partial<{
+      partyId: string | null;
+      partyShortCode: string | null;
+      draftReference: string | null;
+      draftId: string | null;
+      billId: string | null;
+    }>,
+  ) => void;
+  /** Workspace Ctrl+←/→ into middle: focus Farmer short code in preparation. */
+  onRegisterEntryFocus?: (handler: (() => void) | null) => void;
+  /** After Shift with a selected farmer: hand focus to the right Farmer Unpaid list. */
+  onShiftToSideList?: () => void;
 };
 
 type DateFilterMode = "date" | "all";
@@ -203,13 +217,21 @@ export function FarmerBillPopup({
   onRegisterSaveClose,
   onDraftMutated,
   onRequestClose,
+  onBillTabMetaChange,
+  onRegisterEntryFocus,
+  onShiftToSideList,
 }: FarmerBillPopupProps) {
   const baseId = useId();
+  const billRootRef = useRef<HTMLDivElement | null>(null);
+  const farmerInputRef = useRef<HTMLInputElement | null>(null);
+  const onBillTabMetaChangeRef = useRef(onBillTabMetaChange);
+  onBillTabMetaChangeRef.current = onBillTabMetaChange;
   const issuingRef = useRef(false);
   const issueKeyRef = useRef<string | null>(null);
   const focusRowRef = useRef(0);
   const billsRequestGen = useRef(0);
   const historyRequestGen = useRef(0);
+  const bareShiftPendingRef = useRef(false);
 
   const [busy, setBusy] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -284,6 +306,41 @@ export function FarmerBillPopup({
   const preparationAllowed =
     viewMode === "preparation" && hostAvailable && signedIn && canRead && !busy;
   const mutationsBlocked = !preparationAllowed || viewMode !== "preparation";
+
+  // Keep Open bills tab title aligned with the selected farmer / issued bill.
+  useEffect(() => {
+    const code =
+      farmer && farmer.shortCode.trim()
+        ? farmer.shortCode
+        : issuedBill?.farmerShortCode ?? null;
+    onBillTabMetaChangeRef.current?.({
+      partyId: farmer?.id ?? issuedBill?.farmerId ?? null,
+      partyShortCode: code,
+      billId: issuedBill?.id ?? context.billId ?? null,
+    });
+  }, [
+    farmer?.id,
+    farmer?.shortCode,
+    issuedBill?.id,
+    issuedBill?.farmerId,
+    issuedBill?.farmerShortCode,
+    context.billId,
+  ]);
+
+  useEffect(() => {
+    if (!onRegisterEntryFocus) {
+      return;
+    }
+    if (viewMode !== "preparation" || farmer !== null) {
+      // Short-code input is only mounted when no farmer is selected yet.
+      onRegisterEntryFocus(null);
+      return () => onRegisterEntryFocus(null);
+    }
+    onRegisterEntryFocus(() => {
+      farmerInputRef.current?.focus();
+    });
+    return () => onRegisterEntryFocus(null);
+  }, [viewMode, farmer?.id, onRegisterEntryFocus]);
 
   const refreshFarmerSettlementReads = useCallback(async (bill: FarmerBillRecordDto) => {
     if (window.polivoPayments) {
@@ -581,6 +638,82 @@ export function FarmerBillPopup({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [staffKey, canIssue]);
 
+  useEffect(() => {
+    if (
+      viewMode !== "preparation" ||
+      busy ||
+      loading ||
+      billsFinderOpen ||
+      reviewSourceOpen ||
+      returnsOpen ||
+      settlementMode !== null
+    ) {
+      bareShiftPendingRef.current = false;
+      return;
+    }
+    const focusInsideBill = () =>
+      billRootRef.current !== null &&
+      document.activeElement instanceof Node &&
+      billRootRef.current.contains(document.activeElement);
+
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.key === "Shift" &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.repeat &&
+        focusInsideBill()
+      ) {
+        bareShiftPendingRef.current = true;
+      } else {
+        bareShiftPendingRef.current = false;
+      }
+    };
+    const onKeyUp = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Shift" || !bareShiftPendingRef.current) {
+        return;
+      }
+      bareShiftPendingRef.current = false;
+      if (!focusInsideBill()) {
+        return;
+      }
+      if (document.querySelector('[aria-label="Party not found"]') !== null) {
+        return;
+      }
+      // Empty farmer: no-op in workspace mode (section move is Ctrl+←/→).
+      if (farmer === null) {
+        return;
+      }
+      shiftFarmer();
+    };
+    const cancelBareShift = () => {
+      bareShiftPendingRef.current = false;
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("pointerdown", cancelBareShift, true);
+    window.addEventListener("blur", cancelBareShift);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("pointerdown", cancelBareShift, true);
+      window.removeEventListener("blur", cancelBareShift);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    viewMode,
+    busy,
+    loading,
+    billsFinderOpen,
+    reviewSourceOpen,
+    returnsOpen,
+    settlementMode,
+    farmer,
+    mutationsBlocked,
+    onShiftToSideList,
+  ]);
+
   async function loadSales(farmerId: string) {
     if (!window.polivoFarmerBilling || !canRead) {
       return;
@@ -658,6 +791,21 @@ export function FarmerBillPopup({
     setConfirmSummary(null);
     setVerifiedWithFarmer(false);
     setDirty(true);
+  }
+
+  function shiftFarmer(): void {
+    if (mutationsBlocked || busy) {
+      return;
+    }
+    if (farmer === null) {
+      return;
+    }
+    setFarmer(null);
+    setRows([]);
+    clearSelection();
+    setInfo(null);
+    setError(null);
+    onShiftToSideList?.();
   }
 
   function toggleRow(saleLineId: string) {
@@ -1559,6 +1707,8 @@ export function FarmerBillPopup({
 
   return (
     <div
+      ref={billRootRef}
+      data-billing-bill-root="true"
       className={`${POPUP_VIEW} relative`}
       onKeyDown={onTableKeyDown}
       aria-label="Farmer bill preparation"
@@ -1862,18 +2012,29 @@ export function FarmerBillPopup({
                           </span>
                         ) : null}
                       </div>
-                      <button
-                        type="button"
-                        className="inline-flex h-6 shrink-0 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
-                        disabled={mutationsBlocked}
-                        onClick={() => {
-                          setFarmer(null);
-                          setRows([]);
-                          clearSelection();
-                        }}
-                      >
-                        Change
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          className="inline-flex h-6 shrink-0 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
+                          disabled={mutationsBlocked}
+                          onClick={() => {
+                            setFarmer(null);
+                            setRows([]);
+                            clearSelection();
+                          }}
+                        >
+                          Change
+                        </button>
+                        <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+                        <button
+                          type="button"
+                          className="inline-flex h-6 items-center rounded-sm border border-border bg-state-neutral-bg px-2 text-[11px] font-semibold text-text-primary transition-colors hover:bg-bg-selected disabled:pointer-events-none disabled:opacity-40"
+                          disabled={mutationsBlocked || busy}
+                          onClick={() => shiftFarmer()}
+                        >
+                          Shift
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ) : canManageParties ? (
@@ -1881,6 +2042,7 @@ export function FarmerBillPopup({
                     compact
                     kind="farmer"
                     client={identityClient()}
+                    inputRef={farmerInputRef}
                     disabled={mutationsBlocked}
                     registrationMode="popup"
                     onCommit={commitFarmer}

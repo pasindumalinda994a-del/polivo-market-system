@@ -1,23 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  ChevronLeft,
-  ChevronRight,
-  CircleAlert,
-  CircleX,
-  FileText,
-  Info,
-  Pencil,
-  Search,
-  Trash2,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { CircleAlert, CircleX, Info, Pencil, Trash2, type LucideIcon } from "lucide-react";
 import { calculateCommission, type CommissionPolicy } from "@polivo/domain";
 import type {
   EligibleObligationsResponse,
   FinalizeSaleResponse,
   PaymentRecordDto,
-  SaleDraftListItemDto,
   SaleDraftRecordDto,
   SalePreviewResponse,
   TraderBillRecordDto,
@@ -55,9 +42,7 @@ import { PrintActions } from "../printing/PrintActions";
 import {
   acceptedLineFromSaleDraftLine,
   buildBuyerBillLine,
-  filterDraftItemsByQuery,
   filterPackagesByActiveRules,
-  filterTraderBillsByQuery,
   formatWeightMajor,
   isAllowedDecimalInput,
   isAllowedWholeNumberInput,
@@ -69,8 +54,6 @@ import {
   resolveBuyerBillEscapeAction,
   resolveDraftReferenceLabel,
   shouldBlockNumericKeyDown,
-  stepDraftCarouselIndex,
-  stepIsoDate,
   type OpenWorkingDraftCandidate,
   summarizeBuyerBillLines,
   toSaleDraftLines,
@@ -153,8 +136,22 @@ export type BuyerBillPopupProps = {
   onRegisterSaveClose: (handler: (() => Promise<boolean>) | null) => void;
   /** Lets the workspace Esc listener clear an unfinished line first. Returns true when it consumed Esc. */
   onRegisterEscapeEntry: (handler: (() => boolean) | null) => void;
+  /** Workspace Ctrl+←/→ into middle: focus Farmer (working bill) or Buyer short code. */
+  onRegisterEntryFocus?: (handler: (() => void) | null) => void;
   onDraftMutated: () => void;
   onRequestClose: () => void;
+  /** Keep the Open bills tab label in sync with party / draft identity. */
+  onBillTabMetaChange?: (
+    patch: Partial<{
+      partyId: string | null;
+      partyShortCode: string | null;
+      draftReference: string | null;
+      draftId: string | null;
+      billId: string | null;
+    }>,
+  ) => void;
+  /** After Shift with a selected buyer: hand focus to the left Buyer Drafts list. */
+  onShiftToSideList?: () => void;
 };
 
 type FocusTarget =
@@ -261,10 +258,16 @@ export function BuyerBillPopup({
   onUnsavedChange,
   onRegisterSaveClose,
   onRegisterEscapeEntry,
+  onRegisterEntryFocus,
   onDraftMutated,
   onRequestClose,
+  onBillTabMetaChange,
+  onShiftToSideList,
 }: BuyerBillPopupProps) {
   const baseId = useId();
+  const onBillTabMetaChangeRef = useRef(onBillTabMetaChange);
+  onBillTabMetaChangeRef.current = onBillTabMetaChange;
+  const billRootRef = useRef<HTMLDivElement | null>(null);
   const enterGuard = useRef(new EnterSubmitGuard());
   const finalizeInFlightRef = useRef(false);
   const finalizeKeyRef = useRef<string | null>(null);
@@ -294,7 +297,6 @@ export function BuyerBillPopup({
   );
   const [revision, setRevision] = useState<number | null>(null);
   const [businessDate, setBusinessDate] = useState(context.workingDate);
-  const [billDateFilter, setBillDateFilter] = useState<string>(context.workingDate ?? "");
   const [buyer, setBuyer] = useState<PartyRecord | null>(null);
   const [lines, setLines] = useState<BuyerBillAcceptedLine[]>([]);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
@@ -310,13 +312,6 @@ export function BuyerBillPopup({
   const [, setAdrPreview] = useState<SalePreviewResponse | null>(null);
   const [history, setHistory] = useState<TraderBillListItem[]>([]);
   const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
-  const [recentDrafts, setRecentDrafts] = useState<SaleDraftListItemDto[]>([]);
-  const [selectedRecentDraftIndex, setSelectedRecentDraftIndex] = useState<number | null>(null);
-  const [billsFinderOpen, setBillsFinderOpen] = useState(false);
-  const [billsFinderTab, setBillsFinderTab] = useState<"drafts" | "bills">("drafts");
-  const [billsFinderQuery, setBillsFinderQuery] = useState("");
-  const [dateFinalizedBills, setDateFinalizedBills] = useState<TraderBillListItem[]>([]);
-  const [dateFinalizedBillsLoading, setDateFinalizedBillsLoading] = useState(false);
   const [recall, setRecall] = useState<BuyerBillRecallMemory>(emptyRecallMemory());
 
   const [farmer, setFarmer] = useState<PartyRecord | null>(null);
@@ -352,8 +347,6 @@ export function BuyerBillPopup({
   const dropEntryButtonRef = useRef<HTMLButtonElement | null>(null);
   const confirmDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const requestGen = useRef(0);
-  const recentDraftsRequestGen = useRef(0);
-  const dateFinalizedBillsRequestGen = useRef(0);
   const bareShiftPendingRef = useRef(false);
   const packageRulesRequestGen = useRef(0);
   const packagesWithRulesRequestGen = useRef(0);
@@ -361,27 +354,9 @@ export function BuyerBillPopup({
 
   const draftMutationsAllowed = viewMode === "draft";
   const mutationsBlocked = !hostAvailable || !signedIn || !draftMutationsAllowed;
-  const activeDateFilter = billDateFilter || context.workingDate || "";
-  const isFilteringOtherDate = Boolean(
-    activeDateFilter && context.workingDate && activeDateFilter !== context.workingDate,
-  );
-  const canStepNextDate = Boolean(
-    activeDateFilter && (!context.workingDate || activeDateFilter < context.workingDate),
-  );
-  const filteredFinderDrafts = useMemo(
-    () => filterDraftItemsByQuery(recentDrafts, billsFinderQuery),
-    [recentDrafts, billsFinderQuery],
-  );
-  const filteredFinderBills = useMemo(
-    () => filterTraderBillsByQuery(dateFinalizedBills, billsFinderQuery),
-    [dateFinalizedBills, billsFinderQuery],
-  );
-  const buyerDraftOnFilterDate = useMemo(() => {
-    if (!buyer || !isFilteringOtherDate) {
-      return null;
-    }
-    return recentDrafts.find((draft) => draft.traderId === buyer.id && draft.id !== saleId) ?? null;
-  }, [buyer, isFilteringOtherDate, recentDrafts, saleId]);
+  /** Listing and history stay on Today / working date (no in-bill date picker). */
+  const workingDateScope = context.workingDate || "";
+  const billDateDisplay = businessDate || workingDateScope;
   const canMutate =
     hostAvailable && signedIn && (canCreate || canEditDraft) && !busy && draftMutationsAllowed;
   const rulesReadyForVegetable =
@@ -478,6 +453,30 @@ export function BuyerBillPopup({
     });
     // Load once per posted bill open.
   }, [context.billId, staffKey]);
+
+  // Keep Open bills tab title aligned with the selected buyer / draft.
+  useEffect(() => {
+    const code =
+      buyer && buyer.shortCode.trim() && buyer.shortCode !== "?"
+        ? buyer.shortCode
+        : postedBill?.traderShortCode ?? null;
+    onBillTabMetaChangeRef.current?.({
+      partyId: buyer?.id ?? postedBill?.traderId ?? null,
+      partyShortCode: code,
+      draftId: saleId,
+      draftReference: draftReferenceValue,
+      billId: postedBill?.id ?? context.billId ?? null,
+    });
+  }, [
+    buyer?.id,
+    buyer?.shortCode,
+    saleId,
+    draftReferenceValue,
+    postedBill?.id,
+    postedBill?.traderId,
+    postedBill?.traderShortCode,
+    context.billId,
+  ]);
 
   async function refreshBuyerSettlementReads(bill: TraderBillRecordDto) {
     if (window.polivoPayments) {
@@ -710,7 +709,7 @@ export function BuyerBillPopup({
       : { ok: false as const, message: "Buyers bridge missing." };
     if (buyerResult.ok) {
       setBuyer(buyerResult.data);
-      await loadHistory(buyerResult.data.id, activeDateFilter || draft.businessDate);
+      await loadHistory(buyerResult.data.id, workingDateScope || draft.businessDate);
     } else {
       // Classification unknown until identity reload succeeds — do not invent permanent.
       setBuyer({
@@ -810,8 +809,8 @@ export function BuyerBillPopup({
     if (!buyer || viewMode !== "draft") {
       return;
     }
-    void loadHistory(buyer.id, historyScope === "date" ? activeDateFilter || undefined : undefined);
-  }, [buyer, viewMode, activeDateFilter, historyScope, loadHistory]);
+    void loadHistory(buyer.id, historyScope === "date" ? workingDateScope || undefined : undefined);
+  }, [buyer, viewMode, workingDateScope, historyScope, loadHistory]);
 
   function clearLineEntry(preserveFarmer: boolean): void {
     if (!preserveFarmer) {
@@ -1118,6 +1117,28 @@ export function BuyerBillPopup({
     // Re-register when the Esc decision inputs change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, loading, entryDirty, dropEntryConfirm, viewMode]);
+
+  useEffect(() => {
+    if (!onRegisterEntryFocus) {
+      return;
+    }
+    if (viewMode !== "draft") {
+      onRegisterEntryFocus(null);
+      return () => onRegisterEntryFocus(null);
+    }
+    onRegisterEntryFocus(() => {
+      if (buyer) {
+        setFocusTarget("farmer");
+        farmerInputRef.current?.focus();
+      } else {
+        setFocusTarget("buyer");
+        buyerInputRef.current?.focus();
+      }
+    });
+    return () => onRegisterEntryFocus(null);
+    // Keep handler synced with draft party state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, buyer?.id, onRegisterEntryFocus]);
 
   async function acceptLine(): Promise<void> {
     if (!enterGuard.current.begin({ repeat: false })) {
@@ -1735,7 +1756,8 @@ export function BuyerBillPopup({
     };
   }
 
-  function resetToBuyerSelect(): void {
+  function resetToBuyerSelect(options: { focusBuyerInput?: boolean } = {}): void {
+    const focusBuyerInput = options.focusBuyerInput !== false;
     setBuyer(null);
     setHistory([]);
     setLines([]);
@@ -1760,7 +1782,9 @@ export function BuyerBillPopup({
     setConflict(null);
     setError(null);
     setInfo(null);
-    setFocusTarget("buyer");
+    if (focusBuyerInput) {
+      setFocusTarget("buyer");
+    }
   }
 
   async function shiftBuyer(): Promise<void> {
@@ -1775,67 +1799,13 @@ export function BuyerBillPopup({
         return;
       }
     }
-    resetToBuyerSelect();
+    // When handing off to the side list, do not refocus Buyer short code —
+    // that INPUT would block workspace ↑/↓ via isEditableTarget.
+    resetToBuyerSelect({ focusBuyerInput: !onShiftToSideList });
     if (hadLines) {
       setInfo("Working bill saved. Select the next buyer.");
     }
-  }
-
-  async function loadRecentDrafts(): Promise<void> {
-    if (!hostAvailable || !signedIn || !window.polivoSalesBilling?.listDrafts) {
-      setRecentDrafts([]);
-      setSelectedRecentDraftIndex(null);
-      return;
-    }
-    const gen = ++recentDraftsRequestGen.current;
-    const collected: SaleDraftListItemDto[] = [];
-    let cursor: string | undefined;
-    // Fetch open drafts for the active date filter (latest first) across pages.
-    for (let page = 0; page < 10; page += 1) {
-      const listed = await window.polivoSalesBilling.listDrafts({
-        limit: 100,
-        ...(activeDateFilter ? { businessDate: activeDateFilter } : {}),
-        ...(cursor ? { cursor } : {}),
-      });
-      if (gen !== recentDraftsRequestGen.current) {
-        return;
-      }
-      if (!listed.ok) {
-        if (page === 0) {
-          setRecentDrafts([]);
-          setSelectedRecentDraftIndex(null);
-        }
-        return;
-      }
-      const data = listed.data as {
-        items?: SaleDraftListItemDto[];
-        nextCursor?: string | null;
-      };
-      collected.push(...(data.items ?? []));
-      if (!data.nextCursor) {
-        break;
-      }
-      cursor = data.nextCursor;
-    }
-    setRecentDrafts(collected);
-    setSelectedRecentDraftIndex(null);
-  }
-
-  async function openRecentDraftById(draftId: string): Promise<void> {
-    if (busy || loading || !window.polivoSalesBilling?.getDraft) {
-      return;
-    }
-    setBusy(true);
-    const loaded = await window.polivoSalesBilling.getDraft(draftId);
-    setBusy(false);
-    if (!loaded.ok) {
-      setError(loaded.message);
-      return;
-    }
-    setBillsFinderOpen(false);
-    await applyLoadedDraft(loaded.data as SaleDraftRecordDto);
-    setInfo("Opened the working bill.");
-    setError(null);
+    onShiftToSideList?.();
   }
 
   async function openFinalizedBillById(billId: string): Promise<void> {
@@ -1853,52 +1823,10 @@ export function BuyerBillPopup({
       setError(loaded.message);
       return;
     }
-    setBillsFinderOpen(false);
     setPostedBill(loaded.data as TraderBillRecordDto);
     setViewMode("posted");
     setError(null);
   }
-
-  const loadDateFinalizedBills = useCallback(async (): Promise<void> => {
-    if (!hostAvailable || !signedIn || !window.polivoSalesBilling?.listTraderBills) {
-      setDateFinalizedBills([]);
-      return;
-    }
-    const gen = ++dateFinalizedBillsRequestGen.current;
-    setDateFinalizedBillsLoading(true);
-    const result = await window.polivoSalesBilling.listTraderBills({
-      limit: 50,
-      ...(activeDateFilter
-        ? { businessDateFrom: activeDateFilter, businessDateTo: activeDateFilter }
-        : {}),
-    });
-    if (gen !== dateFinalizedBillsRequestGen.current) {
-      return;
-    }
-    setDateFinalizedBillsLoading(false);
-    if (!result.ok) {
-      setDateFinalizedBills([]);
-      return;
-    }
-    const data = result.data as { items?: TraderBillListItem[] };
-    setDateFinalizedBills(data.items ?? []);
-  }, [hostAvailable, signedIn, activeDateFilter]);
-
-  useEffect(() => {
-    if (viewMode !== "draft" || loading || !hostAvailable || !signedIn) {
-      return;
-    }
-    void loadRecentDrafts();
-    // Refresh open drafts whenever entering draft mode or changing the filter date.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, buyer, loading, hostAvailable, signedIn, activeDateFilter]);
-
-  useEffect(() => {
-    if (!billsFinderOpen || viewMode !== "draft" || loading || !hostAvailable || !signedIn) {
-      return;
-    }
-    void loadDateFinalizedBills();
-  }, [billsFinderOpen, viewMode, loading, hostAvailable, signedIn, loadDateFinalizedBills]);
 
   useEffect(() => {
     if (
@@ -1907,7 +1835,6 @@ export function BuyerBillPopup({
       loading ||
       dropEntryConfirm ||
       deleteConfirmLine !== null ||
-      billsFinderOpen ||
       discardConfirm ||
       correctionOpen ||
       returnsOpen
@@ -1915,13 +1842,19 @@ export function BuyerBillPopup({
       bareShiftPendingRef.current = false;
       return;
     }
+    const focusInsideBill = () =>
+      billRootRef.current !== null &&
+      document.activeElement instanceof Node &&
+      billRootRef.current.contains(document.activeElement);
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key === "Shift" &&
         !event.ctrlKey &&
         !event.altKey &&
         !event.metaKey &&
-        !event.repeat
+        !event.repeat &&
+        focusInsideBill()
       ) {
         bareShiftPendingRef.current = true;
       } else {
@@ -1933,15 +1866,20 @@ export function BuyerBillPopup({
         return;
       }
       bareShiftPendingRef.current = false;
+      if (!focusInsideBill()) {
+        return;
+      }
       if (document.querySelector('[aria-label="Party not found"]') !== null) {
         return;
       }
       if (buyer !== null) {
         void shiftBuyer();
+      } else if (onShiftToSideList) {
+        // Workspace mode: empty-party Shift is a no-op (section move is Ctrl+←/→).
+        return;
       } else {
         setFocusTarget("buyer");
         buyerInputRef.current?.focus();
-        void loadRecentDrafts();
       }
     };
     const cancelBareShift = () => {
@@ -1965,7 +1903,6 @@ export function BuyerBillPopup({
     loading,
     dropEntryConfirm,
     deleteConfirmLine,
-    billsFinderOpen,
     discardConfirm,
     correctionOpen,
     returnsOpen,
@@ -1976,6 +1913,7 @@ export function BuyerBillPopup({
     hostAvailable,
     signedIn,
     businessDate,
+    onShiftToSideList,
   ]);
 
   useEffect(() => {
@@ -1986,7 +1924,6 @@ export function BuyerBillPopup({
       loading ||
       dropEntryConfirm ||
       deleteConfirmLine !== null ||
-      billsFinderOpen ||
       discardConfirm ||
       correctionOpen ||
       returnsOpen ||
@@ -2027,7 +1964,6 @@ export function BuyerBillPopup({
     loading,
     dropEntryConfirm,
     deleteConfirmLine,
-    billsFinderOpen,
     discardConfirm,
     correctionOpen,
     returnsOpen,
@@ -2036,7 +1972,7 @@ export function BuyerBillPopup({
   ]);
 
   async function commitBuyer(party: PartyRecord): Promise<void> {
-    const lookupDate = activeDateFilter || context.workingDate;
+    const lookupDate = workingDateScope || context.workingDate;
     const anyDate = party.registrationClassification === "temporary";
     if ((lookupDate || anyDate) && window.polivoSalesBilling) {
       setBusy(true);
@@ -2055,12 +1991,7 @@ export function BuyerBillPopup({
     setBuyer(party);
     setDirty(true);
     setError(null);
-    if (isFilteringOtherDate && context.workingDate && !anyDate) {
-      setInfo(
-        `No open draft for ${party.displayName} on ${activeDateFilter}. Started a new bill on Today (${context.workingDate}).`,
-      );
-    }
-    void loadHistory(party.id, activeDateFilter || undefined);
+    void loadHistory(party.id, workingDateScope || undefined);
     setFocusTarget("farmer");
   }
 
@@ -2227,10 +2158,15 @@ export function BuyerBillPopup({
   }
 
   const summary = summarizeBuyerBillLines(lines);
-  const draftReference = resolveDraftReferenceLabel({
-    saleId,
-    draftReference: draftReferenceValue,
-  });
+  const billNumberLabel =
+    viewMode === "posted" && postedBill
+      ? postedBill.billNumber
+      : saleId || draftReferenceValue
+        ? resolveDraftReferenceLabel({
+            saleId,
+            draftReference: draftReferenceValue,
+          })
+        : "New";
   const finishEnabled =
     effectiveCanFinalize &&
     hostAvailable &&
@@ -2732,7 +2668,12 @@ export function BuyerBillPopup({
   }
 
   return (
-    <div className={`${POPUP_VIEW} relative`} aria-label="Buyer bill draft">
+    <div
+      ref={billRootRef}
+      data-billing-bill-root="true"
+      className={`${POPUP_VIEW} relative`}
+      aria-label="Buyer bill draft"
+    >
       {isReturnedStockResale ? (
         <BillNotice tone="warning">
           {RESALE_FINALIZE_BLOCKED_UI_MESSAGE}
@@ -2890,274 +2831,42 @@ export function BuyerBillPopup({
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={billsFinderOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setBillsFinderOpen(false);
-          }
-        }}
-      >
-        <DialogContent
-          className="w-[34rem] max-w-[92vw]"
-          onEscapeKeyDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setBillsFinderOpen(false);
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>Find buyer bills & drafts</DialogTitle>
-            <DialogDescription>
-              Filter open drafts and finalized bills by date and buyer. New bills always start on
-              Today ({context.workingDate || "working date"}).
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div
-                className={cn(
-                  "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
-                  isFilteringOtherDate
-                    ? "border-state-info/50 bg-state-info-bg/40"
-                    : "border-border",
-                )}
-              >
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 w-6 p-0"
-                  aria-label="Previous day in finder"
-                  disabled={busy || loading || !activeDateFilter}
-                  onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, -1))}
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
-                <Input
-                  type="date"
-                  aria-label="Finder date"
-                  className={cn(
-                    "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
-                    isFilteringOtherDate && "font-semibold text-state-info",
-                  )}
-                  value={activeDateFilter}
-                  disabled={busy || loading}
-                  onChange={(event) => {
-                    const nextDate = event.target.value;
-                    setBillDateFilter(nextDate || context.workingDate || "");
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 w-6 p-0"
-                  aria-label="Next day in finder"
-                  disabled={busy || loading || !canStepNextDate}
-                  onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, 1))}
-                >
-                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
-                disabled={busy || loading || !isFilteringOtherDate || !context.workingDate}
-                onClick={() => setBillDateFilter(context.workingDate ?? "")}
-              >
-                Today
-              </Button>
-            </div>
-
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                type="text"
-                aria-label="Filter bills by buyer or reference"
-                placeholder="Filter by buyer name, code, or bill ref…"
-                className="h-8 pl-8 pr-8 text-xs"
-                value={billsFinderQuery}
-                onChange={(event) => setBillsFinderQuery(event.target.value)}
-              />
-              {billsFinderQuery.length > 0 ? (
-                <button
-                  type="button"
-                  aria-label="Clear bill filter"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-text-primary"
-                  onClick={() => setBillsFinderQuery("")}
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-
-            <div className="grid grid-cols-2 gap-1 rounded-md border border-border bg-state-neutral-bg/60 p-0.5 text-xs tabular-nums">
-              <button
-                type="button"
-                className={cn(
-                  "rounded-sm px-2.5 py-1 font-medium transition-colors",
-                  billsFinderTab === "drafts"
-                    ? "bg-bg-surface text-text-primary shadow-xs"
-                    : "text-muted-foreground hover:text-text-primary",
-                )}
-                onClick={() => setBillsFinderTab("drafts")}
-              >
-                Open drafts ({filteredFinderDrafts.length})
-              </button>
-              <button
-                type="button"
-                className={cn(
-                  "rounded-sm px-2.5 py-1 font-medium transition-colors",
-                  billsFinderTab === "bills"
-                    ? "bg-bg-surface text-text-primary shadow-xs"
-                    : "text-muted-foreground hover:text-text-primary",
-                )}
-                onClick={() => setBillsFinderTab("bills")}
-              >
-                Finalized bills ({filteredFinderBills.length})
-              </button>
-            </div>
-
-            <div className="h-72 overflow-y-auto rounded-md border border-border bg-bg-base/40">
-              {billsFinderTab === "drafts" ? (
-                filteredFinderDrafts.length === 0 ? (
-                  <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                    {billsFinderQuery.trim().length > 0
-                      ? "No matching open drafts."
-                      : `No open drafts on ${activeDateFilter || "this date"}.`}
-                  </div>
-                ) : (
-                  <ul className="divide-y divide-border">
-                    {filteredFinderDrafts.map((draft) => (
-                      <li key={draft.id}>
-                        <button
-                          type="button"
-                          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-bg-selected"
-                          disabled={busy || loading}
-                          onClick={() => void openRecentDraftById(draft.id)}
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
-                              {draft.draftReference ?? draft.id.slice(0, 8)}
-                            </span>
-                            <span className="truncate font-medium text-text-primary">
-                              {draft.traderDisplayName}
-                            </span>
-                          </div>
-                          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                            {draft.lineCount} {draft.lineCount === 1 ? "line" : "lines"}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )
-              ) : dateFinalizedBillsLoading ? (
-                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                  Loading finalized bills…
-                </div>
-              ) : filteredFinderBills.length === 0 ? (
-                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                  {billsFinderQuery.trim().length > 0
-                    ? "No matching finalized bills."
-                    : `No finalized bills on ${activeDateFilter || "this date"}.`}
-                </div>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {filteredFinderBills.map((bill) => (
-                    <li key={bill.id}>
-                      <button
-                        type="button"
-                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs tabular-nums transition-colors hover:bg-bg-selected"
-                        disabled={busy || loading}
-                        onClick={() => void openFinalizedBillById(bill.id)}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
-                            {bill.billNumber}
-                          </span>
-                          <span className="truncate font-medium text-text-primary">
-                            {bill.traderDisplayName ?? bill.businessDate}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="text-[11px] text-muted-foreground">
-                            {bill.paymentStatus === "fully_paid"
-                              ? "Paid"
-                              : bill.paymentStatus === "partially_paid"
-                                ? "Partial"
-                                : bill.paymentStatus === "unpaid"
-                                  ? "Unpaid"
-                                  : bill.paymentStatus}
-                          </span>
-                          <span className="font-semibold text-text-primary">
-                            {formatDashboardMoney(bill.totalAmountMinor)}
-                          </span>
-                        </div>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
       <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_12.5rem]`}>
         <div className={`${POPUP_COLUMN} gap-2`}>
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--bg-navigation)] bg-bg-surface px-3 py-1.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]">
             <section className="min-w-0" aria-label="Buyer selection">
-              <div className="grid grid-cols-[18.5rem_minmax(0,1fr)] items-end gap-2">
-                {buyer ? (
-                  <div className="min-w-0 space-y-1">
-                    <Label>Buyer short code</Label>
-                    <div className="flex h-8 min-w-0 items-center justify-between gap-2 rounded-sm border border-input bg-bg-surface pl-2 pr-1 text-sm">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="shrink-0 rounded-sm bg-bg-selected px-1.5 py-0.5 font-mono text-xs font-semibold text-text-primary">
-                          {buyer.shortCode}
+              {buyer ? (
+                <div className="w-[18.5rem] space-y-1">
+                  <Label>Buyer short code</Label>
+                  <div className="flex h-8 min-w-0 items-center justify-between gap-2 rounded-sm border border-input bg-bg-surface pl-2 pr-1 text-sm">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded-sm bg-bg-selected px-1.5 py-0.5 font-mono text-xs font-semibold text-text-primary">
+                        {buyer.shortCode}
+                      </span>
+                      {buyer.displayName.trim().toLowerCase() !==
+                      buyer.shortCode.trim().toLowerCase() ? (
+                        <span className="truncate font-medium text-text-primary">
+                          {buyer.displayName}
                         </span>
-                        {buyer.displayName.trim().toLowerCase() !==
-                        buyer.shortCode.trim().toLowerCase() ? (
-                          <span className="truncate font-medium text-text-primary">
-                            {buyer.displayName}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          className="inline-flex h-6 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
-                          disabled={mutationsBlocked || lines.length > 0}
-                          onClick={() => {
-                            setBuyer(null);
-                            setHistory([]);
-                            setDirty(true);
-                            setFocusTarget("buyer");
-                          }}
-                        >
-                          Change
-                        </button>
-                        <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-                        <button
-                          type="button"
-                          className="inline-flex h-6 items-center rounded-sm border border-border bg-state-neutral-bg px-2 text-[11px] font-semibold text-text-primary transition-colors hover:bg-bg-selected disabled:pointer-events-none disabled:opacity-40"
-                          disabled={mutationsBlocked || busy}
-                          onClick={() => void shiftBuyer()}
-                        >
-                          Shift
-                        </button>
-                      </div>
+                      ) : null}
                     </div>
+                    <button
+                      type="button"
+                      className="inline-flex h-6 shrink-0 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
+                      disabled={mutationsBlocked || lines.length > 0}
+                      onClick={() => {
+                        setBuyer(null);
+                        setHistory([]);
+                        setDirty(true);
+                        setFocusTarget("buyer");
+                      }}
+                    >
+                      Change
+                    </button>
                   </div>
-                ) : canManageParties ? (
+                </div>
+              ) : canManageParties ? (
+                <div className="w-[18.5rem]">
                   <PartyIdentitySelector
                     compact
                     kind="buyer"
@@ -3166,39 +2875,6 @@ export function BuyerBillPopup({
                     disabled={mutationsBlocked || !canCreate || busy}
                     registrationMode="popup"
                     onCommit={commitBuyer}
-                    onQueryChange={(nextQuery) => {
-                      if (nextQuery.trim().length > 0) {
-                        setSelectedRecentDraftIndex(null);
-                      }
-                    }}
-                    onInputKeyDown={(event, query) => {
-                      if (query.trim().length > 0 || recentDrafts.length === 0) {
-                        return false;
-                      }
-                      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-                        event.preventDefault();
-                        setSelectedRecentDraftIndex((current) =>
-                          stepDraftCarouselIndex(current, "next", recentDrafts.length),
-                        );
-                        return true;
-                      }
-                      if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-                        event.preventDefault();
-                        setSelectedRecentDraftIndex((current) =>
-                          stepDraftCarouselIndex(current, "prev", recentDrafts.length),
-                        );
-                        return true;
-                      }
-                      if (event.key === "Enter" && selectedRecentDraftIndex !== null) {
-                        const picked = recentDrafts[selectedRecentDraftIndex];
-                        if (picked) {
-                          event.preventDefault();
-                          void openRecentDraftById(picked.id);
-                          return true;
-                        }
-                      }
-                      return false;
-                    }}
                     onCancelRegistration={() => {
                       setFocusTarget("farmer");
                       // Imperative focus: setFocusTarget is a no-op when already "farmer".
@@ -3208,211 +2884,29 @@ export function BuyerBillPopup({
                       }, 0);
                     }}
                   />
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Party registration capability is required to select a buyer.
-                  </p>
-                )}
-
-                <div className="flex h-8 min-w-0 items-center">
-                  {buyer ? (
-                    buyerDraftOnFilterDate ? (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="h-8 max-w-full truncate border-state-info/40 bg-state-info-bg/40 px-2.5 text-xs text-state-info hover:bg-state-info-bg"
-                        disabled={busy || loading}
-                        onClick={() => void openRecentDraftById(buyerDraftOnFilterDate.id)}
-                      >
-                        Open {buyerDraftOnFilterDate.draftReference ?? "draft"}
-                      </Button>
-                    ) : null
-                  ) : recentDrafts.length > 0 ? (
-                    (() => {
-                      const activeDraft =
-                        selectedRecentDraftIndex !== null
-                          ? (recentDrafts[selectedRecentDraftIndex] ?? null)
-                          : null;
-                      return (
-                        <div
-                          className={`flex h-8 w-full max-w-[15rem] items-center justify-between gap-1.5 rounded-md border px-2 text-xs ${
-                            activeDraft
-                              ? "border-accent-primary/40 bg-bg-selected text-text-primary"
-                              : "border-border bg-state-neutral-bg/60 text-muted-foreground"
-                          }`}
-                          aria-label="Recent open drafts"
-                          data-testid="buyer-recent-drafts"
-                        >
-                          {activeDraft && selectedRecentDraftIndex !== null ? (
-                            <button
-                              type="button"
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                              disabled={busy || loading}
-                              onClick={() => void openRecentDraftById(activeDraft.id)}
-                            >
-                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                                {selectedRecentDraftIndex + 1} / {recentDrafts.length}
-                              </span>
-                              <span className="truncate font-medium text-text-primary">
-                                {activeDraft.draftReference ?? activeDraft.id.slice(0, 8)} ·{" "}
-                                {activeDraft.traderDisplayName}
-                              </span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="truncate text-left font-medium hover:text-text-primary"
-                              disabled={busy || loading}
-                              onClick={() => {
-                                setBillsFinderTab("drafts");
-                                setBillsFinderOpen(true);
-                              }}
-                            >
-                              Open drafts ({recentDrafts.length})
-                            </button>
-                          )}
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 w-6 p-0"
-                              aria-label="Previous open draft"
-                              disabled={busy || loading}
-                              onClick={() => {
-                                setSelectedRecentDraftIndex((current) =>
-                                  stepDraftCarouselIndex(current, "prev", recentDrafts.length),
-                                );
-                                buyerInputRef.current?.focus();
-                              }}
-                            >
-                              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="h-6 w-6 p-0"
-                              aria-label="Next open draft"
-                              disabled={busy || loading}
-                              onClick={() => {
-                                setSelectedRecentDraftIndex((current) =>
-                                  stepDraftCarouselIndex(current, "next", recentDrafts.length),
-                                );
-                                buyerInputRef.current?.focus();
-                              }}
-                            >
-                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })()
-                  ) : isFilteringOtherDate ? (
-                    <div
-                      className="flex h-8 w-full max-w-[15rem] items-center truncate rounded-md border border-border bg-state-neutral-bg/60 px-2.5 text-xs text-muted-foreground"
-                      data-testid="buyer-recent-drafts-empty"
-                    >
-                      No open drafts for {activeDateFilter}.
-                    </div>
-                  ) : null}
                 </div>
-              </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Party registration capability is required to select a buyer.
+                </p>
+              )}
             </section>
             <header
-              className="flex shrink-0 items-center gap-1.5 border-l border-border pl-3"
-              aria-label="Draft details"
+              className="flex shrink-0 flex-col items-end justify-center gap-0.5 border-l border-border pl-3"
+              aria-label="Bill identity"
             >
               <span
-                className="inline-flex h-8 w-[6.75rem] shrink-0 items-center justify-center truncate rounded-sm border border-border bg-state-neutral-bg px-2 font-mono text-xs font-semibold text-text-primary"
-                title={draftReference}
+                className="font-mono text-sm font-semibold leading-none text-text-primary"
+                data-testid="buyer-bill-number"
               >
-                {draftReference}
+                {billNumberLabel}
               </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Label htmlFor={`${baseId}-date-filter`} className="sr-only">
-                  Date
-                </Label>
-                <div
-                  className={cn(
-                    "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
-                    isFilteringOtherDate
-                      ? "border-state-info/50 bg-state-info-bg/40"
-                      : "border-border",
-                  )}
-                >
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 w-6 p-0"
-                    aria-label="Previous day"
-                    disabled={busy || loading || !activeDateFilter}
-                    onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, -1))}
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                  <Input
-                    id={`${baseId}-date-filter`}
-                    type="date"
-                    aria-label="Filter date"
-                    className={cn(
-                      "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
-                      isFilteringOtherDate && "font-semibold text-state-info",
-                    )}
-                    value={activeDateFilter}
-                    disabled={busy || loading}
-                    onChange={(event) => {
-                      const nextDate = event.target.value;
-                      setBillDateFilter(nextDate || context.workingDate || "");
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 w-6 p-0"
-                    aria-label="Next day"
-                    disabled={busy || loading || !canStepNextDate}
-                    onClick={() => setBillDateFilter(stepIsoDate(activeDateFilter, 1))}
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
-                  disabled={busy || loading || !isFilteringOtherDate || !context.workingDate}
-                  onClick={() => setBillDateFilter(context.workingDate ?? "")}
-                >
-                  Today
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="h-8 w-[4.75rem] shrink-0 justify-center gap-1 px-1.5"
-                  aria-label="Find bills and drafts"
-                  disabled={busy || loading}
-                  onClick={() => {
-                    setBillsFinderQuery(buyer?.shortCode ?? "");
-                    setBillsFinderTab("drafts");
-                    setBillsFinderOpen(true);
-                  }}
-                >
-                  <FileText
-                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span>Bills</span>
-                  <span className="rounded-sm bg-state-neutral-bg px-1 font-mono text-[10px] font-semibold tabular-nums text-text-primary">
-                    {recentDrafts.length}
-                  </span>
-                </Button>
-              </div>
+              <time
+                dateTime={billDateDisplay || undefined}
+                className="font-mono text-[11px] tabular-nums leading-none text-muted-foreground"
+              >
+                {billDateDisplay || "—"}
+              </time>
             </header>
           </div>
 
@@ -4142,8 +3636,8 @@ export function BuyerBillPopup({
               </div>
               {history.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  {historyScope === "date" && activeDateFilter
-                    ? `No buyer bills on ${activeDateFilter}.`
+                  {historyScope === "date" && workingDateScope
+                    ? `No buyer bills on ${workingDateScope}.`
                     : "No prior buyer bills."}
                 </p>
               ) : (

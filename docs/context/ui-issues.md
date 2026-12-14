@@ -1,3 +1,17 @@
+Resolved (2026-12-14): Billing three-pane laptop density — Buyer/Farmer side panes use `15rem` below `2xl` (1536px) and `20rem` at `2xl+`; side titles/rows/search tighten on laptop; list tab strip uses short labels (`Drafts` / `Remaining` / `Received`, etc.) while card headers keep full names.
+Resolved (2026-12-14): Buyer Bill Open drafts carousel and in-bill Bills finder removed; top identity shows bill number + read-only date (`New` when blank); draft browse stays on the left Buyer Drafts list.
+Resolved (2026-12-14): Buyer Bill top bar keeps a read-only bill date only (no draft-ref / date picker / Today / Bills); buyer-chip Shift button removed; bare keyboard Shift still clears the party.
+
+Resolved (2026-12-14): Ctrl+←/→ into the middle Open bills section on a working buyer draft focuses Farmer short code (Buyer short code if no buyer yet) so line entry can start immediately; posted bills keep tab-chrome focus.
+
+Resolved (2026-12-14): Ctrl+←/→ still cycles Buyer/workspace/Farmer after focus lands in a bill line INPUT (opening a draft); plain ←/→ remain blocked on editables.
+Resolved (2026-12-14): Section navigation uses Ctrl+←/→ instead of bare Shift so Windows Sticky Keys no longer interrupts; bare Shift stays party-clear only.
+Resolved (2026-12-14): Open bills tab titles show buyer/farmer short codes with the draft/bill label (`KA · D-00012`), seeded from side lists and updated live when the party changes.
+Resolved (2026-12-14): Conflict-free billing keyboard — Shift cycles the three sections; ←/→ cycle tabs inside the focused section only; ↑/↓ browse side-list rows; focusin syncs section to the pane under focus; buyer draft carousel arrows off in workspace mode.
+Resolved (2026-12-14): Middle Open bills ←/→ — when the workspace section is focused, Left/Right cycle Open bills tabs (wrap); side panes keep their own list-tab cycling; editable fields still skip.
+Resolved (2026-12-14): Side-pane ↑/↓ bill browse — Buyer Shift no longer steals focus to the short-code INPUT; side row keeps keyboard focus so ↑/↓ move through each bill in the active tab and Enter opens it; selection preserved across dashboard refresh.
+Resolved (2026-12-14): Billing keyboard — middle bill stays focus home; ←/→ no longer cycle the three panes and instead switch tabs inside the focused side pane; Buyer/Farmer Shift clears the party and hands focus to the matching side list (↑/↓ + Enter load).
+Resolved (2026-12-14): Middle bill tab strip always visible with a trailing `+` icon button (`New buyer bill`, same `forceNew` path as F10); empty-state copy kept below when no tabs are open.
 Resolved (2026-12-14): Billing Staff workspace redesigned to three panes — fixed left Buyer list tabs, middle multi-tab bill workspace (F10/F9 + Enter-from-list), fixed right Farmer list tabs; Recent bills section removed; F4–F8/Returns/Reports remain overlays; ←/→ section focus and ↑/↓ list navigation added.
 Resolved (2026-12-05): Dashboard Recent bills table uses compact row/type overrides; shared Table default unchanged.
 Resolved (2026-12-06): Top connection strip hidden while a workspace is shown (kept on Setup / Sign-in); AccountMenu trigger shows stall name over role label (Owner / Billing Staff / Cashier) beside the profile icon.

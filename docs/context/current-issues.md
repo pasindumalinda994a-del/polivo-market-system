@@ -1,4 +1,4 @@
-﻿# Current issues
+# Current issues
 
 ## Devices page PGRST202 — missing Phase 14 RPCs (2026-11-03)
 
@@ -2799,5 +2799,329 @@ Issue #57 held temporary codes until settled, but an **open draft** was treated 
 - Typecheck: `@polivo/desktop` and `@polivo/stall-service` clean.
 - Live Electron confirmation pending operator.
 
-NOW:
-(none — #62 fixed above; awaiting operator retest)
+## 63. Billing workspace keyboard: Shift handoff to side lists (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace (Buyer / middle bill / Farmer)
+
+### Requirement (owner)
+
+- Stop ←/→ cycling the three panes; keep the middle bill as the normal focus home.
+- **Shift** on a Buyer Bill clears the buyer and focuses the **left** Buyer Drafts list so ↑/↓ browse and Enter loads a bill.
+- Same for Farmer Bill → clear farmer and focus the **right** Unpaid list.
+- ←/→ only move between tabs **inside** the focused side pane (Buyer: Drafts / Remaining / Received; Farmer: Unpaid / Remaining / Paid).
+
+### Fix (code, 2026-12-14)
+
+- `BillingStaffWorkspace.tsx`: Removed buyer↔workspace↔farmer arrow cycling. ←/→ now cycle `buyerListTab` / `farmerListTab` only when that side is focused. Added `shiftToSideList(side)` (sets section + primary tab + DOM focus on the side pane). Opening a bill still returns focus to the middle workspace.
+- `BuyerBillPopup.tsx` / `App.tsx`: After Shift (button or bare Shift), call `onShiftToSideList("buyer")`. Empty-buyer Shift still loads the inline draft carousel when no handoff callback is wired.
+- `FarmerBillPopup.tsx` / `App.tsx`: Added Shift button + bare Shift (`shiftFarmer`) that clears the farmer and calls `onShiftToSideList("farmer")`.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open F10, select a buyer, press **Shift** (or the Shift button) → buyer clears; left Buyer Drafts is focused; ↑/↓ move the list; Enter opens the bill in the middle.
+3. With the left pane focused, ←/→ switch Drafts ↔ Remaining ↔ Received (not the three panes).
+4. Open F9, select a farmer, press **Shift** → farmer clears; right Unpaid list is focused; same ↑/↓ / Enter / ←/→ tab behavior.
+5. Confirm middle bill stays focused by default and ←/→ do nothing at workspace level until a side pane is focused (or Shift hands off).
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` — 23 files / 169 passed (side-tab arrows, Shift → buyer list handoff, farmer Shift + `onShiftToSideList`).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator.
+
+## 64. Side-pane ↑/↓ bill browse after Shift (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace side lists (Buyer Drafts, etc.)
+
+### Symptom (owner)
+
+Up/Down arrows should move through each bill inside a side tab (example: Buyer Drafts), but after Shift the list looked focused while arrows did nothing.
+
+### Root cause
+
+↑/↓ only run when `focusedSection` is buyer/farmer **and** the event target is not an editable field. Buyer Shift called `resetToBuyerSelect()` → `setFocusTarget("buyer")`, which refocused the middle Buyer short code INPUT and raced (and usually beat) `shiftToSideList`’s deferred row focus. The pane could show `data-focused="true"` while ↑/↓ were blocked by `isEditableTarget`, or stolen by the in-popup draft carousel. Selection index also reset to 0 on every dashboard poll.
+
+### Fix (code, 2026-12-14)
+
+- `BuyerBillPopup.tsx`: When `onShiftToSideList` is set, Shift clears the buyer **without** focusing the short-code INPUT; empty-buyer Shift only hands off to the side list.
+- `BillingStaffWorkspace.tsx`: `focusSideListPane` blurs outside editables and focuses the selected row by id; ↑/↓ and side-pane mousedown keep DOM focus on the highlighted row; selection is preserved by stable `controlId` across dashboard refresh (reset to 0 only on list-tab change).
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open F10, select a buyer, press **Shift** → left Buyer Drafts row has keyboard focus (not the buyer input).
+3. Press ↓ / ↑ → highlight moves through each draft bill; Enter opens the selected bill in the middle.
+4. Click the left pane (or Farmer pane after F9 Shift) and confirm ↑/↓ still browse that tab’s rows.
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` — 23 files / 170 passed (Shift row focus + ↑/↓ / Enter on Buyer Drafts).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator.
+
+## 65. ←/→ cycle middle Open bills tabs (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff middle Open bills tab strip
+
+### Requirement (owner)
+
+Left/Right arrows already cycle tabs inside the focused side pane. They should also move between middle **Open bills** tabs when the workspace section is focused.
+
+### Fix (code, 2026-12-14)
+
+- `billing-workspace-tabs.ts`: Added `stepBillTab(state, prev|next)` with wrap-around.
+- `BillingStaffWorkspace.tsx`: When `focusedSection === "workspace"` and the target is not editable, ←/→ call `stepBillTab` and reset tab layers (same as clicking a tab). Side-pane ←/→ behavior unchanged. Editable fields still skip so caret / draft carousel keep working.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open two buyer bills (F10 twice) so two Open bills tabs are visible.
+3. Click the middle workspace (not an input) → press ← / → → active Open bills tab switches and wraps.
+4. Confirm Buyer Drafts / Farmer list tabs still use ←/→ only while that side pane is focused.
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` — 23 files / 172 passed (`stepBillTab` wrap + middle Open bills ←/→).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator.
+
+## 66. Conflict-free Billing Staff keyboard layout (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace (Buyer / middle Open bills / Farmer)
+
+### Requirement (owner)
+
+Unify chrome keys without conflicts:
+
+| Key | Job |
+|-----|-----|
+| **Shift** | Move between the three **sections** (Buyer / middle / Farmer) |
+| **← / →** | Move between **tabs inside** the focused section |
+| **↑ / ↓** | Move through **items inside** the active tab (side lists only; middle leaves bill internals alone) |
+
+Middle bill remains the primary work surface for typing. Party-clear Shift on a selected buyer/farmer still hands off to that side list.
+
+### Root cause (pre-fix)
+
+- Shift only cleared party → side list; it never cycled Buyer ↔ middle ↔ Farmer.
+- `focusedSection` went stale when focus moved into the middle bill (tabbing / clicking), so ←/→ could still change **side** tabs.
+- Empty-buyer Open drafts carousel reused the same arrows as side-list browse and Open bills tabs.
+
+### Fix (code, 2026-12-14)
+
+- `billing-workspace-keyboard.ts`: Section cycle order, chrome arrow routing, editable detection, `data-section` focus mapping.
+- `BillingStaffWorkspace.tsx`: `focusin` syncs `focusedSection` from `[data-section]`; bare Shift (outside bill root / editables) advances sections; empty-bill Shift cycles via `onShiftSectionCycle`.
+- `BuyerBillPopup.tsx` / `FarmerBillPopup.tsx` / `App.tsx`: `data-billing-bill-root`, party-clear vs section-cycle Shift, carousel arrows gated when `onShiftToSideList` is wired.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Click Buyer Drafts → bare **Shift** → middle Open bills chrome focused; Shift again → Farmer Unpaid; Shift again → Buyer Drafts.
+3. Open two buyer bills → focus middle (not an input) → ←/→ cycle Open bills only.
+4. Click left pane → ←/→ cycle Buyer list tabs; ↑/↓ browse rows; Enter opens → middle focused.
+5. Select a buyer on F10 → **Shift** still clears and lands on Buyer Drafts (party-clear).
+6. With empty buyer short code focused, confirm Open drafts carousel arrows do **not** steal ←/→/↑/↓ (browse drafts from the left list instead).
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` — 24 files / 178 passed (section cycle router, focusin sync, Shift from side list → workspace, carousel gate).
+- Typecheck: `@polivo/desktop` renderer (`tsconfig.web.json`) clean.
+- Live Electron confirmation pending operator.
+
+## 67. Open bills tabs show party short codes (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff middle Open bills tab strip
+
+### Requirement (owner)
+
+Middle section Open bills tabs should show the **buyer code or farmer code** as well as the draft/bill label.
+
+### Root cause
+
+`billTabTitle` only used `draftReference` or generics (`New buyer bill`, …). `PopupContext` had `partyId` but no short code, and side-list opens did not pass `partyShortCode` into the tab.
+
+### Fix (code, 2026-12-14)
+
+- `PopupContext.partyShortCode` + `billTabTitle` format `KA · D-00012` / code-only / ref-only.
+- Side-list open paths seed `partyShortCode` into bill tab context.
+- `onBillTabMetaChange` from Buyer/Farmer bills keeps the active tab title live when a party is selected or cleared.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open a Buyer Drafts row for `KA` / `D-00012` → Open bills tab reads `KA · D-00012`.
+3. F10 blank tab → select buyer `KA` → tab becomes `KA` (then includes draft ref once a draft exists).
+4. Open a Farmer Unpaid / issued bill → tab shows farmer short code with the farmer bill label.
+5. Shift-clear party → code drops from the tab title.
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` — 24 files / 180 passed (title format + seeded Open bills label + live retitle).
+- Typecheck: `@polivo/desktop` renderer (`tsconfig.web.json`) clean.
+- Live Electron confirmation pending operator.
+
+## 68. Section nav key: Ctrl+Left/Right instead of bare Shift (Sticky Keys) (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace on Windows
+
+### Symptom (owner)
+
+Using **Shift** to move between Buyer / middle / Farmer sections triggers the Windows **Sticky Keys** dialog ("press the SHIFT key 5 times"), stealing focus from Polivo. Owner asked for a better section key / UX.
+
+### Root cause
+
+#66 bound **bare Shift** to cycle the three sections. Rapid hops hit Windows' accessibility shortcut. That is an OS conflict, not a Polivo crash.
+
+### Fix (code, 2026-12-14)
+
+- **Ctrl+Left / Ctrl+Right** cycle sections (wrap); bare Shift no longer moves sections.
+- Bare **Shift** (and the Shift button) still **party-clear** to matching side list only.
+- Empty-party bare Shift is a no-op in workspace mode (use Ctrl+arrows for sections).
+- Plain Left/Right still cycle tabs inside the focused section; Up/Down still browse side lists.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Focus Buyer Drafts then Ctrl+Right to middle Open bills; Ctrl+Right to Farmer; Ctrl+Left wraps back.
+3. Press bare **Shift** several times on a side list — no Sticky Keys; section stays put.
+4. Select a buyer on F10 then **Shift** still clears and lands on Buyer Drafts.
+5. Confirm plain Left/Right still switch list tabs / Open bills tabs when that section is focused.
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` — 24 files / 180 passed (Ctrl+arrow section cycle; bare Shift side-list no-op; empty farmer Shift no-op).
+- Typecheck: `@polivo/desktop` renderer (`tsconfig.web.json`) clean.
+- Live Electron confirmation pending operator.
+
+## 69. Ctrl+Left/Right section cycle while typing in bill inputs (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace after opening a buyer draft
+
+### Symptom (owner)
+
+Ctrl+Left/Right moves sections correctly. Opening a buyer from Drafts focuses the next line to type (good). After that, Ctrl+Left/Right no longer moves the section.
+
+### Root cause
+
+The Ctrl+Left/Right handler in `BillingStaffWorkspace` returned early when `isEditableKeyboardTarget` was true, so focus in a bill line INPUT blocked section chrome.
+
+### Fix (code, 2026-12-14)
+
+- Ctrl+Left/Right always cycles sections (including when focus is in an INPUT).
+- Plain Left/Right / Up/Down still skip editables so caret and list chrome stay correct.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Ctrl+Right into the middle pane, open a Buyer Drafts row, line entry input is focused.
+3. Press **Ctrl+Right** / **Ctrl+Left** — section still cycles (Farmer / Buyer / middle).
+4. Confirm typing Left/Right in an input does not steal section tabs.
+
+### Verification so far
+
+- Desktop Vitest: `BillingStaffWorkspace` Ctrl+arrows while INPUT focused — passed; renderer typecheck clean.
+- Live Electron confirmation pending operator.
+
+## 70. Middle section focuses Farmer short code on working bill (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace after Ctrl+←/→ into Open bills
+
+### Symptom (owner)
+
+Ctrl into the middle section left focus on Open bills chrome (tab button). On a working buyer bill the operator could not start typing the next line until they clicked Farmer short code.
+
+### Root cause
+
+`shiftSectionCycle` → workspace called `focusWorkspaceChrome()`, which focused `#billing-bill-tab-…` (or the pane). It never asked the active bill to focus its entry field. Opening a draft from the list already focused farmer via bill internals; re-entering middle via Ctrl+arrows did not.
+
+### Fix (code, 2026-12-14)
+
+- Workspace `billEntryFocusRef` + `onRegisterEntryFocus` from the active bill tab.
+- Landing on workspace prefers the registered entry focus (deferred); else tab-chrome fallback.
+- Buyer draft: buyer selected → Farmer short code; no buyer yet → Buyer short code.
+- Farmer preparation: Farmer short code when no farmer selected yet (same start-working intent).
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open a working buyer bill with a buyer selected → Ctrl to Farmer pane → Ctrl back to middle → Farmer short code is focused (not the Open bills tab).
+3. Blank F10 with no buyer → Ctrl away and back → Buyer short code focused.
+4. Posted / no-entry bills still land on tab chrome as before.
+
+### Verification so far
+
+- Desktop Vitest: `BillingStaffWorkspace` “Ctrl back to middle… focuses Farmer short code” — passed; renderer typecheck clean.
+- Live Electron confirmation pending operator.
+
+## 71. Buyer bill date-only chrome; drop Shift button (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff Buyer Bill top bar
+
+### Symptom (owner)
+
+Draft details chrome showed draft ref (`D-00024`), date picker/stepper, **Today**, and **Bills** with a count. Buyer short-code chip also had a visible **Shift** button. Owner asked to keep bill date only (no picker) and remove Shift from that section.
+
+### Root cause
+
+Top-bar Draft details was a full date-filter + finder entry cluster; party-clear was exposed as both a chip button and keyboard Shift.
+
+### Fix (code, 2026-12-14)
+
+- Replaced Draft details with a read-only `<time>` bill date (draft business date, else working date).
+- Removed date picker, Today, Bills, and draft-ref pill from the buyer bill top bar.
+- Locked Open drafts / Purchase history / Bills finder listing to working date (Today).
+- Removed the Shift button beside Change; bare keyboard Shift party-clear remains.
+- Bills finder dialog still opens from the empty-buyer Open drafts control.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open a buyer bill → top bar shows only the bill date (no D-ref / date picker / Today / Bills).
+3. Buyer chip has Change only (no Shift button); bare **Shift** still clears the buyer.
+4. Purchase history stays on Today; draft browse is the left Buyer Drafts list (in-bill Open drafts removed in #72).
+
+### Verification so far
+
+- Desktop Vitest: `buyer-bill-shift` 10/10; `BillingStaffWorkspace` Shift-via-keyboard cases passed; renderer typecheck clean.
+- Live Electron confirmation pending operator.
+
+## 72. Drop Open drafts carousel; bill number on top (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff Buyer Bill top bar
+
+### Symptom (owner)
+
+After #71, empty-buyer state still showed **Open drafts (N)** with carousel arrows (and Bills finder behind it). Draft/bill number was missing from the top strip (date-only).
+
+### Root cause
+
+In-bill recent-drafts carousel remained as a second draft-browse path beside the left Buyer Drafts list; bill number was removed with the old Draft details cluster.
+
+### Fix (code, 2026-12-14)
+
+- Removed Open drafts carousel UI, carousel keyboard on buyer input, and the Bills finder dialog/state.
+- Top identity block: primary mono bill number (`D-00024` / posted bill number / `New`) with secondary read-only date.
+- Draft browse stays on the left Buyer Drafts list.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`.
+2. Open a blank buyer bill → top shows **New** + date; no Open drafts (N) control.
+3. Select a buyer / open a draft → top shows `D-…` + date.
+4. Confirm left Buyer Drafts still opens bills; keyboard Shift still clears the buyer.
+
+### Verification so far
+
+- Desktop Vitest: `buyer-bill-shift` 10/10; renderer typecheck clean.
+- Live Electron confirmation pending operator.

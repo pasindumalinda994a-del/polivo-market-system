@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -155,7 +155,7 @@ function installBridges(sales: Record<string, unknown>): void {
   (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = sales;
 }
 
-function renderBill(): void {
+function renderBill(overrides?: { onShiftToSideList?: () => void }): void {
   render(
     <BuyerBillPopup
       context={context}
@@ -175,6 +175,7 @@ function renderBill(): void {
       onRegisterEscapeEntry={() => undefined}
       onDraftMutated={() => undefined}
       onRequestClose={() => undefined}
+      onShiftToSideList={overrides?.onShiftToSideList}
     />,
   );
 }
@@ -183,6 +184,25 @@ async function selectBuyer(): Promise<void> {
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText("Buyer short code"), "KS");
   await user.keyboard("{Enter}");
+}
+
+function pressBareShift(): void {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+  window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+}
+
+function expectBillIdentityChrome(
+  billNumber: string,
+  expectedDate: string = workingDate,
+): void {
+  const identity = screen.getByLabelText("Bill identity");
+  expect(within(identity).getByTestId("buyer-bill-number").textContent).toBe(billNumber);
+  expect(identity.textContent).toContain(expectedDate);
+  expect(screen.queryByTestId("buyer-recent-drafts")).toBeNull();
+  expect(screen.queryByLabelText("Filter date")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Today" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Find bills and drafts" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Shift" })).toBeNull();
 }
 
 describe("Buyer bill Shift and one open draft per working date", () => {
@@ -211,7 +231,8 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     renderBill();
 
     await selectBuyer();
-    expect(await screen.findByText("D-00009")).toBeTruthy();
+    expect(await screen.findByText("Kasun")).toBeTruthy();
+    expectBillIdentityChrome("D-00009");
     expect(screen.getAllByText("Tomato")).toHaveLength(2);
     expect(createDraft).not.toHaveBeenCalled();
     expect(listDrafts).toHaveBeenCalledWith({
@@ -220,7 +241,7 @@ describe("Buyer bill Shift and one open draft per working date", () => {
       limit: 20,
     });
 
-    await user.click(screen.getByRole("button", { name: "Shift" }));
+    pressBareShift();
     await waitFor(() => {
       expect(screen.getByLabelText("Buyer short code")).toBeTruthy();
     });
@@ -236,7 +257,7 @@ describe("Buyer bill Shift and one open draft per working date", () => {
 
     await user.type(screen.getByLabelText("Buyer short code"), "KS");
     await user.keyboard("{Enter}");
-    expect(await screen.findByText("D-00009")).toBeTruthy();
+    expect(await screen.findByText("Kasun")).toBeTruthy();
     expect(screen.getAllByText("Tomato")).toHaveLength(2);
     expect(createDraft).not.toHaveBeenCalled();
     expect(getDraft).toHaveBeenCalledTimes(2);
@@ -374,7 +395,8 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     await user.type(await screen.findByLabelText("Buyer short code"), "gh.");
     await user.keyboard("{Enter}");
     expect(await screen.findByText("Opened the working bill for this buyer.")).toBeTruthy();
-    expect(await screen.findByText("D-00019")).toBeTruthy();
+    expect(await screen.findByText("gh.")).toBeTruthy();
+    expectBillIdentityChrome("D-00019", "2026-12-07");
     expect(listDrafts).toHaveBeenCalledWith({
       traderId: tempBuyer.id,
       limit: 20,
@@ -523,32 +545,37 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     expect(getDraft).toHaveBeenCalledWith(tempDraft.id);
   });
 
-  it("triggers Shift on standalone keyboard Shift tap (not Shift+key) and loads recent drafts via ArrowLeft/ArrowRight + Enter", async () => {
-    const user = userEvent.setup();
-    const secondDraftItem = {
-      ...listItem,
-      id: "sale-draft-2",
-      draftReference: "D-00010",
-      traderDisplayName: "Nimal",
-      lineCount: 1,
-      updatedAt: "2026-12-08T09:10:00.000Z",
-    };
-    const secondDraftRecord = {
-      ...draftRecord,
-      id: "sale-draft-2",
-      draftReference: "D-00010",
-    };
-    const listDrafts = vi.fn(async (input?: { traderId?: string }) => ({
+  it("calls onShiftToSideList after Shift clears the buyer", async () => {
+    const onShiftToSideList = vi.fn();
+    installBridges({
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+      getDraft: vi.fn(),
+      createDraft: vi.fn(),
+      updateDraft: vi.fn(),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    });
+    renderBill({ onShiftToSideList });
+
+    await selectBuyer();
+    expect(await screen.findByText("Kasun")).toBeTruthy();
+    expectBillIdentityChrome("New");
+    pressBareShift();
+    expect(onShiftToSideList).toHaveBeenCalledTimes(1);
+    expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
+  });
+
+  it("triggers Shift on standalone keyboard Shift tap (not Shift+key)", async () => {
+    const listDrafts = vi.fn(async () => ({
       ok: true as const,
-      data: {
-        items: input?.traderId ? [listItem] : [secondDraftItem, listItem],
-        nextCursor: null,
-      },
+      data: { items: [listItem], nextCursor: null },
     }));
-    const getDraft = vi.fn(async (id: string) => ({
-      ok: true as const,
-      data: id === secondDraftRecord.id ? secondDraftRecord : draftRecord,
-    }));
+    const getDraft = vi.fn(async () => ({ ok: true as const, data: draftRecord }));
     const updateDraft = vi.fn(async () => ({
       ok: true as const,
       data: { ...draftRecord, revision: draftRecord.revision + 1 },
@@ -566,7 +593,8 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     renderBill();
 
     await selectBuyer();
-    expect(await screen.findByText("D-00009")).toBeTruthy();
+    expect(await screen.findByText("Kasun")).toBeTruthy();
+    expectBillIdentityChrome("D-00009");
 
     // Shift + K (combo) must NOT trigger Shift.
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
@@ -575,154 +603,76 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     expect(screen.queryByLabelText("Buyer short code")).toBeNull();
 
     // Standalone Shift tap saves current draft and focuses Buyer short code.
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+    pressBareShift();
 
     const buyerInput = await screen.findByLabelText("Buyer short code");
     await waitFor(() => {
       expect(document.activeElement).toBe(buyerInput);
     });
-    const switcher = await screen.findByTestId("buyer-recent-drafts");
-    expect(switcher.textContent).toContain("Open drafts (2)");
-    expect(switcher.textContent).not.toContain("D-00010");
-    expect(switcher.textContent).not.toContain("D-00009");
-
-    // ArrowDown / ArrowRight move forward (latest down), ArrowUp / ArrowLeft move back up,
-    // showing only the single active draft at a time; Enter loads it.
-    await user.keyboard("{ArrowDown}");
-    expect(switcher.textContent).toContain("1 / 2");
-    expect(switcher.textContent).toContain("D-00010");
-    expect(switcher.textContent).not.toContain("D-00009");
-
-    await user.keyboard("{ArrowRight}");
-    expect(switcher.textContent).toContain("2 / 2");
-    expect(switcher.textContent).toContain("D-00009");
-    expect(switcher.textContent).not.toContain("D-00010");
-
-    await user.keyboard("{ArrowUp}");
-    expect(switcher.textContent).toContain("1 / 2");
-    expect(switcher.textContent).toContain("D-00010");
-    expect(switcher.textContent).not.toContain("D-00009");
-
-    await user.keyboard("{Enter}");
-    expect(await screen.findByText("D-00010")).toBeTruthy();
-    expect(getDraft).toHaveBeenCalledWith("sale-draft-2");
+    expect(screen.queryByTestId("buyer-recent-drafts")).toBeNull();
+    expectBillIdentityChrome("New");
+    expect(updateDraft).toHaveBeenCalledTimes(1);
   });
 
-  it("defaults Filter date to Today, filters Open drafts and Purchase history by date, and creates new bills on Today", async () => {
-    const user = userEvent.setup();
-    const pastDate = "2026-12-07";
-    const emptyPastDate = "2026-12-06";
-    const pastDraftItem = {
-      ...listItem,
-      id: "sale-draft-past",
-      draftReference: "D-00005",
-      businessDate: pastDate,
-      traderDisplayName: "Kamal",
-      lineCount: 1,
-    };
-    const listDrafts = vi.fn(async (input?: { traderId?: string; businessDate?: string }) => {
-      if (input?.businessDate === pastDate) {
-        return { ok: true as const, data: { items: [pastDraftItem], nextCursor: null } };
-      }
-      if (input?.businessDate === emptyPastDate) {
-        return { ok: true as const, data: { items: [], nextCursor: null } };
-      }
-      return { ok: true as const, data: { items: [listItem], nextCursor: null } };
+  it("does not show Open drafts chrome in workspace mode after Shift", async () => {
+    installBridges({
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [listItem], nextCursor: null },
+      })),
+      getDraft: vi.fn(async () => ({ ok: true as const, data: draftRecord })),
+      createDraft: vi.fn(),
+      updateDraft: vi.fn(async () => ({
+        ok: true as const,
+        data: { ...draftRecord, revision: draftRecord.revision + 1 },
+      })),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
     });
-    const listTraderBills = vi.fn(
-      async (input?: { traderId?: string; businessDateFrom?: string; businessDateTo?: string }) => {
-        if (input?.businessDateFrom === emptyPastDate) {
-          return {
-            ok: true as const,
-            data: {
-              items: [
-                {
-                  id: "tb-past",
-                  saleId: "sale-past",
-                  traderId: buyer.id,
-                  traderDisplayName: buyer.displayName,
-                  billNumber: "T-00001",
-                  businessDate: emptyPastDate,
-                  totalAmountMinor: 500_000,
-                  paymentStatus: "paid",
-                  finalizedAt: "2026-12-06T09:00:00.000Z",
-                },
-              ],
-              nextCursor: null,
-            },
-          };
-        }
-        return { ok: true as const, data: { items: [], nextCursor: null } };
-      },
-    );
-    const createDraft = vi.fn(async (input: { businessDate?: string }) => ({
+    const onShiftToSideList = vi.fn();
+    renderBill({ onShiftToSideList });
+
+    await selectBuyer();
+    expect(await screen.findByText("Kasun")).toBeTruthy();
+    expectBillIdentityChrome("D-00009");
+    const farmerInput = await screen.findByLabelText("Farmer short code");
+    farmerInput.focus();
+    pressBareShift();
+    await waitFor(() => {
+      expect(onShiftToSideList).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
+    expect(screen.queryByTestId("buyer-recent-drafts")).toBeNull();
+    expectBillIdentityChrome("New");
+  });
+
+  it("shows bill number with date and scopes Purchase history to working date", async () => {
+    const listDrafts = vi.fn(async () => ({
       ok: true as const,
-      data: { ...draftRecord, businessDate: input.businessDate ?? workingDate },
+      data: { items: [listItem], nextCursor: null },
+    }));
+    const listTraderBills = vi.fn(async () => ({
+      ok: true as const,
+      data: { items: [], nextCursor: null },
     }));
 
     installBridges({
       listDrafts,
-      getDraft: vi.fn(async () => ({
-        ok: true as const,
-        data: {
-          ...draftRecord,
-          id: pastDraftItem.id,
-          draftReference: "D-00005",
-          businessDate: pastDate,
-        },
-      })),
-      createDraft,
+      getDraft: vi.fn(async () => ({ ok: true as const, data: draftRecord })),
+      createDraft: vi.fn(),
       updateDraft: vi.fn(),
       listTraderBills,
     });
     renderBill();
 
-    // Defaults to Today and fetches Today's open drafts.
-    const dateInput = screen.getByLabelText("Filter date") as HTMLInputElement;
-    expect(dateInput.value).toBe(workingDate);
-    await waitFor(() => {
-      expect(listDrafts).toHaveBeenCalledWith({
-        limit: 100,
-        businessDate: workingDate,
-      });
-    });
+    expectBillIdentityChrome("New");
+    expect(screen.queryByTestId("buyer-recent-drafts")).toBeNull();
 
-    // Switching to another date filters Open drafts to that date.
-    fireEvent.change(dateInput, { target: { value: pastDate } });
-    await waitFor(() => {
-      expect(listDrafts).toHaveBeenCalledWith({
-        limit: 100,
-        businessDate: pastDate,
-      });
-    });
-    expect(await screen.findByTestId("buyer-recent-drafts")).toBeTruthy();
-
-    // Switching to a date with no open drafts shows an explicit empty notice.
-    fireEvent.change(dateInput, { target: { value: emptyPastDate } });
-    expect(await screen.findByText(`No open drafts for ${emptyPastDate}.`)).toBeTruthy();
-
-    // Selecting a buyer on a past date with no draft starts a new bill on Today
-    // and filters Purchase history by the selected date.
     await selectBuyer();
-    expect(
-      await screen.findByText(
-        `No open draft for ${buyer.displayName} on ${emptyPastDate}. Started a new bill on Today (${workingDate}).`,
-      ),
-    ).toBeTruthy();
-    await waitFor(() => {
-      expect(listTraderBills).toHaveBeenCalledWith({
-        traderId: buyer.id,
-        limit: 10,
-        businessDateFrom: emptyPastDate,
-        businessDateTo: emptyPastDate,
-      });
-    });
-    expect(await screen.findByText(/T-00001/)).toBeTruthy();
-
-    // Clicking Today resets the filter back to Today and reloads Purchase history for Today.
-    await user.click(screen.getByRole("button", { name: "Today" }));
-    expect(dateInput.value).toBe(workingDate);
+    expect(await screen.findByText("Kasun")).toBeTruthy();
+    expectBillIdentityChrome("D-00009");
     await waitFor(() => {
       expect(listTraderBills).toHaveBeenCalledWith({
         traderId: buyer.id,

@@ -166,6 +166,7 @@ function renderPopup(overrides?: {
   billId?: string | null;
   partyId?: string | null;
   canPay?: boolean;
+  onShiftToSideList?: () => void;
 }) {
   return render(
     <FarmerBillPopup
@@ -195,6 +196,7 @@ function renderPopup(overrides?: {
       onRegisterSaveClose={() => undefined}
       onDraftMutated={() => undefined}
       onRequestClose={() => undefined}
+      onShiftToSideList={overrides?.onShiftToSideList}
     />,
   );
 }
@@ -485,5 +487,39 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     expect(bodyRows).toHaveLength(2);
     expect(within(bodyRows[0]!).getByText("Beans")).toBeInTheDocument();
     expect(within(bodyRows[1]!).getByText("Carrot")).toBeInTheDocument();
+  });
+
+  it("Shift button and bare Shift clear the farmer and call onShiftToSideList", async () => {
+    stubBridges({
+      summary: {
+        farmerId: "farmer-1",
+        matchingLineCount: 1,
+        unbilledLineCount: 1,
+        billedLineCount: 0,
+        totalNetWeightHundredths: 2000,
+        totalSaleAmountMinor: 200_000,
+        totalCommissionMinor: 10_000,
+        totalFarmerReceivesMinor: 190_000,
+      },
+      items: [FINALIZED_LINE],
+      pendingDraftLines: [],
+      nextCursor: null,
+    });
+    const onShiftToSideList = vi.fn();
+    renderPopup({ onShiftToSideList });
+
+    expect(await screen.findByText("FA")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Shift" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Shift" }));
+    expect(onShiftToSideList).toHaveBeenCalledTimes(1);
+    const farmerInput = await screen.findByLabelText("Farmer short code");
+    expect(farmerInput).toBeInTheDocument();
+
+    // Empty-farmer bare Shift is a no-op (section move is Ctrl+←/→; avoids Sticky Keys).
+    farmerInput.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift", bubbles: true }));
+    expect(onShiftToSideList).toHaveBeenCalledTimes(1);
   });
 });

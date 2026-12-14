@@ -47,21 +47,32 @@ export function billDocumentKey(
 
 export function billTabTitle(
   kind: BillDocumentKind,
-  context: Pick<PopupContext, "billId" | "draftId" | "draftReference" | "partyId" | "saleLineId">,
+  context: Pick<
+    PopupContext,
+    "billId" | "draftId" | "draftReference" | "partyId" | "partyShortCode" | "saleLineId"
+  >,
 ): string {
+  const code = context.partyShortCode?.trim() || null;
+  let documentLabel: string | null = null;
   if (context.draftReference) {
-    return context.draftReference;
+    documentLabel = context.draftReference;
+  } else if (context.billId) {
+    documentLabel = kind === "buyer_bill" ? "Buyer bill" : "Farmer bill";
+  } else if (context.draftId) {
+    documentLabel = "Draft";
+  } else if (kind === "farmer_bill" && context.saleLineId) {
+    documentLabel = "Farmer bill";
+  } else if (!code) {
+    documentLabel = kind === "buyer_bill" ? "New buyer bill" : "New farmer bill";
   }
-  if (context.billId) {
-    return kind === "buyer_bill" ? "Buyer bill" : "Farmer bill";
+
+  if (code && documentLabel) {
+    return `${code} · ${documentLabel}`;
   }
-  if (context.draftId) {
-    return "Draft";
+  if (code) {
+    return code;
   }
-  if (kind === "farmer_bill" && context.saleLineId) {
-    return "Farmer bill";
-  }
-  return kind === "buyer_bill" ? "New buyer bill" : "New farmer bill";
+  return documentLabel ?? (kind === "buyer_bill" ? "New buyer bill" : "New farmer bill");
 }
 
 let tabSeq = 0;
@@ -140,6 +151,28 @@ export function activateBillTab(state: BillWorkspaceState, tabId: string): BillW
     return state;
   }
   return { ...state, activeTabId: tabId, guardMessage: null };
+}
+
+/** Wrap to the previous/next Open bills tab. No-op when empty or active id is unknown. */
+export function stepBillTab(
+  state: BillWorkspaceState,
+  direction: "prev" | "next",
+): BillWorkspaceState {
+  if (state.tabs.length === 0) {
+    return state;
+  }
+  const index = state.tabs.findIndex((tab) => tab.id === state.activeTabId);
+  if (index < 0) {
+    return activateBillTab(state, state.tabs[0]!.id);
+  }
+  if (state.tabs.length === 1) {
+    return state;
+  }
+  const nextIndex =
+    direction === "next"
+      ? (index + 1) % state.tabs.length
+      : (index + state.tabs.length - 1) % state.tabs.length;
+  return activateBillTab(state, state.tabs[nextIndex]!.id);
 }
 
 export function setBillTabUnsaved(

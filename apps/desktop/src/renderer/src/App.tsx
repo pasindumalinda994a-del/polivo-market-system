@@ -524,8 +524,11 @@ export default function App() {
                 onUnsavedChange={helpers.onUnsavedChange}
                 onRegisterSaveClose={helpers.onRegisterSaveClose}
                 onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
+                onRegisterEntryFocus={helpers.onRegisterEntryFocus}
                 onDraftMutated={helpers.onDraftMutated}
                 onRequestClose={helpers.onRequestClose}
+                onShiftToSideList={() => helpers.onShiftToSideList("buyer")}
+                onBillTabMetaChange={helpers.onBillTabMetaChange}
               />
             );
           }
@@ -546,8 +549,11 @@ export default function App() {
                 staffKey={staffSessionKey}
                 onUnsavedChange={helpers.onUnsavedChange}
                 onRegisterSaveClose={helpers.onRegisterSaveClose}
+                onRegisterEntryFocus={helpers.onRegisterEntryFocus}
                 onDraftMutated={helpers.onDraftMutated}
                 onRequestClose={helpers.onRequestClose}
+                onShiftToSideList={() => helpers.onShiftToSideList("farmer")}
+                onBillTabMetaChange={helpers.onBillTabMetaChange}
               />
             );
           }
