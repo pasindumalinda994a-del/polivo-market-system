@@ -211,56 +211,89 @@ export function registerFarmerBillingRoutes(app: FastifyInstance, deps: ServiceD
         summary.totalFarmerReceivesMinor +
         draftCalculatedRows.reduce((sum, row) => sum + row.farmerReceivesMinor, 0),
     };
-    const mergedItems = [
+    const mergedRows = [
       ...listed.items.map((item) => ({
-        saleLineId: item.saleLineId,
-        saleId: item.saleId,
-        sourceStatus: item.sourceStatus ?? ("finalized" as const),
-        draftReference: item.draftReference ?? null,
-        traderBillId: item.traderBillId,
-        traderBillNumber: item.traderBillNumber,
-        traderId: item.traderId,
-        traderDisplayName: item.traderDisplayName,
-        businessDate: item.businessDate,
-        vegetableId: item.vegetableId,
-        vegetableCode: item.vegetableCode,
-        vegetableDisplayName: item.vegetableDisplayName,
-        packageCount: item.packageCount,
-        netWeightHundredths: item.netWeightHundredths,
-        unitPricePerKgMinor: item.unitPricePerKgMinor,
-        saleAmountMinor: item.saleAmountMinor,
-        commissionAmountMinor: item.commissionAmountMinor,
-        farmerReceivesMinor: item.farmerReceivesMinor,
-        inclusionStatus: item.inclusionStatus,
-        farmerBillId: item.farmerBillId,
-        farmerBillNumber: item.farmerBillNumber,
+        sortKey: {
+          businessDate: item.businessDate,
+          activityAt: item.activityAt ?? "",
+          lineOrder: item.lineOrder ?? 0,
+          saleLineId: item.saleLineId,
+        },
+        dto: {
+          saleLineId: item.saleLineId,
+          saleId: item.saleId,
+          sourceStatus: item.sourceStatus ?? ("finalized" as const),
+          draftReference: item.draftReference ?? null,
+          traderBillId: item.traderBillId,
+          traderBillNumber: item.traderBillNumber,
+          traderId: item.traderId,
+          traderDisplayName: item.traderDisplayName,
+          businessDate: item.businessDate,
+          vegetableId: item.vegetableId,
+          vegetableCode: item.vegetableCode,
+          vegetableDisplayName: item.vegetableDisplayName,
+          packageCount: item.packageCount,
+          netWeightHundredths: item.netWeightHundredths,
+          unitPricePerKgMinor: item.unitPricePerKgMinor,
+          saleAmountMinor: item.saleAmountMinor,
+          commissionAmountMinor: item.commissionAmountMinor,
+          farmerReceivesMinor: item.farmerReceivesMinor,
+          inclusionStatus: item.inclusionStatus,
+          farmerBillId: item.farmerBillId,
+          farmerBillNumber: item.farmerBillNumber,
+        },
       })),
       ...(offset === 0
         ? draftCalculatedRows.map((item) => ({
-            saleLineId: item.saleLineId,
-            saleId: item.saleId,
-            sourceStatus: "draft" as const,
-            draftReference: item.draftReference,
-            traderBillId: null,
-            traderBillNumber: null,
-            traderId: item.traderId,
-            traderDisplayName: item.traderDisplayName,
-            businessDate: item.businessDate,
-            vegetableId: item.vegetableId,
-            vegetableCode: item.vegetableCode,
-            vegetableDisplayName: item.vegetableDisplayName,
-            packageCount: item.packageCount,
-            netWeightHundredths: item.netWeightHundredths,
-            unitPricePerKgMinor: item.unitPricePerKgMinor,
-            saleAmountMinor: item.saleAmountMinor,
-            commissionAmountMinor: item.commissionAmountMinor,
-            farmerReceivesMinor: item.farmerReceivesMinor,
-            inclusionStatus: "unbilled" as const,
-            farmerBillId: null,
-            farmerBillNumber: null,
+            sortKey: {
+              businessDate: item.businessDate,
+              activityAt: item.activityAt ?? "",
+              lineOrder: item.lineOrder ?? 0,
+              saleLineId: item.saleLineId,
+            },
+            dto: {
+              saleLineId: item.saleLineId,
+              saleId: item.saleId,
+              sourceStatus: "draft" as const,
+              draftReference: item.draftReference,
+              traderBillId: null,
+              traderBillNumber: null,
+              traderId: item.traderId,
+              traderDisplayName: item.traderDisplayName,
+              businessDate: item.businessDate,
+              vegetableId: item.vegetableId,
+              vegetableCode: item.vegetableCode,
+              vegetableDisplayName: item.vegetableDisplayName,
+              packageCount: item.packageCount,
+              netWeightHundredths: item.netWeightHundredths,
+              unitPricePerKgMinor: item.unitPricePerKgMinor,
+              saleAmountMinor: item.saleAmountMinor,
+              commissionAmountMinor: item.commissionAmountMinor,
+              farmerReceivesMinor: item.farmerReceivesMinor,
+              inclusionStatus: "unbilled" as const,
+              farmerBillId: null,
+              farmerBillNumber: null,
+            },
           }))
         : []),
     ];
+    mergedRows.sort((a, b) => {
+      if (a.sortKey.businessDate !== b.sortKey.businessDate) {
+        return a.sortKey.businessDate < b.sortKey.businessDate ? 1 : -1;
+      }
+      if (a.sortKey.activityAt !== b.sortKey.activityAt) {
+        return a.sortKey.activityAt < b.sortKey.activityAt ? 1 : -1;
+      }
+      if (a.sortKey.lineOrder !== b.sortKey.lineOrder) {
+        return b.sortKey.lineOrder - a.sortKey.lineOrder;
+      }
+      return a.sortKey.saleLineId < b.sortKey.saleLineId
+        ? 1
+        : a.sortKey.saleLineId > b.sortKey.saleLineId
+          ? -1
+          : 0;
+    });
+    const mergedItems = mergedRows.map((entry) => entry.dto);
     const nextOffset = offset + listed.items.length;
     const body = listFarmerSalesResponseSchema.parse({
       summary: mergedSummary,

@@ -196,9 +196,8 @@ export function finishPopupClose(state: PopupState): PopupState {
   return CLOSED_POPUP;
 }
 
+/** Overlay destinations only. Buyer/farmer bills open as workspace tabs (not this shell). */
 const SHORTCUT_POPUP: Partial<Record<BillingStaffShortcutAction, BillingStaffPopupType>> = {
-  buyer_bill: "buyer_bill",
-  farmer_bill: "farmer_bill",
   history: "history",
   farmers: "farmers",
   buyers: "buyers",
@@ -219,17 +218,15 @@ export function applyBillingStaffShortcut(
   if (action === "close_layer") {
     return closeDeepestLayer(state, input.unsaved);
   }
+  // F9/F10 are handled by the billing workspace tab host, not the overlay shell.
+  if (action === "buyer_bill" || action === "farmer_bill") {
+    return state;
+  }
   const popupType = SHORTCUT_POPUP[action];
   if (popupType === undefined) {
     return state;
   }
   if (state.lifecycle !== "closed") {
-    if (
-      (action === "buyer_bill" && state.context?.popupType === "buyer_bill") ||
-      (action === "farmer_bill" && state.context?.popupType === "farmer_bill")
-    ) {
-      return closeDeepestLayer(state, input.unsaved);
-    }
     return state;
   }
   const mode = destinationMode(popupType, input.capabilities);

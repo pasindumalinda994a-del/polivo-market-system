@@ -5,7 +5,6 @@ import {
   FULLY_PAID_SETTLEMENT_BLOCKED_MESSAGE,
   FARMER_EXCESS_BLOCKED_MESSAGE,
   MISSING_RECEIVE_CAPABILITY_MESSAGE,
-  TEMPORARY_SETTLEMENT_BLOCKED_MESSAGE,
   buildAllocationPlan,
   buildCurrentBillOnlyAmounts,
   checkSettlementPreconditions,
@@ -47,9 +46,9 @@ describe("checkSettlementPreconditions", () => {
     busy: false,
   };
 
-  it("blocks temporary parties", () => {
+  it("allows temporary parties when capable", () => {
     const result = checkSettlementPreconditions({ ...base, isTemporaryParty: true });
-    expect(result).toEqual({ ok: false, message: TEMPORARY_SETTLEMENT_BLOCKED_MESSAGE });
+    expect(result).toEqual({ ok: true });
   });
 
   it("blocks missing receive capability", () => {

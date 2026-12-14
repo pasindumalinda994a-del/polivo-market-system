@@ -28,7 +28,10 @@ import {
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { conflictError, notFoundError, validationError } from "../errors/app-error.js";
-import { parsePartyCodeOrThrow } from "./party-identity.js";
+import {
+  ensureTemporaryPartyAccountReady,
+  parsePartyCodeOrThrow,
+} from "./party-identity.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -279,14 +282,22 @@ function createTemporaryFarmerDefinition(
         ]);
       }
       const existing = getFarmerByNormalizedCode(tx, context.stallId, parsed.normalizedCode);
+      const now = deps.now();
       if (existing !== null) {
         if (existing.registrationClassification === "temporary") {
+          ensureTemporaryPartyAccountReady(tx, {
+            createId: deps.createId,
+            stallId: context.stallId,
+            partyKind: "farmer",
+            partyId: existing.id,
+            staffId: context.actorRef,
+            now,
+          });
           return toFarmerDto(existing);
         }
         throw conflictError("A farmer with this short code is already reserved for this stall.");
       }
 
-      const now = deps.now();
       let created: FarmerRecord;
       try {
         created = insertFarmer(tx, {
@@ -305,12 +316,29 @@ function createTemporaryFarmerDefinition(
         if (classified.kind === "unique_constraint") {
           const winner = getFarmerByNormalizedCode(tx, context.stallId, parsed.normalizedCode);
           if (winner?.registrationClassification === "temporary") {
+            ensureTemporaryPartyAccountReady(tx, {
+              createId: deps.createId,
+              stallId: context.stallId,
+              partyKind: "farmer",
+              partyId: winner.id,
+              staffId: context.actorRef,
+              now,
+            });
             return toFarmerDto(winner);
           }
           throw conflictError("A farmer with this short code is already reserved for this stall.");
         }
         throw error;
       }
+
+      ensureTemporaryPartyAccountReady(tx, {
+        createId: deps.createId,
+        stallId: context.stallId,
+        partyKind: "farmer",
+        partyId: created.id,
+        staffId: context.actorRef,
+        now,
+      });
 
       const dto = toFarmerDto(created);
       writeAuditAndOutbox({

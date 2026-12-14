@@ -2531,3 +2531,273 @@ Improve the Buyer Bill date and buyer bill filtering UX so operators can quickly
 - Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 148/148 passed.
 - Desktop typecheck passed; ESLint and Prettier clean on touched files.
 - Live Electron confirmation pending operator.
+
+
+## 55. Billing Workspace header date filter (Today / stepped date / All dates) (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop + stall-service restart & retest pending  
+**Environment** Billing Staff Workspace header (`Working date · YYYY-MM-DD`) and `GET /billing-staff/dashboard`
+
+### Requirement (owner)
+
+Add an interactive date filter to the Billing Workspace `Working date · YYYY-MM-DD` header control with clean UX/UI so operators can filter the workspace cards, bill counts, and Recent bills by date.
+
+### Fix (code, 2026-12-11)
+
+- `packages/contracts/src/billing-staff-dashboard.ts`: Added optional `businessDate: z.union([calendarDateSchema, z.literal("today")]).optional()` to `billingStaffDashboardQuerySchema` (omitting `businessDate` preserves all-dates backward compatibility; `"today"` resolves server-side to `observedAt.slice(0, 10)`). Rebuilt `@polivo/contracts`.
+- `packages/db-local/src/repositories/billing-staff-dashboard.ts`: Added optional `businessDate` filtering across `distinctBuyerBillCount`, `distinctFarmerBillCount`, all 6 buyer/farmer cards (`buyerReceived`, `buyerRemaining`, `buyerOpen`, `farmerPaid`, `farmerRemaining`, `farmerOpen`), and `recentLines`, while keeping response `workingDate` strictly equal to server `observedAt.slice(0, 10)`. Rebuilt `@polivo/db-local`.
+- `apps/stall-service/src/http/billing-staff-dashboard-routes.ts` & `apps/desktop/src/main/billing-staff-dashboard.ts`: Resolved `"today"` server-side from the captured `observedAt` timestamp and forwarded `businessDate` through the desktop main-process query allow-list.
+- `apps/desktop/src/renderer/src/billing-staff/BillingStaffWorkspace.tsx`:
+  - Replaced the static `Working date · YYYY-MM-DD · HH:mm` pill with an interactive segmented control (`<` Previous day, `<input type="date">`, `>` Next day disabled at Today, `Today` quick reset when on a past/all view, `All` toggle for all-time open/remaining balances, and the live 24-hour `<time>` clock).
+  - Defaulted workspace view to `"today"` with immediate refresh on date changes (debounced search unchanged), `dateFilterRef`-bound 10-second polling, clear visual states (`state-info` tint on past dates, `bg-selected` on `All dates`, plus a subtle date pill in the Recent bills header), and preserved Today (`dashboard.workingDate`) as `context.workingDate` for `F10 New bill`.
+
+### Operator retest (do this next)
+
+1. Restart `stall-service` and `pnpm dev:desktop` so the rebuilt `@polivo/contracts`, `@polivo/db-local`, and Electron main process are active.
+2. Open the Billing Workspace → header `Working date` defaults to Today (`>` disabled) and filters counts, all 6 cards, and Recent bills to Today.
+3. Click `<` or pick an earlier date → pill highlights in blue (`state-info`), **Today** reset appears, and dashboard data filters to that date; pressing `F10 New bill` still posts new bills to Today.
+4. Click **All** → shows all-time open/remaining/settled bills across dates; click **Today** → snaps back to Today.
+
+### Verification so far
+
+- Built `@polivo/contracts` and `@polivo/db-local`.
+- Integration tests: `pnpm exec vitest run tests/integration/stall-service.billing-staff-dashboard.test.ts` — 4/4 passed.
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 149/149 passed.
+- Typecheck: `@polivo/stall-service` and `@polivo/desktop` clean; ESLint and Prettier clean on all touched files.
+- Live Electron confirmation pending operator (requires restarting `stall-service` + `pnpm dev:desktop`).
+
+## 56. Recent bills shows the three latest lines (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop retest pending  
+**Environment** Billing Staff Workspace Recent bills
+
+### Requirement (owner)
+
+Recent bills should show the latest bill lines, and it should show the latest 3.
+
+### Root cause
+
+The table already sliced the dashboard response to 3 rows, but `loadRecentLines` ordered each bill's lines by `line_order ASC`. The first three rows were the earliest lines of the newest finalized bill, so a bill with more than three lines hid the line just entered.
+
+### Fix (code, 2026-12-11)
+
+- `packages/db-local/src/repositories/billing-staff-dashboard.ts`: `loadRecentLines` now orders by `COALESCE(s.finalized_at, s.updated_at) DESC, sl.line_order DESC, sl.id DESC`. The date filter still scopes which lines are eligible. Open drafts stay on the Open cards. Rebuilt `@polivo/db-local`.
+
+### Operator retest (do this next)
+
+1. Restart `stall-service` so the rebuilt `@polivo/db-local` is active.
+2. Open the Billing Workspace on Today with a finalized bill that has four or more lines.
+3. Recent bills shows that bill's last three lines, newest line first, and no earlier line from that bill until those three are shown.
+
+### Verification so far
+
+- Rebuilt `@polivo/db-local`.
+- Integration tests: `pnpm exec vitest run tests/integration/stall-service.billing-staff-dashboard.test.ts` — 5/5 passed, including the newest four-line bill returning lines 4, 3, then 2.
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff/BillingStaffWorkspace.test.tsx` — 26/26 passed.
+- ESLint and Prettier clean on touched files.
+- Live Electron confirmation pending operator (requires restarting `stall-service`). 
+
+
+## 57. Temporary party financial finalization, settlement, and code-reuse lock (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop + stall-service restart & retest pending  
+**Environment** Billing Staff F10 Buyer Bill, F9 Farmer Bill, Payments/Settlement, and `stall-service`
+
+### Requirement (owner)
+
+Finishing a Buyer Bill with a temporary buyer or temporary farmer previously failed with `"Temporary parties cannot be finalized yet. Use a registered buyer and farmer, or wait for temporary financial linkage."` Temporary buyer and farmer codes must support full bill finalization and payment settlement, remain locked while the bill is incomplete (until buyer cash is cleared in **Received payments** / farmer is paid in **Paid to farmers**), and become reusable for another bill once cleared.
+
+### Fix (code, 2026-12-11)
+
+- `packages/db-local`:
+  - Added `ensurePartyAccountOpenedZero` in `repositories/ledger.ts` so temporary walk-in parties automatically receive an idempotent `opened_zero` ledger account without a manual imported opening balance.
+  - Added `findUnsettledTemporaryBuyerActivity` (open draft or active `unpaid`/`partially_paid` finalized `trader_bill`) and `findUnsettledTemporaryFarmerActivity` (active `unpaid`/`partially_paid` finalized `farmer_bill`) in `repositories/parties.ts`.
+  - Removed the `blocked_temporary_party` eligibility block in `repositories/returns.ts`. Rebuilt `@polivo/db-local`.
+- `apps/stall-service`:
+  - Added `ensureTemporaryPartyAccountReady`, `assertTemporaryBuyerReusableForNewDraft`, and `assertTemporaryFarmerReusableForDraftLine` in `commands/party-identity.ts`.
+  - Auto-opened `opened_zero` accounts on temporary buyer/farmer creation/reuse (`buyer-commands.ts`, `farmer-commands.ts`) and as a fallback in `sale-commands.ts`, `farmer-bill-commands.ts`, `payment-commands.ts`, and `sale-correction-commands.ts` (manual opening-balance writes in `opening-balance-commands.ts` remain blocked with `TEMPORARY_PARTY`).
+  - Lifted temporary-party financial blocks in sale finalization, farmer bill preview/issuance, payment preview/posting, and sale corrections, while enforcing the `409 Conflict` code-reuse lock until bills are fully paid.
+- `apps/desktop`:
+  - Lifted temporary-party finalize, farmer-bill issue, and settlement blocks in `buyer-bill-finalize.ts`, `farmer-bill-issue.ts`, `FarmerBillPopup.tsx` (also passing `classification: "all"` in farmer search so temporary farmers are searchable in F9), and `bill-to-bill-settlement.ts`.
+
+### Operator retest (do this next)
+
+1. Restart `stall-service` and `pnpm dev:desktop` so the rebuilt `@polivo/db-local` and updated `stall-service` are active.
+2. Open F10 Buyer Bill, enter a temporary buyer code (e.g., `T1.`) and/or temporary farmer code (e.g., `F1.`), add a line, and click **Finish** → bill finalizes cleanly without the temporary-party error.
+3. While `T1.`'s finalized bill is still unpaid or partially paid, try starting a new draft with `T1.` → blocked with a conflict message naming the unsettled bill.
+4. Receive full payment for `T1.` (moves to **Received payments** / `fully_paid`) → starting a new bill with `T1.` now succeeds cleanly.
+5. Open F9 Farmer Bill for `F1.`, issue the farmer bill → trying to reuse `F1.` on a new draft while unpaid is blocked; once paid in full (**Paid to farmers**), `F1.` can be reused on a new bill.
+
+### Verification so far
+
+- Rebuilt `@polivo/db-local`.
+- Integration tests: `pnpm exec vitest run tests/integration/stall-service.party-identity.test.ts tests/integration/stall-service.payments.test.ts` — 2 files, 13/13 passed (covering auto `opened_zero`, temporary finalize, unpaid/partial buyer lock, buyer full-pay unlock & reuse, temporary farmer bill issue, unpaid farmer lock, farmer full-pay unlock & reuse, and manual opening-balance rejection).
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 21 files, 149/149 passed.
+- Typecheck: `@polivo/stall-service` and `@polivo/desktop` clean; `@polivo/db-local` tests passed; ESLint clean on all touched files.
+- Live Electron confirmation pending operator (requires restarting `stall-service` + `pnpm dev:desktop`).
+
+
+## 58. Auto-open party accounts on first operational posting & Buyer/Farmer popup UX upgrade (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop + stall-service restart & retest pending  
+**Environment** Billing Staff F10 Buyer Bill, F6 Buyer Details, F7 Farmer Details, and `stall-service`
+
+### Requirement (owner)
+
+Finalizing a Buyer Bill with **Amount received today** for a newly registered buyer or farmer failed with `"Buyer account is not ready for operational posting."` Daily market stalls register many new permanent and temporary buyers/farmers, so newly created parties must work immediately on billing without manual opening-balance setup, and the Buyer/Farmer popups (F6, F7, and F10 inline registration) should be fast and easy to use.
+
+### Fix (code, 2026-12-11)
+
+- `apps/stall-service`:
+  - Generalized `ensurePartyAccountReadyForPosting` in `commands/party-identity.ts` and wired it into `sale-commands.ts` (`executeFinalizeSale`), `farmer-bill-commands.ts` (`executeIssueFarmerBill` for draft lines), `sale-correction-commands.ts`, and `payment-commands.ts` (`evaluatePayment` / `postPayment`) so any active permanent or temporary party whose account is still `not_opened` automatically completes `opened_zero` inside the operational transaction.
+  - Preserved `not_opened` on initial `POST /buyers` and `POST /farmers` creation so ADR 0014 pre-system opening balances remain available before first operational posting.
+- `apps/desktop`:
+  - `PartyIdentitySelector.tsx`: Upgraded the F10 `"Party not found"` popup with a monospace short-code badge, one-click **"Use as Temporary (`CODE.`)"** button alongside **Save**, and clear amber/neutral **Temporary** vs **Registered** suggestion badges.
+  - `PartyDetailsPopup.tsx` (F6 Buyer Details & F7 Farmer Details): Redesigned with a top search bar, segmented `All` / `Registered` / `Temporary` filter tabs, `Active only` / `Active & Inactive` selector, prominent **+ New buyer / farmer** CTA, full clickable directory rows showing Contact/Locality + Type/Status badges, and a clean right-hand quick-create/edit card with a **Registered** vs **Temporary (walk-in)** toggle (auto-appending `.` for temporary codes, Enter-to-save, and removing the redundant bottom selector and stale `"Billing with it stays unavailable"` copy).
+
+### Operator retest (do this next)
+
+1. Restart `stall-service` (`pnpm dev:service`) and `pnpm dev:desktop`.
+2. In F10 Buyer Bill, type a brand-new buyer code (not yet registered) → popup offers **Save** (Registered) or **Use as Temporary (`CODE.`)**; add a line, click **Finish**, enter **Amount received today**, and click **Confirm Finish** → finalizes and posts the cash receipt immediately with no `"account is not ready"` error.
+3. Open **F6 Buyers** or **F7 Farmers** → switch between **All / Registered / Temporary**, click any row to inspect/edit, or use the right-hand **New buyer / farmer** card to create a Registered or Temporary party directly.
+
+### Verification so far
+
+- Integration tests: `pnpm exec vitest run tests/integration/stall-service.party-identity.test.ts tests/integration/stall-service.accounts-openings.test.ts tests/integration/stall-service.payments.test.ts` — 3 files, 17/17 passed (including newly registered permanent buyer/farmer auto-opening on finalize + immediate cash receipt).
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 22 files, 150/150 passed (including new `PartyDetailsPopup.test.tsx`).
+- Typecheck: `@polivo/stall-service` and `@polivo/desktop` clean; ESLint clean on all touched files.
+- Live Electron confirmation pending operator (requires restarting `stall-service` + `pnpm dev:desktop`).
+
+## 59. Farmer Bill Issue Bill click does nothing (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop retest pending  
+**Environment** Billing Staff F9 Farmer Bill
+
+### Requirement (owner)
+
+Clicking **Issue Bill** on the Farmer Bill popup did nothing. The preparation screen stayed in place and the action controls locked.
+
+### Root cause
+
+**Issue Bill** previews the selection and switches to the **Review farmer bill** screen. The source-line reload effect ran for every view except the issued bill, so entering review immediately called `listSales` again. That reload cleared `preview` and `confirmSummary` while `viewMode` stayed `"confirm"`. The review screen only renders when all three are set, so the popup fell back to the preparation layout with mutations still blocked.
+
+### Fix (code, 2026-12-11)
+
+- `FarmerBillPopup.tsx`: Reload eligible source lines only while `viewMode === "preparation"`. Confirm, pending, and outcome-unknown no longer wipe the review. **Back to Preparation** still refreshes the list. **Issue Bill** shows **Reviewing…** and stays disabled while the preview request is in flight.
+
+### Operator retest (do this next)
+
+1. Reload the desktop app (`pnpm dev:desktop`). Stall-service does not need a restart for this fix.
+2. Open F9, select a farmer with unbilled lines, and click **Issue Bill**. The button shows **Reviewing…**, then **Review farmer bill** stays on screen with **Confirm Issue** enabled.
+3. Click **Back to Preparation**. **Issue Bill** is enabled again and the source lines remain editable.
+4. Click **Issue Bill**, then **Confirm Issue**, to issue the bill.
+
+### Verification so far
+
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff/farmer-bill-popup.test.tsx` — 4/4 passed, including the review screen surviving the post-click sales reload and **Back to Preparation** re-enabling **Issue Bill**.
+- ESLint and Prettier clean on `FarmerBillPopup.tsx` and `farmer-bill-popup.test.tsx`.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 60. Farmer Bill has no visible advance payment (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop retest pending  
+**Environment** Billing Staff F9 Farmer Bill
+
+### Requirement (owner)
+
+The Farmer Bill had no visible place to record an advance payment.
+
+### Root cause
+
+The preparation screen's action rail had no advance control. **Record advance** existed only after the bill was issued, as a half-width extra-small button, and the settlement screen itself required an issued bill. An unallocated farmer advance does not need a bill.
+
+### Fix (code, 2026-12-11)
+
+- `FarmerBillPopup.tsx`: Added a full-width **Record advance** button on the preparation rail. With a selected farmer and `payments.pay_farmer`, it opens the existing unallocated `farmer_advance` flow (`focusBillId` null). Close or a successful post returns to preparation; posting does not issue a bill. On the issued bill, **Record advance** and **Apply advance** are full-width buttons. Without the pay capability the button stays visible and disabled.
+
+### Operator retest (do this next)
+
+1. Reload the desktop app (`pnpm dev:desktop`). Stall-service does not need a restart for this fix.
+2. Open F9 and select a farmer. **Record advance** is on the action rail before issuing.
+3. Click it, enter an advance amount, and use **Back** to return to the same preparation screen. Posting the advance does not issue the bill.
+4. After **Confirm Issue**, **Record advance** and **Apply advance** are full-width buttons on the issued bill.
+
+### Verification so far
+
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff/farmer-bill-popup.test.tsx` — 5/5 passed, including preparation **Record advance** opening **Advance amount (Rs.)** and the issued-bill buttons staying full width.
+- ESLint and Prettier clean on `FarmerBillPopup.tsx` and `farmer-bill-popup.test.tsx`.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+
+## 61. Buyer Bill and Farmer Bill tables show latest bill line on top (2026-12-11) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-11); operator Desktop + stall-service restart & retest pending  
+**Environment** Billing Staff F10 Buyer Bill (Draft & Posted tables), F9 Farmer Bill (Eligible source lines & Issued bill lines tables), and `stall-service`
+
+### Requirement (owner)
+
+Both the Farmer Bill table and Buyer Bill table should display the latest bill line at the top.
+
+### Root cause
+
+- `BuyerBillPopup.tsx` rendered both Draft `lines` and `postedBill.lines` in ascending `lineOrder`, placing each newly added line at the bottom.
+- `packages/db-local/src/repositories/farmer-bills.ts` ordered both `listFarmerSaleLines` and `listFarmerPendingDraftLines` with `sl.line_order ASC, sl.id ASC`, and `apps/stall-service/src/http/farmer-billing-routes.ts` appended open draft lines after all finalized lines on `GET /farmer-sales`, burying freshly entered Buyer Bill draft lines at the bottom of F9.
+- `FarmerBillPopup.tsx` rendered `issuedBill.lines` in ascending `lineOrder`.
+
+### Fix (code, 2026-12-11)
+
+- `packages/db-local/src/repositories/farmer-bills.ts`: Selected internal `lineOrder` (`sl.line_order`) and `activityAt` (`COALESCE(s.finalized_at, s.updated_at)` / `s.updated_at`) and updated `listFarmerSaleLines` and `listFarmerPendingDraftLines` to sort newest-first (`sl.line_order DESC, sl.id DESC`). Rebuilt `@polivo/db-local`.
+- `apps/stall-service/src/commands/farmer-bill-commands.ts` & `apps/stall-service/src/http/farmer-billing-routes.ts`: Forwarded internal `lineOrder` and `activityAt` for draft lines and merged finalized + draft rows on `GET /farmer-sales` (`offset === 0`) sorted together by `(businessDate DESC, activityAt DESC, lineOrder DESC, saleLineId DESC)`.
+- `apps/desktop/src/renderer/src/billing-staff/BuyerBillPopup.tsx`: Rendered both Draft lines and Posted bill lines tables using `[...lines].reverse()` / `[...postedBill.lines].reverse()` while keeping canonical ascending `line_order` intact for persistence, last-line recall, sync, and printing.
+- `apps/desktop/src/renderer/src/billing-staff/FarmerBillPopup.tsx`: Rendered Issued farmer bill lines using `[...issuedBill.lines].reverse()` while Preparation renders the newest-first `/farmer-sales` feed with `focusIndex` starting at row 0.
+
+### Operator retest (do this next)
+
+1. Restart `stall-service` (`pnpm dev:service`) and reload `pnpm dev:desktop`.
+2. Open F10 Buyer Bill, add 2+ lines → each newly added line appears immediately at the top of the Draft lines table; finalize the bill → the Posted bill table also shows the latest line at the top.
+3. Open F9 Farmer Bill for a farmer with multiple lines (including open Buyer Bill draft lines and finalized lines) → the most recently entered line appears at the top of Eligible farmer source lines; issue the bill → the Issued farmer bill table also shows the latest line at the top.
+
+### Verification so far
+
+- Rebuilt `@polivo/db-local`.
+- Integration tests: `pnpm exec vitest run tests/integration/stall-service.farmer-billing.test.ts` — 4/4 passed (including multi-line `line_order DESC` and draft-vs-finalized recency ordering on `GET /farmer-sales`).
+- Desktop Vitest: `pnpm --filter @polivo/desktop exec vitest run src/renderer/src/billing-staff` — 22 files, 155/155 passed (including newest-first assertions for Buyer Bill Draft/Posted and Farmer Bill Issued tables).
+- Typecheck: `@polivo/stall-service` and `@polivo/desktop` clean; ESLint and Prettier clean on all touched files.
+- Live Electron confirmation pending operator (requires restarting `stall-service` + reloading `pnpm dev:desktop`).
+
+
+## 62. Temporary buyer Add line blocked by open-draft reuse lock (2026-12-14) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-14); operator Desktop retest pending  
+**Environment** Billing Staff F10 Buyer Bill with temporary buyers
+
+### Symptom (owner)
+
+Adding a line on Buyer Bill for temporary buyer `gh.` showed:
+
+> Temporary buyer gh. already has an open draft (D-00019). Complete or abandon it before starting another bill.
+
+### Root cause
+
+Issue #57 held temporary codes until settled, but an **open draft** was treated as a hard reuse block. Blank F10 tabs (`forceNew`) called `createDraft` with `saleId === null`; `assertTemporaryBuyerReusableForNewDraft` found `D-00019` (any date) before the normal one-open-bill check and returned a message the UI could not recover from when date-scoped `listDrafts` missed that draft. Continuing the same open draft is the correct path.
+
+### Fix (code, 2026-12-14)
+
+- `apps/stall-service/src/commands/party-identity.ts`: Open-draft conflicts now throw `OPEN_WORKING_BILL_CONFLICT_MESSAGE` (reopenable). Hard lock remains only for unsettled finalized trader bills.
+- `BuyerBillPopup.tsx` / `buyer-bill-draft.ts`: Temporary buyers reopen any-date open drafts on select; create-conflict recovery reopens across dates, merges server lines with the pending new line, and `updateDraft`s so Add line persists. `pickOpenWorkingDraft(null)` + `mergeReopenedDraftLines` helpers added.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop` (restart `stall-service` if it was already running with the old assert).
+2. Open F10 New bill, select temporary buyer `gh.` that already has open draft `D-00019` (any date) → existing draft opens; Add line saves onto that draft with no "Complete or abandon" error.
+3. Confirm an unpaid finalized temporary buyer bill still blocks starting a *new* draft until fully paid.
+
+### Verification so far
+
+- Integration: `stall-service.party-identity.test.ts` — 5/5 passed (including reopenable open-draft conflict + same-draft update).
+- Desktop Vitest: `billing-staff` — 23 files / 164 passed (temp any-date reopen + create-conflict merge save).
+- Typecheck: `@polivo/desktop` and `@polivo/stall-service` clean.
+- Live Electron confirmation pending operator.
+
+NOW:
+(none — #62 fixed above; awaiting operator retest)

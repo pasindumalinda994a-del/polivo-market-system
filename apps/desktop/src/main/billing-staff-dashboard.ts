@@ -15,14 +15,14 @@ import {
 } from "./connection.js";
 
 export type BillingStaffApiResult<T> =
-  | { ok: true; data: T; stale?: boolean }
-  | { ok: false; code: string; message: string };
+  { ok: true; data: T; stale?: boolean } | { ok: false; code: string; message: string };
 
 function queryRecord(input: BillingStaffDashboardQuery): Record<string, string | undefined> {
   const entries: Record<string, string | undefined> = {
     limit: String(input.limit),
   };
   const fields = [
+    "businessDate",
     "buyerReceivedSearch",
     "buyerReceivedCursor",
     "buyerRemainingSearch",
@@ -70,7 +70,11 @@ export async function getBillingStaffDashboard(
       return {
         ok: false,
         code: response.status === 403 ? "FORBIDDEN" : "SERVICE_UNAVAILABLE",
-        message: mapHostApiError(response.status, response.bodyText, "Unable to load the dashboard."),
+        message: mapHostApiError(
+          response.status,
+          response.bodyText,
+          "Unable to load the dashboard.",
+        ),
       };
     }
     return {

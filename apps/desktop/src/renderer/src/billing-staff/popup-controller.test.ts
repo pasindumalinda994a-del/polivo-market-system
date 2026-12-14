@@ -10,27 +10,36 @@ import {
 const STAFF = ["bills.create", "parties.register_edit", "catalog.manage", "documents.print"];
 
 describe("billing staff popup controller", () => {
-  it("opens one shell and ignores a second function key", () => {
-    const opened = applyBillingStaffShortcut(CLOSED_POPUP, "buyer_bill", {
-      capabilities: STAFF,
-      invokingControlId: "billing-staff-nav-buyer_bill",
-      unsaved: false,
-    });
-    expect(opened.lifecycle).toBe("opening");
-    expect(opened.context?.mode).toBe("existing");
-    expect(opened.context?.popupType).toBe("buyer_bill");
-    const ignored = applyBillingStaffShortcut(opened, "history", {
+  it("opens one overlay shell and ignores a second function key", () => {
+    const opened = applyBillingStaffShortcut(CLOSED_POPUP, "history", {
       capabilities: STAFF,
       invokingControlId: "billing-staff-nav-history",
       unsaved: false,
     });
-    expect(ignored.context?.popupType).toBe("buyer_bill");
-    const closed = applyBillingStaffShortcut(opened, "buyer_bill", {
+    expect(opened.lifecycle).toBe("opening");
+    expect(opened.context?.mode).toBe("existing");
+    expect(opened.context?.popupType).toBe("history");
+    const ignored = applyBillingStaffShortcut(opened, "catalog", {
+      capabilities: STAFF,
+      invokingControlId: "billing-staff-nav-catalog",
+      unsaved: false,
+    });
+    expect(ignored.context?.popupType).toBe("history");
+  });
+
+  it("leaves buyer and farmer bill shortcuts for the workspace tab host", () => {
+    const buyer = applyBillingStaffShortcut(CLOSED_POPUP, "buyer_bill", {
       capabilities: STAFF,
       invokingControlId: "billing-staff-nav-buyer_bill",
       unsaved: false,
     });
-    expect(closed).toEqual(CLOSED_POPUP);
+    expect(buyer).toEqual(CLOSED_POPUP);
+    const farmer = applyBillingStaffShortcut(CLOSED_POPUP, "farmer_bill", {
+      capabilities: STAFF,
+      invokingControlId: "billing-staff-nav-farmer_bill",
+      unsaved: false,
+    });
+    expect(farmer).toEqual(CLOSED_POPUP);
   });
 
   it("closes one layer and keeps an unsaved primary shell open", () => {
@@ -73,23 +82,6 @@ describe("billing staff popup controller", () => {
   it("opens Layout Q when account viewing is allowed and report totals stay capability-gated", () => {
     expect(destinationMode("reports", ["accounts.view"])).toBe("existing");
     expect(destinationMode("reports", ["reports.view_financial"])).toBe("existing");
-  });
-
-  it("opens and closes farmer bill with F9 when capable", () => {
-    const opened = applyBillingStaffShortcut(CLOSED_POPUP, "farmer_bill", {
-      capabilities: STAFF,
-      invokingControlId: "billing-staff-nav-farmer_bill",
-      unsaved: false,
-    });
-    expect(opened.lifecycle).toBe("opening");
-    expect(opened.context?.mode).toBe("existing");
-    expect(opened.context?.popupType).toBe("farmer_bill");
-    const closed = applyBillingStaffShortcut(opened, "farmer_bill", {
-      capabilities: STAFF,
-      invokingControlId: "billing-staff-nav-farmer_bill",
-      unsaved: false,
-    });
-    expect(closed).toEqual(CLOSED_POPUP);
   });
 
   it("opens Settings when any settings capability is present", () => {

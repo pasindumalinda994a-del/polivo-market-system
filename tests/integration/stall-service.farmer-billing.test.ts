@@ -677,4 +677,82 @@ describe("stall-service farmer sales and bill generation", () => {
     expect(fetched.json().id).toBe(billId);
     expect(observedPaths).toContain(`/farmer-bills/${billId}`);
   });
+
+  it("orders GET /farmer-sales with latest bill line on top across finalized and draft sales", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-farmer-bill-", "latest-top.sqlite"));
+    const app = trackApp(buildTestApp({ database: local }));
+    const ids = await seedTwoFarmers(app);
+    await openAccounts(app, [ids.farmerA], ids.traderId);
+
+    // 1. Finalize a two-line sale for Farmer A (lineOrder 1 = 10_000, lineOrder 2 = 20_000).
+    const finalizedSale = await finalizeSaleForFarmers(app, {
+      traderId: ids.traderId,
+      vegetableId: ids.vegetableId,
+      packageTypeId: ids.packageTypeId,
+      lines: [
+        { farmerId: ids.farmerA, unitPricePerKgMinor: 10_000 },
+        { farmerId: ids.farmerA, unitPricePerKgMinor: 20_000 },
+      ],
+      key: "sale-two-lines-order",
+    });
+    const finalizedLines = finalizedSale.lineIdsByFarmer.get(ids.farmerA)!;
+    expect(finalizedLines).toHaveLength(2);
+
+    // 2. Create a newer open draft with two lines for Farmer A (lineOrder 1 = 30_000, lineOrder 2 = 40_000).
+    const draftRes = await app.inject({
+      method: "POST",
+      url: "/sales/drafts",
+      payload: {
+        traderId: ids.traderId,
+        businessDate: "2026-11-10",
+        lines: [
+          {
+            farmerId: ids.farmerA,
+            vegetableId: ids.vegetableId,
+            packageTypeId: ids.packageTypeId,
+            unitPricePerKgMinor: 30_000,
+            weights: {
+              rows: [{ rowKey: "d1", grossWeightHundredths: 1000 }],
+              packagingWeightHundredths: 0,
+            },
+          },
+          {
+            farmerId: ids.farmerA,
+            vegetableId: ids.vegetableId,
+            packageTypeId: ids.packageTypeId,
+            unitPricePerKgMinor: 40_000,
+            weights: {
+              rows: [{ rowKey: "d2", grossWeightHundredths: 1000 }],
+              packagingWeightHundredths: 0,
+            },
+          },
+        ],
+      },
+      headers: mutationHeaders("draft-two-lines-order"),
+    });
+    expect(draftRes.statusCode).toBe(201);
+    const draftLineIds = (draftRes.json().lines as Array<{ lineId: string }>).map(
+      (line) => line.lineId,
+    );
+
+    // Ensure deterministic timestamp so the open draft is strictly newer than the finalized sale.
+    local.db
+      .prepare(`UPDATE sales SET updated_at = ? WHERE id = ?`)
+      .run("2099-01-01T10:00:00.000Z", draftRes.json().id as string);
+
+    const salesRes = await app.inject({
+      method: "GET",
+      url: `/farmer-sales?farmerId=${ids.farmerA}&inclusionStatus=unbilled`,
+      headers: AUTH_HEADERS,
+    });
+    expect(salesRes.statusCode).toBe(200);
+    const items = salesRes.json().items as Array<{ saleLineId: string }>;
+    // Newest draft line 2 -> draft line 1 -> finalized line 2 -> finalized line 1.
+    expect(items.map((item) => item.saleLineId)).toEqual([
+      draftLineIds[1],
+      draftLineIds[0],
+      finalizedLines[1],
+      finalizedLines[0],
+    ]);
+  });
 });

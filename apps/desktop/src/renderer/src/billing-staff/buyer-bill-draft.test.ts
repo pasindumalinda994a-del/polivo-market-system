@@ -16,6 +16,7 @@ import {
   noPackagingRulesForVegetableMessage,
   packagingRulesLoadFailedMessage,
   parseManRentInput,
+  mergeReopenedDraftLines,
   pickOpenWorkingDraft,
   resolveBuyerBillCloseAction,
   resolveBuyerBillEscapeAction,
@@ -284,6 +285,67 @@ describe("buyer-bill-draft", () => {
       )?.id,
     ).toBe("empty-b");
     expect(pickOpenWorkingDraft([], "2026-12-08")).toBeNull();
+  });
+
+  it("picks any-date open draft when businessDate is null (temporary buyer)", () => {
+    const picked = pickOpenWorkingDraft(
+      [
+        {
+          id: "older-day",
+          businessDate: "2026-12-07",
+          lineCount: 1,
+          updatedAt: "2026-12-07T04:00:00.000Z",
+        },
+        {
+          id: "newer-other-day",
+          businessDate: "2026-12-06",
+          lineCount: 2,
+          updatedAt: "2026-12-08T01:00:00.000Z",
+        },
+      ],
+      null,
+    );
+    expect(picked?.id).toBe("newer-other-day");
+  });
+
+  it("merges reopened draft lines with pending local additions", () => {
+    const base = [
+      {
+        lineId: "server-1",
+        farmerId: "f1",
+        farmerShortCode: "SU",
+        farmerDisplayName: "Sunil",
+        vegetableId: "v1",
+        vegetableShortCode: "TV",
+        vegetableDisplayName: "Tomato",
+        packageTypeId: "p1",
+        packageTypeShortCode: "bg1",
+        packageTypeDisplayName: "Bag",
+        packageQuantity: 1,
+        grossWeightHundredths: 1000,
+        packagingWeightHundredths: 0,
+        netWeightHundredths: 1000,
+        unitPricePerKgMinor: 10_000,
+        rentPerPackageMinor: 0,
+        totalPackagingRentMinor: 0,
+        manRentMinor: 0,
+        vegetableValueMinor: 100_000,
+        buyerLineTotalMinor: 100_000,
+      },
+    ];
+    const pending = [
+      base[0]!,
+      {
+        ...base[0]!,
+        lineId: "local-new",
+        grossWeightHundredths: 2000,
+        netWeightHundredths: 2000,
+        vegetableValueMinor: 200_000,
+        buyerLineTotalMinor: 200_000,
+      },
+    ];
+    const merged = mergeReopenedDraftLines(base, pending);
+    expect(merged.map((line) => line.lineId)).toEqual(["server-1", "local-new"]);
   });
 
   it("decides F10 / Back close action across blank, unchanged, buyer-only, and dirty states", () => {

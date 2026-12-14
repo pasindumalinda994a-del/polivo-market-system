@@ -28,7 +28,10 @@ import {
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { conflictError, notFoundError, validationError } from "../errors/app-error.js";
-import { parsePartyCodeOrThrow } from "./party-identity.js";
+import {
+  ensureTemporaryPartyAccountReady,
+  parsePartyCodeOrThrow,
+} from "./party-identity.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -279,14 +282,22 @@ function createTemporaryBuyerDefinition(
         ]);
       }
       const existing = getBuyerByNormalizedCode(tx, context.stallId, parsed.normalizedCode);
+      const now = deps.now();
       if (existing !== null) {
         if (existing.registrationClassification === "temporary") {
+          ensureTemporaryPartyAccountReady(tx, {
+            createId: deps.createId,
+            stallId: context.stallId,
+            partyKind: "trader",
+            partyId: existing.id,
+            staffId: context.actorRef,
+            now,
+          });
           return toBuyerDto(existing);
         }
         throw conflictError("A buyer with this short code is already reserved for this stall.");
       }
 
-      const now = deps.now();
       let created: BuyerRecord;
       try {
         created = insertBuyer(tx, {
@@ -305,12 +316,29 @@ function createTemporaryBuyerDefinition(
         if (classified.kind === "unique_constraint") {
           const winner = getBuyerByNormalizedCode(tx, context.stallId, parsed.normalizedCode);
           if (winner?.registrationClassification === "temporary") {
+            ensureTemporaryPartyAccountReady(tx, {
+              createId: deps.createId,
+              stallId: context.stallId,
+              partyKind: "trader",
+              partyId: winner.id,
+              staffId: context.actorRef,
+              now,
+            });
             return toBuyerDto(winner);
           }
           throw conflictError("A buyer with this short code is already reserved for this stall.");
         }
         throw error;
       }
+
+      ensureTemporaryPartyAccountReady(tx, {
+        createId: deps.createId,
+        stallId: context.stallId,
+        partyKind: "trader",
+        partyId: created.id,
+        staffId: context.actorRef,
+        now,
+      });
 
       const dto = toBuyerDto(created);
       writeAuditAndOutbox({

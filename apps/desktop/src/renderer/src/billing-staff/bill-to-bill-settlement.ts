@@ -77,9 +77,6 @@ export function checkSettlementPreconditions(
   if (!input.partyId) {
     return { ok: false, message: "Select a party before settlement." };
   }
-  if (input.isTemporaryParty) {
-    return { ok: false, message: TEMPORARY_SETTLEMENT_BLOCKED_MESSAGE };
-  }
   if (input.paymentStatus === "fully_paid" && input.mode !== "farmer_advance") {
     return { ok: false, message: FULLY_PAID_SETTLEMENT_BLOCKED_MESSAGE };
   }

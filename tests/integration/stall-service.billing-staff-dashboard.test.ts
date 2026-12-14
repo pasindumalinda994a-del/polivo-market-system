@@ -508,4 +508,253 @@ describe("billing staff dashboard projection", () => {
     expect(fbDraft?.draftReference).toBe("Unissued · 1 line");
     expect(fbDraft?.amountMinor).toBeNull();
   });
+
+  it("filters counts, all cards, and recent lines by businessDate while keeping workingDate authoritative", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "date-filter.sqlite"));
+    seedDashboardFixture(local);
+    // Insert dedicated yesterday records (finalized sales are immutable by trigger).
+    const YESTERDAY = "2026-12-01";
+    const YESTERDAY_AT = "2026-12-01T08:00:00.000Z";
+    run(
+      local,
+      `INSERT INTO sales (
+         id, stall_id, trader_id, trader_short_code, trader_display_name,
+         business_date, status, revision, finalized_at, created_at, updated_at
+       ) VALUES ('sale-y-paid', 'stall-1', 'buyer-ka', 'KA', 'Buyer KA', ?, 'finalized', 1, ?, ?, ?)`,
+      [YESTERDAY, YESTERDAY_AT, YESTERDAY_AT, YESTERDAY_AT],
+    );
+    run(
+      local,
+      `INSERT INTO sales (
+         id, stall_id, trader_id, trader_short_code, trader_display_name,
+         business_date, status, revision, finalized_at, created_at, updated_at
+       ) VALUES ('sale-y-draft', 'stall-1', 'buyer-ka', 'KA', 'Buyer KA', ?, 'draft', 1, NULL, ?, ?)`,
+      [YESTERDAY, YESTERDAY_AT, YESTERDAY_AT],
+    );
+    run(
+      local,
+      `INSERT INTO sale_lines (
+         id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+         packaging_weight_hundredths, line_sale_amount_minor, farmer_id, farmer_short_code,
+         farmer_display_name, vegetable_short_code, net_weight_hundredths, farmer_receives_minor
+       ) VALUES ('line-y-unissued', 'stall-1', 'sale-y-paid', 'veg-carrot', 1, 10000, 0, 500000, 'farmer-fa', 'FA', 'Farmer FA', 'CARROT', 500, 500000)`,
+    );
+    run(
+      local,
+      `INSERT INTO sale_lines (
+         id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+         packaging_weight_hundredths, line_sale_amount_minor, farmer_id, farmer_short_code,
+         farmer_display_name, vegetable_short_code, net_weight_hundredths, farmer_receives_minor
+       ) VALUES ('line-y-billed', 'stall-1', 'sale-y-paid', 'veg-carrot', 2, 10000, 0, 500000, 'farmer-fa', 'FA', 'Farmer FA', 'CARROT', 500, 500000)`,
+    );
+    run(
+      local,
+      `INSERT INTO trader_bills (
+         id, stall_id, sale_id, trader_id, trader_short_code, trader_display_name,
+         bill_number, business_date, status, revision, total_amount_minor, payment_status,
+         commission_policy_id, commission_version_id, calculation_fingerprint, posting_id,
+         total_commission_minor, total_farmer_receives_minor, finalized_at, created_at, updated_at
+       ) VALUES (
+         'tb-y-unpaid', 'stall-1', 'sale-y-paid', 'buyer-ka', 'KA', 'Buyer KA',
+         'T-444400', ?, 'finalized', 1, 1000000, 'unpaid',
+         'policy-1', 'version-1', 'fingerprint-y', 'posting-bill-tb-y-unpaid',
+         0, 0, ?, ?, ?
+       )`,
+      [YESTERDAY, YESTERDAY_AT, YESTERDAY_AT, YESTERDAY_AT],
+    );
+    run(
+      local,
+      `INSERT INTO farmer_bills (
+         id, stall_id, farmer_id, farmer_short_code, farmer_display_name, bill_number,
+         business_date, status, revision, covered_business_date_from, covered_business_date_to,
+         total_sale_amount_minor, total_commission_minor, total_farmer_receives_minor,
+         total_amount_minor, payment_status, selection_fingerprint, finalized_at, created_at, updated_at
+       ) VALUES (
+         'fb-y-unpaid', 'stall-1', 'farmer-fa', 'FA', 'Farmer FA', 'F-200000',
+         ?, 'finalized', 1, ?, ?,
+         500000, 0, 500000,
+         500000, 'unpaid', 'selection-y', ?, ?, ?
+       )`,
+      [YESTERDAY, YESTERDAY, YESTERDAY, YESTERDAY_AT, YESTERDAY_AT, YESTERDAY_AT],
+    );
+    run(
+      local,
+      `INSERT INTO farmer_bill_lines (
+         id, stall_id, farmer_bill_id, sale_id, sale_line_id, line_order, business_date,
+         vegetable_id, vegetable_short_code, vegetable_display_name, package_count,
+         net_weight_hundredths, unit_price_per_kg_minor, sale_amount_minor,
+         commission_amount_minor, farmer_receives_minor, created_at
+       ) VALUES (
+         'fbl-y-unpaid', 'stall-1', 'fb-y-unpaid', 'sale-y-paid', 'line-y-billed', 1, ?,
+         'veg-carrot', 'CARROT', 'Carrot', 1,
+         500, 10000, 500000,
+         0, 500000, ?
+       )`,
+      [YESTERDAY, YESTERDAY_AT],
+    );
+
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        now: () => NOW,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "billing-staff",
+            deviceRef: "test-device",
+            capabilities: new Set(BILLING_STAFF_CAPABILITIES),
+          },
+        }),
+      }),
+    );
+
+    const allDates = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(allDates.statusCode).toBe(200);
+    const allBody = billingStaffDashboardResponseSchema.parse(allDates.json());
+    expect(allBody.workingDate).toBe(DAY);
+    expect(allBody.distinctBuyerBillCount).toBe(4);
+    expect(allBody.distinctFarmerBillCount).toBe(3);
+
+    const todayOnly = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard?businessDate=today",
+      headers: AUTH_HEADERS,
+    });
+    expect(todayOnly.statusCode).toBe(200);
+    const todayBody = billingStaffDashboardResponseSchema.parse(todayOnly.json());
+    expect(todayBody.workingDate).toBe(DAY);
+    expect(todayBody.distinctBuyerBillCount).toBe(3);
+    expect(todayBody.distinctFarmerBillCount).toBe(2);
+    expect(todayBody.buyerOpen.items.some((row) => row.recordId === "sale-y-draft")).toBe(false);
+    expect(todayBody.buyerOpen.items.some((row) => row.recordId === "tb-y-unpaid")).toBe(false);
+    expect(todayBody.farmerOpen.items.some((row) => row.recordId === "fb-y-unpaid")).toBe(false);
+    expect(todayBody.recentLines.items.some((row) => row.saleId === "sale-y-paid")).toBe(false);
+
+    const yesterdayOnly = await app.inject({
+      method: "GET",
+      url: `/billing-staff/dashboard?businessDate=${YESTERDAY}`,
+      headers: AUTH_HEADERS,
+    });
+    expect(yesterdayOnly.statusCode).toBe(200);
+    const yBody = billingStaffDashboardResponseSchema.parse(yesterdayOnly.json());
+    expect(yBody.workingDate).toBe(DAY);
+    expect(yBody.distinctBuyerBillCount).toBe(1);
+    expect(yBody.distinctFarmerBillCount).toBe(1);
+    expect(yBody.buyerReceived.items).toHaveLength(0);
+    expect(yBody.buyerRemaining.items).toHaveLength(0);
+    expect(yBody.buyerOpen.items.map((row) => row.recordId).sort()).toEqual([
+      "sale-y-draft",
+      "tb-y-unpaid",
+    ]);
+    expect(yBody.farmerPaid.items).toHaveLength(0);
+    expect(yBody.farmerRemaining.items).toHaveLength(0);
+    expect(yBody.farmerOpen.items.map((row) => row.recordKind).sort()).toEqual([
+      "unissued_entitlement",
+      "unpaid_bill",
+    ]);
+    expect(yBody.recentLines.items.map((row) => row.saleId)).toEqual([
+      "sale-y-paid",
+      "sale-y-paid",
+    ]);
+    expect(yBody.recentLines.items.every((row) => row.businessDate === YESTERDAY)).toBe(true);
+
+    const emptyDay = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard?businessDate=2026-11-30",
+      headers: AUTH_HEADERS,
+    });
+    expect(emptyDay.statusCode).toBe(200);
+    const emptyBody = billingStaffDashboardResponseSchema.parse(emptyDay.json());
+    expect(emptyBody.workingDate).toBe(DAY);
+    expect(emptyBody.distinctBuyerBillCount).toBe(0);
+    expect(emptyBody.distinctFarmerBillCount).toBe(0);
+    expect(emptyBody.buyerOpen.items).toHaveLength(0);
+    expect(emptyBody.farmerOpen.items).toHaveLength(0);
+    expect(emptyBody.recentLines.items).toHaveLength(0);
+  });
+
+  it("returns the latest lines of the newest finalized bill first", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "recent-lines.sqlite"));
+    run(
+      local,
+      `INSERT INTO traders (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+       VALUES ('buyer-ka', 'stall-1', 'KA', 'Buyer KA', 1, ?, ?)`,
+      [NOW, NOW],
+    );
+    run(
+      local,
+      `INSERT INTO vegetables (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+       VALUES ('veg-carrot', 'stall-1', 'CARROT', 'Carrot', 1, ?, ?)`,
+      [NOW, NOW],
+    );
+    const olderAt = "2026-12-02T07:00:00.000Z";
+    const newerAt = "2026-12-02T10:00:00.000Z";
+    run(
+      local,
+      `INSERT INTO sales (
+         id, stall_id, trader_id, trader_short_code, trader_display_name,
+         business_date, status, revision, finalized_at, created_at, updated_at
+       ) VALUES ('sale-older', 'stall-1', 'buyer-ka', 'KA', 'Buyer KA', ?, 'finalized', 1, ?, ?, ?)`,
+      [DAY, olderAt, olderAt, olderAt],
+    );
+    run(
+      local,
+      `INSERT INTO sales (
+         id, stall_id, trader_id, trader_short_code, trader_display_name,
+         business_date, status, revision, finalized_at, created_at, updated_at
+       ) VALUES ('sale-newer', 'stall-1', 'buyer-ka', 'KA', 'Buyer KA', ?, 'finalized', 1, ?, ?, ?)`,
+      [DAY, newerAt, newerAt, newerAt],
+    );
+    for (const lineOrder of [1, 2]) {
+      run(
+        local,
+        `INSERT INTO sale_lines (
+           id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+           packaging_weight_hundredths, line_sale_amount_minor, vegetable_short_code
+         ) VALUES (?, 'stall-1', 'sale-older', 'veg-carrot', ?, 10000, 0, 100000, 'CARROT')`,
+        [`line-older-${lineOrder}`, lineOrder],
+      );
+    }
+    for (const lineOrder of [1, 3, 2, 4]) {
+      run(
+        local,
+        `INSERT INTO sale_lines (
+           id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+           packaging_weight_hundredths, line_sale_amount_minor, vegetable_short_code
+         ) VALUES (?, 'stall-1', 'sale-newer', 'veg-carrot', ?, 10000, 0, 100000, 'CARROT')`,
+        [`line-newer-${lineOrder}`, lineOrder],
+      );
+    }
+
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        now: () => NOW,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "billing-staff",
+            deviceRef: "test-device",
+            capabilities: new Set(BILLING_STAFF_CAPABILITIES),
+          },
+        }),
+      }),
+    );
+    const response = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard?businessDate=today",
+      headers: AUTH_HEADERS,
+    });
+    expect(response.statusCode).toBe(200);
+    const body = billingStaffDashboardResponseSchema.parse(response.json());
+    expect(body.recentLines.items.slice(0, 3).map((row) => row.saleLineId)).toEqual([
+      "line-newer-4",
+      "line-newer-3",
+      "line-newer-2",
+    ]);
+    expect(body.recentLines.items[3]?.saleLineId).toBe("line-newer-1");
+    expect(body.recentLines.items[4]?.saleLineId).toBe("line-older-2");
+  });
 });

@@ -409,14 +409,18 @@ export type OpenWorkingDraftCandidate = {
 };
 
 /**
- * One open draft per buyer per working date.
+ * One open draft per buyer per working date (or any date when `businessDate` is null).
  * Prefer the latest draft that already has lines. If every match is empty, use the latest empty one.
+ * Pass `businessDate: null` for temporary buyers that may hold only one open draft across dates.
  */
 export function pickOpenWorkingDraft(
   items: readonly OpenWorkingDraftCandidate[],
-  businessDate: string,
+  businessDate: string | null,
 ): OpenWorkingDraftCandidate | null {
-  const matching = items.filter((item) => item.businessDate === businessDate);
+  const matching =
+    businessDate === null
+      ? [...items]
+      : items.filter((item) => item.businessDate === businessDate);
   if (matching.length === 0) {
     return null;
   }
@@ -428,6 +432,19 @@ export function pickOpenWorkingDraft(
     }
     return item.id > best.id ? item : best;
   });
+}
+
+/**
+ * After create conflict reopens an existing draft, keep server lines and append
+ * any pending local lines that are not already on that draft.
+ */
+export function mergeReopenedDraftLines(
+  baseLines: readonly BuyerBillAcceptedLine[],
+  pendingLines: readonly BuyerBillAcceptedLine[],
+): BuyerBillAcceptedLine[] {
+  const baseIds = new Set(baseLines.map((line) => line.lineId));
+  const additions = pendingLines.filter((line) => !baseIds.has(line.lineId));
+  return [...baseLines, ...additions];
 }
 
 /**

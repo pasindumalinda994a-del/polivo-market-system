@@ -5,7 +5,6 @@ import {
   type BillingStaffDashboardResponse,
   type BillingStaffOpenRow,
   type BillingStaffPaidRow,
-  type BillingStaffRecentLine,
   type BillingStaffRemainingRow,
 } from "@polivo/contracts";
 import {
@@ -17,25 +16,32 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from "@polivo/ui";
-import { Moon, Sun } from "lucide-react";
+import { ChevronLeft, ChevronRight, Moon, Sun, X } from "lucide-react";
 
 import { AccountMenu, roleLabelFor } from "../shell/AccountMenu";
 import { HeaderStatusIcon } from "../shell/HeaderStatusIcon";
 import { formatClockTime, useClock } from "../shell/use-clock";
 import { createBillingStaffShortcutListener } from "./billing-staff-shortcuts";
 import { BillingStaffStateView } from "./BillingStaffStateView";
-import { formatDashboardMoney } from "./format";
+import {
+  EMPTY_BILL_WORKSPACE,
+  activateBillTab,
+  activeBillTab,
+  closeBillTab,
+  openBillDocument,
+  setBillTabUnsaved,
+  type BillWorkspaceState,
+} from "./billing-workspace-tabs";
+import { stepIsoDate } from "./buyer-bill-draft";
 import {
   applyBillingStaffShortcut,
   CLOSED_POPUP,
@@ -45,6 +51,7 @@ import {
   closeDeepestLayer,
   type BillingStaffPopupType,
   type PopupContext,
+  type PopupLayerKind,
   type PopupState,
 } from "./popup-controller";
 import { REPORT_SHORTCUTS, canViewFinancialReports } from "./reports-statements";
@@ -52,11 +59,15 @@ import { PartyLayerContext, type PartyExtraLayer } from "./party-layer-context";
 import { mapCloudSyncStatus, mapLocalBillingAvailability } from "./status-presentation";
 
 const REFRESH_MS = 10_000;
-/** Recent bills preview only; card queries keep the shared dashboard limit. */
-const RECENT_BILLS_VISIBLE = 3;
+/** Fixed width for buyer/farmer list panes (approx. one former dashboard card). */
+const SIDE_PANE_WIDTH = "w-[20rem]";
 const BILLING_THEME_STORAGE_KEY = "polivo.billing.theme";
 
 type BillingTheme = "light" | "dark";
+type WorkspaceSection = "buyer" | "workspace" | "farmer";
+type BuyerListTab = "drafts" | "remaining" | "received";
+type FarmerListTab = "unpaid" | "remaining" | "paid";
+type WorkspaceDateFilter = { mode: "today" } | { mode: "date"; date: string } | { mode: "all" };
 
 function readInitialBillingTheme(): BillingTheme {
   try {
@@ -84,10 +95,12 @@ const EMPTY_SEARCHES: Record<CardKey, string> = {
 };
 
 type DashboardResult =
-  { ok: true; data: BillingStaffDashboardResponse } | { ok: false; code: string; message: string };
+  | { ok: true; data: BillingStaffDashboardResponse }
+  | { ok: false; code: string; message: string };
 
 type ReadinessResult =
-  { ok: true; status: "ready" | "not_ready"; reasonCode: string } | { ok: false; message: string };
+  | { ok: true; status: "ready" | "not_ready"; reasonCode: string }
+  | { ok: false; message: string };
 
 type SyncSnapshot = { state: string; pendingEventCount: number; sourceReady: boolean } | null;
 
@@ -103,6 +116,24 @@ const POPUP_TITLES: Record<BillingStaffPopupType, string> = {
   reports: "Reports",
   staff_admin: "Staff",
 };
+
+const BUYER_LIST_TABS: { id: BuyerListTab; label: string; tone: DashboardTone; searchKey: CardKey }[] =
+  [
+    { id: "drafts", label: "Buyer Drafts", tone: "open", searchKey: "buyerOpen" },
+    { id: "remaining", label: "Remaining Balance", tone: "remaining", searchKey: "buyerRemaining" },
+    { id: "received", label: "Received Payments", tone: "settled", searchKey: "buyerReceived" },
+  ];
+
+const FARMER_LIST_TABS: {
+  id: FarmerListTab;
+  label: string;
+  tone: DashboardTone;
+  searchKey: CardKey;
+}[] = [
+  { id: "unpaid", label: "Unpaid", tone: "open", searchKey: "farmerOpen" },
+  { id: "remaining", label: "Remaining Balance", tone: "remaining", searchKey: "farmerRemaining" },
+  { id: "paid", label: "Paid", tone: "settled", searchKey: "farmerPaid" },
+];
 
 async function defaultLoadDashboard(query: BillingStaffDashboardQuery): Promise<DashboardResult> {
   const result = await window.polivoBillingStaff?.getDashboard(query);
@@ -129,6 +160,17 @@ async function defaultLoadReadiness(): Promise<ReadinessResult> {
     return { ok: false, message: "Readiness bridge is missing." };
   }
   return result;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  return target.isContentEditable;
 }
 
 export type BillingStaffWorkspaceProps = {
@@ -200,6 +242,7 @@ export function BillingStaffWorkspace({
   const roleLabel = roleLabelFor(accessRole);
   const clockTime = formatClockTime(useClock());
   const [searches, setSearches] = useState(EMPTY_SEARCHES);
+  const [dateFilter, setDateFilter] = useState<WorkspaceDateFilter>({ mode: "today" });
   const [dashboard, setDashboard] = useState<BillingStaffDashboardResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
@@ -207,43 +250,84 @@ export function BillingStaffWorkspace({
   const [readiness, setReadiness] = useState<ReadinessResult | null>(null);
   const [sync, setSync] = useState<SyncSnapshot>(null);
   const [popup, setPopup] = useState<PopupState>(CLOSED_POPUP);
+  const [billWorkspace, setBillWorkspace] = useState<BillWorkspaceState>(EMPTY_BILL_WORKSPACE);
   const [packageRulesEpoch, setPackageRulesEpoch] = useState(0);
+  const [focusedSection, setFocusedSection] = useState<WorkspaceSection>("workspace");
+  const [buyerListTab, setBuyerListTab] = useState<BuyerListTab>("drafts");
+  const [farmerListTab, setFarmerListTab] = useState<FarmerListTab>("unpaid");
+  const [buyerSelectedIndex, setBuyerSelectedIndex] = useState(0);
+  const [farmerSelectedIndex, setFarmerSelectedIndex] = useState(0);
+  const [tabLayers, setTabLayers] = useState<PopupLayerKind[]>(["primary"]);
   const searchesRef = useRef(searches);
+  const dateFilterRef = useRef(dateFilter);
+  const isFirstSearchEffectRef = useRef(true);
   const requestId = useRef(0);
   const invokingRef = useRef<string | null>(null);
   const identityEscapeRef = useRef<((layer: PartyExtraLayer) => void) | null>(null);
   const identityLayerOwnerRef = useRef<string | null>(null);
   const identityEscapeOwnerRef = useRef<string | null>(null);
   const unsavedRef = useRef(false);
+  const tabUnsavedRef = useRef<Record<string, boolean>>({});
   const saveCloseRef = useRef<(() => Promise<boolean>) | null>(null);
   const escapeEntryRef = useRef<(() => boolean) | null>(null);
+  const popupOpenRef = useRef(false);
+  const billWorkspaceRef = useRef(billWorkspace);
+  const focusedSectionRef = useRef(focusedSection);
+  const buyerListTabRef = useRef(buyerListTab);
+  const farmerListTabRef = useRef(farmerListTab);
+  const buyerSelectedIndexRef = useRef(buyerSelectedIndex);
+  const farmerSelectedIndexRef = useRef(farmerSelectedIndex);
+  const dashboardRef = useRef(dashboard);
+
+  popupOpenRef.current = popup.lifecycle !== "closed";
+  billWorkspaceRef.current = billWorkspace;
+  focusedSectionRef.current = focusedSection;
+  buyerListTabRef.current = buyerListTab;
+  farmerListTabRef.current = farmerListTab;
+  buyerSelectedIndexRef.current = buyerSelectedIndex;
+  farmerSelectedIndexRef.current = farmerSelectedIndex;
+  dashboardRef.current = dashboard;
+
   const partyLayers = useMemo(
     () => ({
       setLayer(layer: PartyExtraLayer | null, ownerId: string) {
+        if (popupOpenRef.current) {
+          if (layer === null) {
+            if (identityLayerOwnerRef.current !== ownerId) {
+              return;
+            }
+            identityLayerOwnerRef.current = null;
+            setPopup((current) => {
+              if (current.lifecycle === "closed") {
+                return current;
+              }
+              return {
+                ...current,
+                layers: current.layers.filter((item) => item === "primary"),
+              };
+            });
+            return;
+          }
+          identityLayerOwnerRef.current = ownerId;
+          setPopup((current) => {
+            if (current.lifecycle === "closed") {
+              return current;
+            }
+            const base = current.layers.filter((item) => item === "primary");
+            return { ...current, layers: [...base, layer] };
+          });
+          return;
+        }
         if (layer === null) {
           if (identityLayerOwnerRef.current !== ownerId) {
             return;
           }
           identityLayerOwnerRef.current = null;
-          setPopup((current) => {
-            if (current.lifecycle === "closed") {
-              return current;
-            }
-            return {
-              ...current,
-              layers: current.layers.filter((item) => item === "primary"),
-            };
-          });
+          setTabLayers((current) => current.filter((item) => item === "primary"));
           return;
         }
         identityLayerOwnerRef.current = ownerId;
-        setPopup((current) => {
-          if (current.lifecycle === "closed") {
-            return current;
-          }
-          const base = current.layers.filter((item) => item === "primary");
-          return { ...current, layers: [...base, layer] };
-        });
+        setTabLayers(["primary", layer]);
       },
       registerEscape(handler: ((layer: PartyExtraLayer) => void) | null, ownerId: string) {
         if (handler === null) {
@@ -260,12 +344,21 @@ export function BillingStaffWorkspace({
     [],
   );
   searchesRef.current = searches;
+  dateFilterRef.current = dateFilter;
 
   async function refresh() {
     const current = requestId.current + 1;
     requestId.current = current;
+    const activeDateFilter = dateFilterRef.current;
+    const businessDate: BillingStaffDashboardQuery["businessDate"] =
+      activeDateFilter.mode === "today"
+        ? "today"
+        : activeDateFilter.mode === "date"
+          ? activeDateFilter.date
+          : undefined;
     const query: BillingStaffDashboardQuery = {
       limit: 20,
+      businessDate,
       buyerReceivedSearch: blankToUndefined(searchesRef.current.buyerReceived),
       buyerRemainingSearch: blankToUndefined(searchesRef.current.buyerRemaining),
       buyerOpenSearch: blankToUndefined(searchesRef.current.buyerOpen),
@@ -299,13 +392,21 @@ export function BillingStaffWorkspace({
   }
 
   useEffect(() => {
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dateFilter, canViewSync]);
+
+  useEffect(() => {
+    if (isFirstSearchEffectRef.current) {
+      isFirstSearchEffectRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       void refresh();
     }, 200);
     return () => window.clearTimeout(timer);
-    // Searches are the refresh input. The interval below covers background refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searches, canViewSync]);
+  }, [searches]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -329,56 +430,63 @@ export function BillingStaffWorkspace({
     control?.focus();
   }, [popup.lifecycle]);
 
-  useEffect(() => {
-    const listener = createBillingStaffShortcutListener((action) => {
-      if (
-        action === "buyer_bill" &&
-        popup.lifecycle !== "closed" &&
-        popup.context?.popupType === "buyer_bill" &&
-        popup.context.mode === "existing"
-      ) {
-        const saveClose = saveCloseRef.current;
-        if (saveClose) {
-          void saveClose();
-          return;
-        }
-      }
-      setPopup((current) => {
-        if (action === "close_layer") {
-          const top = current.layers[current.layers.length - 1];
-          if (top === "inline" || top === "suggestion") {
-            identityEscapeRef.current?.(top);
-            return closeDeepestLayer(current, false);
-          }
-        }
-        const next = applyBillingStaffShortcut(current, action, {
-          capabilities,
-          invokingControlId: `billing-staff-nav-${action}`,
-          unsaved: unsavedRef.current,
-          context: { workingDate: dashboard?.workingDate ?? null },
-        });
-        if (next.lifecycle !== "closed" && next.context !== null) {
-          invokingRef.current = next.context.invokingControlId;
-        }
-        if (next.lifecycle === "closed") {
-          unsavedRef.current = false;
-          saveCloseRef.current = null;
-          escapeEntryRef.current = null;
-        }
-        return next;
-      });
-    });
-    listener.attach(window);
-    return () => listener.detach(window);
-  }, [
-    capabilities,
-    dashboard?.workingDate,
-    popup.context?.mode,
-    popup.context?.popupType,
-    popup.lifecycle,
-  ]);
+  function buildBillContext(
+    popupType: "buyer_bill" | "farmer_bill",
+    controlId: string,
+    context: Partial<PopupContext> = {},
+  ): PopupContext {
+    return {
+      popupType,
+      mode: destinationMode(popupType, capabilities, { isLocalOwner }),
+      invokingControlId: controlId,
+      partyId: context.partyId ?? null,
+      billId: context.billId ?? null,
+      draftId: context.draftId ?? null,
+      draftReference: context.draftReference ?? null,
+      saleId: context.saleId ?? null,
+      saleLineId: context.saleLineId ?? null,
+      workingDate: context.workingDate ?? dashboardRef.current?.workingDate ?? null,
+      saleType: context.saleType ?? null,
+      returnLotId: context.returnLotId ?? null,
+      resaleQuantityHundredths: context.resaleQuantityHundredths ?? null,
+      resaleUnitPricePerKgMinor: context.resaleUnitPricePerKgMinor ?? null,
+      reportType: context.reportType ?? null,
+      statementPartyKind: context.statementPartyKind ?? null,
+    };
+  }
 
-  function openDestination(
+  function openBillTab(
+    kind: "buyer_bill" | "farmer_bill",
+    controlId: string,
+    context: Partial<PopupContext> = {},
+    options: { forceNew?: boolean } = {},
+  ) {
+    if (popupOpenRef.current) {
+      return;
+    }
+    const mode = destinationMode(kind, capabilities, { isLocalOwner });
+    if (mode !== "existing") {
+      setPopup(
+        openPopup(CLOSED_POPUP, {
+          ...buildBillContext(kind, controlId, context),
+          mode,
+        }),
+      );
+      return;
+    }
+    invokingRef.current = controlId;
+    setFocusedSection("workspace");
+    setTabLayers(["primary"]);
+    setBillWorkspace((current) =>
+      openBillDocument(current, {
+        kind,
+        context: buildBillContext(kind, controlId, context),
+        forceNew: options.forceNew,
+      }),
+    );
+  }
+
+  function openOverlayDestination(
     popupType: BillingStaffPopupType,
     controlId: string,
     context: Partial<PopupContext> = {},
@@ -409,6 +517,216 @@ export function BillingStaffWorkspace({
     });
   }
 
+  function openDestination(
+    popupType: BillingStaffPopupType,
+    controlId: string,
+    context: Partial<PopupContext> = {},
+  ) {
+    if (popupType === "buyer_bill" || popupType === "farmer_bill") {
+      openBillTab(popupType, controlId, context);
+      return;
+    }
+    openOverlayDestination(popupType, controlId, context);
+  }
+
+  const openBillTabRef = useRef(openBillTab);
+  openBillTabRef.current = openBillTab;
+  const tabLayersRef = useRef(tabLayers);
+  tabLayersRef.current = tabLayers;
+
+  useEffect(() => {
+    const listener = createBillingStaffShortcutListener((action) => {
+      if (action === "buyer_bill") {
+        openBillTabRef.current(
+          "buyer_bill",
+          "billing-staff-nav-buyer_bill",
+          {},
+          { forceNew: true },
+        );
+        return;
+      }
+      if (action === "farmer_bill") {
+        openBillTabRef.current(
+          "farmer_bill",
+          "billing-staff-nav-farmer_bill",
+          {},
+          { forceNew: true },
+        );
+        return;
+      }
+      if (action === "close_layer" && !popupOpenRef.current) {
+        const layers = tabLayersRef.current;
+        const top = layers[layers.length - 1];
+        if (top === "inline" || top === "suggestion") {
+          identityEscapeRef.current?.(top);
+          setTabLayers((current) => current.filter((item) => item === "primary"));
+          return;
+        }
+        const active = activeBillTab(billWorkspaceRef.current);
+        if (
+          active?.kind === "buyer_bill" &&
+          active.context.mode === "existing" &&
+          escapeEntryRef.current?.() === true
+        ) {
+          return;
+        }
+        if (active) {
+          const unsaved = tabUnsavedRef.current[active.id] === true;
+          setBillWorkspace((current) =>
+            closeBillTab(
+              {
+                ...current,
+                tabs: current.tabs.map((tab) =>
+                  tab.id === active.id ? { ...tab, unsaved } : tab,
+                ),
+              },
+              active.id,
+            ),
+          );
+          setTabLayers(["primary"]);
+        }
+        return;
+      }
+      setPopup((current) => {
+        if (action === "close_layer") {
+          const top = current.layers[current.layers.length - 1];
+          if (top === "inline" || top === "suggestion") {
+            identityEscapeRef.current?.(top);
+            return closeDeepestLayer(current, false);
+          }
+        }
+        const next = applyBillingStaffShortcut(current, action, {
+          capabilities,
+          invokingControlId: `billing-staff-nav-${action}`,
+          unsaved: unsavedRef.current,
+          context: { workingDate: dashboardRef.current?.workingDate ?? null },
+        });
+        if (next.lifecycle !== "closed" && next.context !== null) {
+          invokingRef.current = next.context.invokingControlId;
+        }
+        if (next.lifecycle === "closed") {
+          unsavedRef.current = false;
+          saveCloseRef.current = null;
+          escapeEntryRef.current = null;
+        }
+        return next;
+      });
+    });
+    listener.attach(window);
+    return () => listener.detach(window);
+  }, [capabilities]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (popupOpenRef.current) {
+        return;
+      }
+      if (event.key === "Escape") {
+        return;
+      }
+
+      if (isEditableTarget(event.target) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        return;
+      }
+
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (isEditableTarget(event.target)) {
+          return;
+        }
+        event.preventDefault();
+        setFocusedSection((current) => {
+          const order: WorkspaceSection[] = ["buyer", "workspace", "farmer"];
+          const index = order.indexOf(current);
+          const nextIndex =
+            event.key === "ArrowLeft"
+              ? (index + order.length - 1) % order.length
+              : (index + 1) % order.length;
+          return order[nextIndex] ?? current;
+        });
+        return;
+      }
+
+      const section = focusedSectionRef.current;
+      if (section !== "buyer" && section !== "farmer") {
+        return;
+      }
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter") {
+        return;
+      }
+      if (isEditableTarget(event.target) && event.key !== "Enter") {
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          return;
+        }
+      }
+
+      const dash = dashboardRef.current;
+      const rows =
+        section === "buyer"
+          ? buyerRowsForTab(dash, buyerListTabRef.current)
+          : farmerRowsForTab(dash, farmerListTabRef.current);
+      if (rows.length === 0) {
+        return;
+      }
+
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        const setter = section === "buyer" ? setBuyerSelectedIndex : setFarmerSelectedIndex;
+        const currentIndex =
+          section === "buyer" ? buyerSelectedIndexRef.current : farmerSelectedIndexRef.current;
+        const delta = event.key === "ArrowUp" ? -1 : 1;
+        const next = Math.max(0, Math.min(rows.length - 1, currentIndex + delta));
+        setter(next);
+        return;
+      }
+
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const index =
+          section === "buyer" ? buyerSelectedIndexRef.current : farmerSelectedIndexRef.current;
+        const row = rows[Math.max(0, Math.min(rows.length - 1, index))];
+        if (!row) {
+          return;
+        }
+        openListedBill(section, row);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    setBuyerSelectedIndex(0);
+  }, [buyerListTab, dashboard?.buyerOpen, dashboard?.buyerRemaining, dashboard?.buyerReceived]);
+
+  useEffect(() => {
+    setFarmerSelectedIndex(0);
+  }, [farmerListTab, dashboard?.farmerOpen, dashboard?.farmerRemaining, dashboard?.farmerPaid]);
+
+  function openListedBill(
+    side: "buyer" | "farmer",
+    row: ListedBillRow,
+  ) {
+    if (row.kind === "open") {
+      openDestination(side === "buyer" ? "buyer_bill" : "farmer_bill", row.controlId, {
+        partyId: row.partyId,
+        billId: row.recordKind === "unpaid_bill" ? row.recordId : null,
+        draftId: side === "buyer" && row.recordKind === "draft" ? row.recordId : null,
+        draftReference:
+          side === "buyer" && row.recordKind === "draft" && row.draftReference !== row.recordId
+            ? row.draftReference
+            : null,
+        saleLineId: row.recordKind === "unissued_entitlement" ? row.recordId : null,
+        workingDate: side === "farmer" ? row.businessDate : undefined,
+      });
+      return;
+    }
+    openDestination(side === "buyer" ? "buyer_bill" : "farmer_bill", row.controlId, {
+      partyId: row.partyId,
+      billId: row.billId,
+    });
+  }
+
   const local = mapLocalBillingAvailability({
     connectionState,
     readiness: readiness?.ok ? readiness : null,
@@ -419,10 +737,43 @@ export function BillingStaffWorkspace({
     hostUnavailable: local.status === "host_unavailable",
     sync,
   });
-  const recentLines = dashboard?.recentLines.items.slice(0, RECENT_BILLS_VISIBLE) ?? [];
   const reportsAuthorized = canViewFinancialReports(capabilities);
+  const serverWorkingDate = dashboard?.workingDate ?? null;
+  const activeDateValue = dateFilter.mode === "date" ? dateFilter.date : (serverWorkingDate ?? "");
+  const isAllDates = dateFilter.mode === "all";
+  const isFilteringPastDate =
+    dateFilter.mode === "date" &&
+    serverWorkingDate !== null &&
+    dateFilter.date !== serverWorkingDate;
+  const canStepPrevDate = !isAllDates && activeDateValue.length > 0;
+  const canStepNextDate =
+    dateFilter.mode === "date" &&
+    activeDateValue.length > 0 &&
+    (serverWorkingDate === null || activeDateValue < serverWorkingDate);
+
+  function handleStepDate(deltaDays: number) {
+    if (!activeDateValue) {
+      return;
+    }
+    const nextDate = stepIsoDate(activeDateValue, deltaDays);
+    if (serverWorkingDate !== null && nextDate >= serverWorkingDate) {
+      setDateFilter({ mode: "today" });
+      return;
+    }
+    setDateFilter({ mode: "date", date: nextDate });
+  }
+
+  function handleDateInputChange(nextDate: string) {
+    if (!nextDate || (serverWorkingDate !== null && nextDate >= serverWorkingDate)) {
+      setDateFilter({ mode: "today" });
+      return;
+    }
+    setDateFilter({ mode: "date", date: nextDate });
+  }
 
   const activePopupType = popup.lifecycle !== "closed" ? (popup.context?.popupType ?? null) : null;
+  const hasBuyerTab = billWorkspace.tabs.some((tab) => tab.kind === "buyer_bill");
+  const hasFarmerTab = billWorkspace.tabs.some((tab) => tab.kind === "farmer_bill");
   const [theme, setTheme] = useState<BillingTheme>(readInitialBillingTheme);
 
   useEffect(() => {
@@ -456,15 +807,24 @@ export function BillingStaffWorkspace({
                   id="billing-staff-nav-buyer_bill"
                   label="F10 New bill"
                   tone="primary"
-                  active={activePopupType === "buyer_bill"}
-                  onClick={() => openDestination("buyer_bill", "billing-staff-nav-buyer_bill")}
+                  active={hasBuyerTab || activePopupType === "buyer_bill"}
+                  onClick={() =>
+                    openBillTab("buyer_bill", "billing-staff-nav-buyer_bill", {}, { forceNew: true })
+                  }
                 />
                 <NavButton
                   id="billing-staff-nav-farmer_bill"
                   label="F9 Farmer bill"
                   tone="secondary"
-                  active={activePopupType === "farmer_bill"}
-                  onClick={() => openDestination("farmer_bill", "billing-staff-nav-farmer_bill")}
+                  active={hasFarmerTab || activePopupType === "farmer_bill"}
+                  onClick={() =>
+                    openBillTab(
+                      "farmer_bill",
+                      "billing-staff-nav-farmer_bill",
+                      {},
+                      { forceNew: true },
+                    )
+                  }
                 />
               </div>
               <span aria-hidden="true" className="mx-1 hidden h-5 w-px bg-border sm:inline-block" />
@@ -515,13 +875,101 @@ export function BillingStaffWorkspace({
                 />
               </div>
             </nav>
-            <p className="type-meta shrink-0 rounded-md border border-border bg-state-neutral-bg/80 px-2.5 py-1 text-center font-medium">
-              Working date ·{" "}
-              <span className="font-semibold text-text-primary tabular-nums">
-                {dashboard?.workingDate ?? "pending"}
-              </span>{" "}
-              · <time className="font-semibold text-text-primary tabular-nums">{clockTime}</time>
-            </p>
+            <div
+              role="group"
+              aria-label="Working date filter"
+              title={
+                isFilteringPastDate && serverWorkingDate
+                  ? `Viewing ${activeDateValue} · New bills post to Today (${serverWorkingDate})`
+                  : isAllDates && serverWorkingDate
+                    ? `Viewing all dates · New bills post to Today (${serverWorkingDate})`
+                    : undefined
+              }
+              className={`type-meta inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 font-medium transition-colors ${
+                isFilteringPastDate
+                  ? "border-state-info/50 bg-state-info-bg/50"
+                  : isAllDates
+                    ? "border-accent-primary/40 bg-bg-selected/70"
+                    : "border-border bg-state-neutral-bg/80"
+              }`}
+            >
+              <span className="shrink-0 text-text-muted">Working date</span>
+              <div className="inline-flex h-6 w-[10.5rem] shrink-0 items-center justify-center rounded-sm border border-border/80 bg-bg-surface/90 px-0.5">
+                {serverWorkingDate === null ? (
+                  <span className="font-semibold text-text-primary tabular-nums">pending</span>
+                ) : isAllDates ? (
+                  <span className="text-xs font-semibold text-accent-primary">All dates</span>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="h-5 w-5 shrink-0 p-0"
+                      aria-label="Previous working date"
+                      disabled={!canStepPrevDate}
+                      onClick={() => handleStepDate(-1)}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                    <input
+                      type="date"
+                      aria-label="Working date"
+                      value={activeDateValue}
+                      max={serverWorkingDate}
+                      onChange={(event) => handleDateInputChange(event.target.value)}
+                      className={`h-5 w-[7.25rem] shrink-0 border-0 bg-transparent px-1 text-center text-xs font-semibold tabular-nums focus-visible:outline-none ${
+                        isFilteringPastDate ? "text-state-info" : "text-text-primary"
+                      }`}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="h-5 w-5 shrink-0 p-0"
+                      aria-label="Next working date"
+                      disabled={!canStepNextDate}
+                      onClick={() => handleStepDate(1)}
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                className={`h-6 w-[3rem] shrink-0 justify-center px-1.5 text-[11px] font-semibold ${
+                  isFilteringPastDate
+                    ? "border-state-info/40 bg-bg-surface/90 text-state-info hover:bg-bg-surface"
+                    : ""
+                }`}
+                disabled={serverWorkingDate === null || (!isFilteringPastDate && !isAllDates)}
+                onClick={() => setDateFilter({ mode: "today" })}
+              >
+                Today
+              </Button>
+              <Button
+                type="button"
+                variant={isAllDates ? "outline" : "ghost"}
+                size="xs"
+                aria-pressed={isAllDates}
+                className={`h-6 w-[2.25rem] shrink-0 justify-center px-1.5 text-[11px] ${
+                  isAllDates
+                    ? "border-accent-primary/40 bg-bg-surface/90 font-semibold text-accent-primary"
+                    : "font-medium text-text-muted hover:bg-bg-surface/80 hover:text-text-primary"
+                }`}
+                disabled={serverWorkingDate === null || isAllDates}
+                onClick={() => setDateFilter({ mode: "all" })}
+              >
+                All
+              </Button>
+              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
+              <time className="w-[2.75rem] shrink-0 text-center font-semibold text-text-primary tabular-nums">
+                {clockTime}
+              </time>
+            </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
               <HeaderStatusIcon kind="local" status={local.status} detail={local.detail} />
               <HeaderStatusIcon kind="cloud" status={cloud.status} detail={cloud.detail} />
@@ -556,204 +1004,426 @@ export function BillingStaffWorkspace({
           <BillingStaffStateView state="error" onRetry={() => void refresh()} />
         ) : null}
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
-          <div className={SIDE_WELL.buyer}>
+        <div className="flex min-h-0 flex-1 gap-3">
+          <aside
+            data-section="buyer"
+            data-focused={focusedSection === "buyer" ? "true" : "false"}
+            onMouseDown={() => setFocusedSection("buyer")}
+            className={`${SIDE_PANE_WIDTH} ${SIDE_WELL.buyer} ${
+              focusedSection === "buyer" ? "ring-2 ring-ring ring-offset-1 ring-offset-focus-gap" : ""
+            }`}
+            aria-label="Buyer bills"
+          >
             <div className="flex shrink-0 items-baseline justify-between gap-2">
               <h2 className="type-section flex items-center gap-2">
                 <SideMark side="buyer" />
                 Buyers
               </h2>
               <p className="type-meta">
-                Distinct buyer bills:{" "}
                 <span className="type-figure">{dashboard?.distinctBuyerBillCount ?? "—"}</span>
               </p>
             </div>
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-3">
-              <DashboardCard
-                title="Unpaid / drafts"
-                side="buyer"
-                tone="open"
-                search={searches.buyerOpen}
-                onSearch={(value) => setSearches((current) => ({ ...current, buyerOpen: value }))}
-                loading={loading && !dashboard}
-                failed={Boolean(loadError) && !dashboard}
-                searching={searches.buyerOpen.trim().length > 0}
-                empty={dashboard !== null && dashboard.buyerOpen.items.length === 0}
-              >
-                {dashboard?.buyerOpen.items.map((row) => (
-                  <OpenButton
-                    key={`${row.recordKind}-${row.recordId}`}
-                    row={row}
-                    onOpen={openDestination}
+            <Tabs
+              value={buyerListTab}
+              onValueChange={(value) => setBuyerListTab(value as BuyerListTab)}
+              className="flex min-h-0 flex-1 flex-col gap-2"
+            >
+              <TabsList className="grid h-auto w-full shrink-0 grid-cols-3 gap-1 rounded-md bg-bg-surface/80 p-1">
+                {BUYER_LIST_TABS.map((tab) => (
+                  <TabsTrigger
+                    key={tab.id}
+                    value={tab.id}
+                    className="h-8 px-1 text-[11px] font-semibold data-[state=active]:shadow-sm"
+                  >
+                    {tab.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {BUYER_LIST_TABS.map((tab) => (
+                <TabsContent
+                  key={tab.id}
+                  value={tab.id}
+                  forceMount
+                  className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                >
+                  <SideListCard
+                    title={tab.label}
                     side="buyer"
-                  />
-                ))}
-              </DashboardCard>
-              <DashboardCard
-                title="Remaining balance"
-                side="buyer"
-                tone="remaining"
-                search={searches.buyerRemaining}
-                onSearch={(value) =>
-                  setSearches((current) => ({ ...current, buyerRemaining: value }))
-                }
-                loading={loading && !dashboard}
-                failed={Boolean(loadError) && !dashboard}
-                searching={searches.buyerRemaining.trim().length > 0}
-                empty={dashboard !== null && dashboard.buyerRemaining.items.length === 0}
-              >
-                {dashboard?.buyerRemaining.items.map((row) => (
-                  <RemainingButton
-                    key={row.billId}
-                    row={row}
-                    onOpen={openDestination}
-                    side="buyer"
-                  />
-                ))}
-              </DashboardCard>
-              <DashboardCard
-                title="Received payments"
-                side="buyer"
-                tone="settled"
-                search={searches.buyerReceived}
-                onSearch={(value) =>
-                  setSearches((current) => ({ ...current, buyerReceived: value }))
-                }
-                loading={loading && !dashboard}
-                failed={Boolean(loadError) && !dashboard}
-                searching={searches.buyerReceived.trim().length > 0}
-                empty={dashboard !== null && dashboard.buyerReceived.items.length === 0}
-              >
-                {dashboard?.buyerReceived.items.map((row) => (
-                  <PaidButton key={row.billId} row={row} onOpen={openDestination} />
-                ))}
-              </DashboardCard>
-            </div>
-          </div>
-          <div className={SIDE_WELL.farmer}>
+                    tone={tab.tone}
+                    search={searches[tab.searchKey]}
+                    onSearch={(value) =>
+                      setSearches((current) => ({ ...current, [tab.searchKey]: value }))
+                    }
+                    loading={loading && !dashboard}
+                    failed={Boolean(loadError) && !dashboard}
+                    searching={searches[tab.searchKey].trim().length > 0}
+                    empty={
+                      dashboard !== null &&
+                      buyerRowsForTab(dashboard, tab.id).length === 0
+                    }
+                  >
+                    {tab.id === "drafts"
+                      ? dashboard?.buyerOpen.items.map((row, index) => (
+                          <OpenButton
+                            key={`${row.recordKind}-${row.recordId}`}
+                            row={row}
+                            side="buyer"
+                            selected={
+                              buyerListTab === "drafts" && index === buyerSelectedIndex
+                            }
+                            onOpen={openDestination}
+                            onSelect={() => {
+                              setFocusedSection("buyer");
+                              setBuyerSelectedIndex(index);
+                            }}
+                          />
+                        ))
+                      : null}
+                    {tab.id === "remaining"
+                      ? dashboard?.buyerRemaining.items.map((row, index) => (
+                          <RemainingButton
+                            key={row.billId}
+                            row={row}
+                            side="buyer"
+                            selected={
+                              buyerListTab === "remaining" && index === buyerSelectedIndex
+                            }
+                            onOpen={openDestination}
+                            onSelect={() => {
+                              setFocusedSection("buyer");
+                              setBuyerSelectedIndex(index);
+                            }}
+                          />
+                        ))
+                      : null}
+                    {tab.id === "received"
+                      ? dashboard?.buyerReceived.items.map((row, index) => (
+                          <PaidButton
+                            key={row.billId}
+                            row={row}
+                            selected={
+                              buyerListTab === "received" && index === buyerSelectedIndex
+                            }
+                            onOpen={openDestination}
+                            onSelect={() => {
+                              setFocusedSection("buyer");
+                              setBuyerSelectedIndex(index);
+                            }}
+                          />
+                        ))
+                      : null}
+                  </SideListCard>
+                </TabsContent>
+              ))}
+            </Tabs>
+          </aside>
+
+          <section
+            data-section="workspace"
+            data-focused={focusedSection === "workspace" ? "true" : "false"}
+            data-testid="billing-workspace-pane"
+            onMouseDown={() => setFocusedSection("workspace")}
+            className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-bg-surface ${
+              focusedSection === "workspace"
+                ? "ring-2 ring-ring ring-offset-1 ring-offset-focus-gap"
+                : ""
+            }`}
+            aria-label="Billing workspace"
+          >
+            {billWorkspace.tabs.length === 0 ? (
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+                <p className="type-section text-text-primary">Billing workspace</p>
+                <p className="type-meta max-w-sm">
+                  Press <span className="type-kbd">F10</span> for a buyer bill or{" "}
+                  <span className="type-kbd">F9</span> for a farmer bill. Select a list row and press{" "}
+                  <span className="type-kbd">Enter</span> to open it here.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div
+                  className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-state-neutral-bg/40 px-2 py-1.5"
+                  role="tablist"
+                  aria-label="Open bills"
+                >
+                  {billWorkspace.tabs.map((tab) => {
+                    const selected = tab.id === billWorkspace.activeTabId;
+                    return (
+                      <div
+                        key={tab.id}
+                        className={`inline-flex max-w-[12rem] shrink-0 items-center gap-1 rounded-sm border px-2 py-1 text-xs font-semibold ${
+                          selected
+                            ? "border-accent-primary/40 bg-bg-surface text-text-primary"
+                            : "border-transparent bg-transparent text-text-muted hover:bg-bg-surface/80"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          id={`billing-bill-tab-${tab.id}`}
+                          className="min-w-0 truncate"
+                          onClick={() => {
+                            setFocusedSection("workspace");
+                            setBillWorkspace((current) => activateBillTab(current, tab.id));
+                            setTabLayers(["primary"]);
+                          }}
+                        >
+                          {tab.title}
+                          {tab.unsaved || tabUnsavedRef.current[tab.id] ? " •" : ""}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Close ${tab.title}`}
+                          className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-text-muted hover:bg-state-error-bg hover:text-state-error"
+                          onClick={() => {
+                            const unsaved = tabUnsavedRef.current[tab.id] === true;
+                            setBillWorkspace((current) =>
+                              closeBillTab(
+                                {
+                                  ...current,
+                                  tabs: current.tabs.map((item) =>
+                                    item.id === tab.id ? { ...item, unsaved } : item,
+                                  ),
+                                },
+                                tab.id,
+                              ),
+                            );
+                          }}
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                {billWorkspace.guardMessage ? (
+                  <p className="shrink-0 px-3 py-1.5 text-sm text-state-error">
+                    {billWorkspace.guardMessage}
+                  </p>
+                ) : null}
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  {billWorkspace.tabs.map((tab) => {
+                    const selected = tab.id === billWorkspace.activeTabId;
+                    return (
+                      <div
+                        key={tab.id}
+                        role="tabpanel"
+                        aria-labelledby={`billing-bill-tab-${tab.id}`}
+                        hidden={!selected}
+                        className={
+                          selected
+                            ? "flex min-h-0 flex-1 flex-col overflow-hidden p-3"
+                            : "hidden"
+                        }
+                      >
+                        <DensityProvider value="compact">
+                          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                            {tab.context.mode === "existing" ? (
+                              renderExistingPanel(tab.kind, tab.context, {
+                                onUnsavedChange: (unsaved) => {
+                                  // Ref-only when unchanged — BuyerBillPopup effects depend on this
+                                  // callback identity and must not setState on every parent render.
+                                  const previous = tabUnsavedRef.current[tab.id] === true;
+                                  tabUnsavedRef.current[tab.id] = unsaved;
+                                  if (selected) {
+                                    unsavedRef.current = unsaved;
+                                  }
+                                  if (previous === unsaved) {
+                                    return;
+                                  }
+                                  setBillWorkspace((current) => {
+                                    const existing = current.tabs.find((item) => item.id === tab.id);
+                                    if (!existing || existing.unsaved === unsaved) {
+                                      return current;
+                                    }
+                                    return setBillTabUnsaved(current, tab.id, unsaved);
+                                  });
+                                },
+                                onRegisterSaveClose: (handler) => {
+                                  if (!selected) {
+                                    return;
+                                  }
+                                  saveCloseRef.current = handler;
+                                },
+                                onRegisterEscapeEntry: (handler) => {
+                                  if (!selected) {
+                                    return;
+                                  }
+                                  escapeEntryRef.current = handler;
+                                },
+                                onDraftMutated: () => {
+                                  void refresh();
+                                },
+                                packageRulesEpoch,
+                                onPackageRulesChanged: () => {
+                                  setPackageRulesEpoch((current) => current + 1);
+                                },
+                                onRequestClose: () => {
+                                  tabUnsavedRef.current[tab.id] = false;
+                                  if (selected) {
+                                    unsavedRef.current = false;
+                                    saveCloseRef.current = null;
+                                    escapeEntryRef.current = null;
+                                  }
+                                  setBillWorkspace((current) =>
+                                    closeBillTab(current, tab.id, { force: true }),
+                                  );
+                                  setTabLayers(["primary"]);
+                                },
+                                onOpenResaleBuyerBill: (input) => {
+                                  openBillTab(
+                                    "buyer_bill",
+                                    "returns-open-resale-buyer-bill",
+                                    {
+                                      partyId: input.buyerId,
+                                      saleType: "returned_stock_resale",
+                                      returnLotId: input.returnLotId,
+                                      resaleQuantityHundredths: input.resaleQuantityHundredths,
+                                      resaleUnitPricePerKgMinor: input.resaleUnitPricePerKgMinor,
+                                    },
+                                    { forceNew: true },
+                                  );
+                                },
+                                onOpenReports: (input) => {
+                                  openOverlayDestination("reports", input.invokingControlId, {
+                                    partyId: input.partyId ?? null,
+                                    reportType: input.reportType ?? null,
+                                    statementPartyKind: input.statementPartyKind ?? null,
+                                  });
+                                },
+                              })
+                            ) : (
+                              <BillingStaffStateView
+                                state={
+                                  tab.context.mode === "forbidden" ? "forbidden" : "unimplemented"
+                                }
+                              />
+                            )}
+                          </div>
+                        </DensityProvider>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </section>
+
+          <aside
+            data-section="farmer"
+            data-focused={focusedSection === "farmer" ? "true" : "false"}
+            onMouseDown={() => setFocusedSection("farmer")}
+            className={`${SIDE_PANE_WIDTH} ${SIDE_WELL.farmer} ${
+              focusedSection === "farmer"
+                ? "ring-2 ring-ring ring-offset-1 ring-offset-focus-gap"
+                : ""
+            }`}
+            aria-label="Farmer bills"
+          >
             <div className="flex shrink-0 items-baseline justify-between gap-2">
               <h2 className="type-section flex items-center gap-2">
                 <SideMark side="farmer" />
                 Farmers
               </h2>
               <p className="type-meta">
-                Distinct farmer bills:{" "}
                 <span className="type-figure">{dashboard?.distinctFarmerBillCount ?? "—"}</span>
               </p>
             </div>
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-3">
-              <DashboardCard
-                title="Unpaid / unissued"
-                side="farmer"
-                tone="open"
-                search={searches.farmerOpen}
-                onSearch={(value) => setSearches((current) => ({ ...current, farmerOpen: value }))}
-                loading={loading && !dashboard}
-                failed={Boolean(loadError) && !dashboard}
-                searching={searches.farmerOpen.trim().length > 0}
-                empty={dashboard !== null && dashboard.farmerOpen.items.length === 0}
-              >
-                {dashboard?.farmerOpen.items.map((row) => (
-                  <OpenButton
-                    key={`${row.recordKind}-${row.recordId}`}
-                    row={row}
-                    onOpen={openDestination}
+            <Tabs
+              value={farmerListTab}
+              onValueChange={(value) => setFarmerListTab(value as FarmerListTab)}
+              className="flex min-h-0 flex-1 flex-col gap-2"
+            >
+              <TabsList className="grid h-auto w-full shrink-0 grid-cols-3 gap-1 rounded-md bg-bg-surface/80 p-1">
+                {FARMER_LIST_TABS.map((tab) => (
+                  <TabsTrigger
+                    key={tab.id}
+                    value={tab.id}
+                    className="h-8 px-1 text-[11px] font-semibold data-[state=active]:shadow-sm"
+                  >
+                    {tab.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+              {FARMER_LIST_TABS.map((tab) => (
+                <TabsContent
+                  key={tab.id}
+                  value={tab.id}
+                  forceMount
+                  className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                >
+                  <SideListCard
+                    title={tab.label}
                     side="farmer"
-                  />
-                ))}
-              </DashboardCard>
-              <DashboardCard
-                title="Remaining payable"
-                side="farmer"
-                tone="remaining"
-                search={searches.farmerRemaining}
-                onSearch={(value) =>
-                  setSearches((current) => ({ ...current, farmerRemaining: value }))
-                }
-                loading={loading && !dashboard}
-                failed={Boolean(loadError) && !dashboard}
-                searching={searches.farmerRemaining.trim().length > 0}
-                empty={dashboard !== null && dashboard.farmerRemaining.items.length === 0}
-              >
-                {dashboard?.farmerRemaining.items.map((row) => (
-                  <RemainingButton
-                    key={row.billId}
-                    row={row}
-                    onOpen={openDestination}
-                    side="farmer"
-                  />
-                ))}
-              </DashboardCard>
-              <DashboardCard
-                title="Paid to farmers"
-                side="farmer"
-                tone="settled"
-                search={searches.farmerPaid}
-                onSearch={(value) => setSearches((current) => ({ ...current, farmerPaid: value }))}
-                loading={loading && !dashboard}
-                failed={Boolean(loadError) && !dashboard}
-                searching={searches.farmerPaid.trim().length > 0}
-                empty={dashboard !== null && dashboard.farmerPaid.items.length === 0}
-              >
-                {dashboard?.farmerPaid.items.map((row) => (
-                  <PaidButton key={row.billId} row={row} onOpen={openDestination} side="farmer" />
-                ))}
-              </DashboardCard>
-            </div>
-          </div>
-        </div>
-
-        <section
-          className="shrink-0 overflow-hidden rounded-lg border border-border bg-bg-surface shadow-[0_1px_2px_rgb(16_47_70_/_0.04)]"
-          aria-label="Recent bills"
-        >
-          <div className="flex items-baseline justify-between gap-2 border-b border-border bg-state-neutral-bg/50 px-3 py-1.5">
-            <h2 className="type-card-title">Recent bills</h2>
-            <p className="type-meta">Latest {RECENT_BILLS_VISIBLE} lines</p>
-          </div>
-          <Table className="text-sm">
-            <TableHeader className="bg-state-neutral-bg/90">
-              <TableRow className="border-border hover:bg-transparent">
-                <TableHead className="h-8 px-3 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Bill
-                </TableHead>
-                <TableHead className="h-8 px-3 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Buyer
-                </TableHead>
-                <TableHead className="h-8 px-3 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Farmer
-                </TableHead>
-                <TableHead className="h-8 px-3 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Vegetable
-                </TableHead>
-                <TableHead className="h-8 px-3 text-right text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Weight
-                </TableHead>
-                <TableHead className="h-8 px-3 text-right text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Bags
-                </TableHead>
-                <TableHead className="h-8 px-3 text-right text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Price
-                </TableHead>
-                <TableHead className="h-8 px-3 text-right text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Rent
-                </TableHead>
-                <TableHead className="h-8 px-3 text-right text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                  Total
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {recentLines.map((row) => (
-                <RecentRow key={row.saleLineId} row={row} onOpen={openDestination} />
+                    tone={tab.tone}
+                    search={searches[tab.searchKey]}
+                    onSearch={(value) =>
+                      setSearches((current) => ({ ...current, [tab.searchKey]: value }))
+                    }
+                    loading={loading && !dashboard}
+                    failed={Boolean(loadError) && !dashboard}
+                    searching={searches[tab.searchKey].trim().length > 0}
+                    empty={
+                      dashboard !== null &&
+                      farmerRowsForTab(dashboard, tab.id).length === 0
+                    }
+                  >
+                    {tab.id === "unpaid"
+                      ? dashboard?.farmerOpen.items.map((row, index) => (
+                          <OpenButton
+                            key={`${row.recordKind}-${row.recordId}`}
+                            row={row}
+                            side="farmer"
+                            selected={
+                              farmerListTab === "unpaid" && index === farmerSelectedIndex
+                            }
+                            onOpen={openDestination}
+                            onSelect={() => {
+                              setFocusedSection("farmer");
+                              setFarmerSelectedIndex(index);
+                            }}
+                          />
+                        ))
+                      : null}
+                    {tab.id === "remaining"
+                      ? dashboard?.farmerRemaining.items.map((row, index) => (
+                          <RemainingButton
+                            key={row.billId}
+                            row={row}
+                            side="farmer"
+                            selected={
+                              farmerListTab === "remaining" && index === farmerSelectedIndex
+                            }
+                            onOpen={openDestination}
+                            onSelect={() => {
+                              setFocusedSection("farmer");
+                              setFarmerSelectedIndex(index);
+                            }}
+                          />
+                        ))
+                      : null}
+                    {tab.id === "paid"
+                      ? dashboard?.farmerPaid.items.map((row, index) => (
+                          <PaidButton
+                            key={row.billId}
+                            row={row}
+                            side="farmer"
+                            selected={farmerListTab === "paid" && index === farmerSelectedIndex}
+                            onOpen={openDestination}
+                            onSelect={() => {
+                              setFocusedSection("farmer");
+                              setFarmerSelectedIndex(index);
+                            }}
+                          />
+                        ))
+                      : null}
+                  </SideListCard>
+                </TabsContent>
               ))}
-            </TableBody>
-          </Table>
-          {loading && !dashboard ? <BillingStaffStateView state="loading" /> : null}
-          {dashboard && dashboard.recentLines.items.length === 0 ? (
-            <BillingStaffStateView state="empty" />
-          ) : null}
-        </section>
+            </Tabs>
+          </aside>
+        </div>
 
         <nav
           className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-lg border border-border bg-bg-surface px-3 py-2 shadow-[0_1px_2px_rgb(16_47_70_/_0.04)]"
@@ -793,7 +1463,7 @@ export function BillingStaffWorkspace({
                 applyBillingStaffShortcut(current, "close_layer", {
                   capabilities,
                   invokingControlId:
-                    current.context?.invokingControlId ?? "billing-staff-nav-buyer_bill",
+                    current.context?.invokingControlId ?? "billing-staff-nav-history",
                   unsaved: unsavedRef.current,
                 }),
               );
@@ -806,18 +1476,6 @@ export function BillingStaffWorkspace({
             onEscapeKeyDown={(event) => {
               const top = popup.layers[popup.layers.length - 1];
               if (top === "inline" || top === "suggestion") {
-                event.preventDefault();
-                return;
-              }
-              // Primary Buyer Bill: clear an unfinished line (or dismiss the drop prompt) first.
-              // Radix dismisses on document capture, so this must run here, not on window.
-              // preventDefault stops Radix from closing; a second Esc takes the normal close path.
-              if (
-                top === "primary" &&
-                popup.context?.popupType === "buyer_bill" &&
-                popup.context.mode === "existing" &&
-                escapeEntryRef.current?.() === true
-              ) {
                 event.preventDefault();
               }
             }}
@@ -860,24 +1518,18 @@ export function BillingStaffWorkspace({
                     onOpenResaleBuyerBill: (input) => {
                       unsavedRef.current = false;
                       saveCloseRef.current = null;
-                      invokingRef.current = "returns-open-resale-buyer-bill";
-                      setPopup(
-                        openPopup(CLOSED_POPUP, {
-                          popupType: "buyer_bill",
-                          mode: destinationMode("buyer_bill", capabilities),
-                          invokingControlId: "returns-open-resale-buyer-bill",
+                      setPopup(CLOSED_POPUP);
+                      openBillTab(
+                        "buyer_bill",
+                        "returns-open-resale-buyer-bill",
+                        {
                           partyId: input.buyerId,
-                          billId: null,
-                          draftId: null,
-                          draftReference: null,
-                          saleId: null,
-                          saleLineId: null,
-                          workingDate: dashboard?.workingDate ?? null,
                           saleType: "returned_stock_resale",
                           returnLotId: input.returnLotId,
                           resaleQuantityHundredths: input.resaleQuantityHundredths,
                           resaleUnitPricePerKgMinor: input.resaleUnitPricePerKgMinor,
-                        }),
+                        },
+                        { forceNew: true },
                       );
                     },
                     onOpenReports: (input) => {
@@ -909,26 +1561,24 @@ export function BillingStaffWorkspace({
               {popup.guardMessage ? (
                 <p className="shrink-0 text-sm text-state-error">{popup.guardMessage}</p>
               ) : null}
-              {popup.context?.popupType !== "buyer_bill" ? (
-                <div className="flex shrink-0 justify-end border-t border-border pt-2.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      setPopup((current) =>
-                        applyBillingStaffShortcut(current, "close_layer", {
-                          capabilities,
-                          invokingControlId:
-                            current.context?.invokingControlId ?? "billing-staff-nav-buyer_bill",
-                          unsaved: unsavedRef.current,
-                        }),
-                      )
-                    }
-                  >
-                    Close
-                  </Button>
-                </div>
-              ) : null}
+              <div className="flex shrink-0 justify-end border-t border-border pt-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    setPopup((current) =>
+                      applyBillingStaffShortcut(current, "close_layer", {
+                        capabilities,
+                        invokingControlId:
+                          current.context?.invokingControlId ?? "billing-staff-nav-history",
+                        unsaved: unsavedRef.current,
+                      }),
+                    )
+                  }
+                >
+                  Close
+                </Button>
+              </div>
             </DensityProvider>
           </DialogContent>
         </Dialog>
@@ -940,10 +1590,12 @@ export function BillingStaffWorkspace({
 const ROW_BUTTON_CLASS =
   "group w-full rounded-lg border border-border bg-bg-surface px-2.5 py-2 text-left text-sm shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition-[color,background-color,border-color,box-shadow,transform] duration-150 hover:-translate-y-px hover:border-accent-primary/40 hover:bg-bg-selected hover:shadow-[0_2px_6px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1";
 
+const ROW_SELECTED_CLASS =
+  "border-accent-primary/50 bg-bg-selected shadow-[0_2px_6px_rgba(15,23,42,0.06)]";
+
 type DashboardSide = "buyer" | "farmer";
 type DashboardTone = "open" | "remaining" | "settled";
 
-/** Pale brand wash so the two sides read apart before any card title. */
 const SIDE_WELL: Record<DashboardSide, string> = {
   buyer:
     "flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-[color-mix(in_srgb,var(--bg-navigation)_7%,var(--bg-base))] p-2.5",
@@ -956,12 +1608,96 @@ const SIDE_EDGE: Record<DashboardSide, string> = {
   farmer: "border-l-[3px] [border-left-color:var(--brand-leaf)]",
 };
 
-/** Status wash plus a title color that beats `type-card-title`. Unpaid stays amber, never red. */
 const TONE_BAND: Record<DashboardTone, string> = {
   open: "bg-state-warning-bg [&_h3]:text-state-warning",
   remaining: "bg-state-info-bg [&_h3]:text-state-info",
   settled: "bg-state-success-bg [&_h3]:text-state-success",
 };
+
+type ListedBillRow =
+  | {
+      kind: "open";
+      controlId: string;
+      partyId: string;
+      recordId: string;
+      recordKind: BillingStaffOpenRow["recordKind"];
+      draftReference: string | null;
+      businessDate: string;
+    }
+  | {
+      kind: "bill";
+      controlId: string;
+      partyId: string;
+      billId: string;
+    };
+
+function buyerRowsForTab(
+  dashboard: BillingStaffDashboardResponse | null,
+  tab: BuyerListTab,
+): ListedBillRow[] {
+  if (!dashboard) {
+    return [];
+  }
+  if (tab === "drafts") {
+    return dashboard.buyerOpen.items.map((row) => ({
+      kind: "open" as const,
+      controlId: `billing-staff-row-${row.recordId}`,
+      partyId: row.partyId,
+      recordId: row.recordId,
+      recordKind: row.recordKind,
+      draftReference: row.draftReference,
+      businessDate: row.businessDate,
+    }));
+  }
+  if (tab === "remaining") {
+    return dashboard.buyerRemaining.items.map((row) => ({
+      kind: "bill" as const,
+      controlId: `billing-staff-row-${row.billId}-remaining`,
+      partyId: row.partyId,
+      billId: row.billId,
+    }));
+  }
+  return dashboard.buyerReceived.items.map((row) => ({
+    kind: "bill" as const,
+    controlId: `billing-staff-row-${row.billId}-paid`,
+    partyId: row.partyId,
+    billId: row.billId,
+  }));
+}
+
+function farmerRowsForTab(
+  dashboard: BillingStaffDashboardResponse | null,
+  tab: FarmerListTab,
+): ListedBillRow[] {
+  if (!dashboard) {
+    return [];
+  }
+  if (tab === "unpaid") {
+    return dashboard.farmerOpen.items.map((row) => ({
+      kind: "open" as const,
+      controlId: `billing-staff-row-${row.recordId}`,
+      partyId: row.partyId,
+      recordId: row.recordId,
+      recordKind: row.recordKind,
+      draftReference: row.draftReference,
+      businessDate: row.businessDate,
+    }));
+  }
+  if (tab === "remaining") {
+    return dashboard.farmerRemaining.items.map((row) => ({
+      kind: "bill" as const,
+      controlId: `billing-staff-row-${row.billId}-remaining`,
+      partyId: row.partyId,
+      billId: row.billId,
+    }));
+  }
+  return dashboard.farmerPaid.items.map((row) => ({
+    kind: "bill" as const,
+    controlId: `billing-staff-row-${row.billId}-paid`,
+    partyId: row.partyId,
+    billId: row.billId,
+  }));
+}
 
 function SideMark({ side }: { side: DashboardSide }) {
   return (
@@ -1005,7 +1741,7 @@ function DashboardRowContent({
   );
 }
 
-function DashboardCard({
+function SideListCard({
   title,
   side,
   tone,
@@ -1061,10 +1797,14 @@ function DashboardCard({
 function PaidButton({
   row,
   onOpen,
+  onSelect,
+  selected = false,
   side = "buyer",
 }: {
   row: BillingStaffPaidRow;
   side?: "buyer" | "farmer";
+  selected?: boolean;
+  onSelect?: () => void;
   onOpen: (
     popupType: BillingStaffPopupType,
     controlId: string,
@@ -1076,13 +1816,16 @@ function PaidButton({
     <button
       id={controlId}
       type="button"
-      className={ROW_BUTTON_CLASS}
-      onClick={() =>
+      aria-selected={selected}
+      className={`${ROW_BUTTON_CLASS} ${selected ? ROW_SELECTED_CLASS : ""}`}
+      onClick={() => {
+        onSelect?.();
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
           billId: row.billId,
-        })
-      }
+        });
+      }}
+      onFocus={() => onSelect?.()}
     >
       <DashboardRowContent partyShortCode={row.partyShortCode} documentNumber={row.billNumber} />
     </button>
@@ -1093,9 +1836,13 @@ function RemainingButton({
   row,
   side,
   onOpen,
+  onSelect,
+  selected = false,
 }: {
   row: BillingStaffRemainingRow;
   side: "buyer" | "farmer";
+  selected?: boolean;
+  onSelect?: () => void;
   onOpen: (
     popupType: BillingStaffPopupType,
     controlId: string,
@@ -1107,13 +1854,16 @@ function RemainingButton({
     <button
       id={controlId}
       type="button"
-      className={ROW_BUTTON_CLASS}
-      onClick={() =>
+      aria-selected={selected}
+      className={`${ROW_BUTTON_CLASS} ${selected ? ROW_SELECTED_CLASS : ""}`}
+      onClick={() => {
+        onSelect?.();
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
           billId: row.billId,
-        })
-      }
+        });
+      }}
+      onFocus={() => onSelect?.()}
     >
       <DashboardRowContent partyShortCode={row.partyShortCode} documentNumber={row.billNumber} />
     </button>
@@ -1124,9 +1874,13 @@ function OpenButton({
   row,
   side,
   onOpen,
+  onSelect,
+  selected = false,
 }: {
   row: BillingStaffOpenRow;
   side: "buyer" | "farmer";
+  selected?: boolean;
+  onSelect?: () => void;
   onOpen: (
     popupType: BillingStaffPopupType,
     controlId: string,
@@ -1139,8 +1893,10 @@ function OpenButton({
     <button
       id={controlId}
       type="button"
-      className={ROW_BUTTON_CLASS}
-      onClick={() =>
+      aria-selected={selected}
+      className={`${ROW_BUTTON_CLASS} ${selected ? ROW_SELECTED_CLASS : ""}`}
+      onClick={() => {
+        onSelect?.();
         onOpen(side === "buyer" ? "buyer_bill" : "farmer_bill", controlId, {
           partyId: row.partyId,
           billId: row.recordKind === "unpaid_bill" ? row.recordId : null,
@@ -1151,90 +1907,12 @@ function OpenButton({
               : null,
           saleLineId: row.recordKind === "unissued_entitlement" ? row.recordId : null,
           workingDate: side === "farmer" ? row.businessDate : undefined,
-        })
-      }
+        });
+      }}
+      onFocus={() => onSelect?.()}
     >
       <DashboardRowContent partyShortCode={row.partyShortCode} documentNumber={documentNumber} />
     </button>
-  );
-}
-
-function RecentRow({
-  row,
-  onOpen,
-}: {
-  row: BillingStaffRecentLine;
-  onOpen: (
-    popupType: BillingStaffPopupType,
-    controlId: string,
-    context: Partial<PopupContext>,
-  ) => void;
-}) {
-  const controlId = `billing-staff-line-${row.saleLineId}`;
-  return (
-    <TableRow className="border-border/70 transition-colors hover:bg-bg-selected/60">
-      <TableCell className="h-8 px-3">
-        <button
-          id={controlId}
-          type="button"
-          className="font-mono text-[13px] font-semibold text-text-primary tabular-nums underline-offset-2 hover:text-accent-primary hover:underline"
-          onClick={() =>
-            onOpen("buyer_bill", controlId, {
-              partyId: row.buyerId,
-              billId: row.billId,
-              saleId: row.saleId,
-              saleLineId: row.saleLineId,
-            })
-          }
-        >
-          {row.billNumber ?? row.draftReference ?? row.saleId}
-        </button>
-      </TableCell>
-      <TableCell className="h-8 px-3">
-        <span className="inline-flex items-center rounded-sm bg-[color-mix(in_srgb,var(--bg-navigation)_9%,var(--bg-surface))] px-1.5 py-0.5 text-xs font-semibold tracking-wide text-text-primary">
-          {row.buyerShortCode}
-        </span>
-      </TableCell>
-      <TableCell className="h-8 px-3">
-        {row.farmerShortCode ? (
-          <span className="inline-flex items-center rounded-sm bg-[color-mix(in_srgb,var(--brand-leaf)_10%,var(--bg-surface))] px-1.5 py-0.5 text-xs font-semibold tracking-wide text-text-primary">
-            {row.farmerShortCode}
-          </span>
-        ) : (
-          <span className="text-text-muted">—</span>
-        )}
-      </TableCell>
-      <TableCell className="h-8 px-3 font-medium text-text-muted">{row.vegetableCode}</TableCell>
-      <TableCell className="h-8 px-3 text-right tabular-nums">
-        {row.weightHundredths === null ? (
-          <span className="text-xs text-text-muted">Unavailable</span>
-        ) : (
-          row.weightHundredths
-        )}
-      </TableCell>
-      <TableCell className="h-8 px-3 text-right tabular-nums">{row.packageCount}</TableCell>
-      <TableCell className="h-8 px-3 text-right tabular-nums">
-        {row.pricePerKgMinor === null ? (
-          <span className="text-xs text-text-muted">Unavailable</span>
-        ) : (
-          formatDashboardMoney(row.pricePerKgMinor)
-        )}
-      </TableCell>
-      <TableCell className="h-8 px-3 text-right tabular-nums">
-        {row.rentSupported ? (
-          formatDashboardMoney(row.packagingRentMinor)
-        ) : (
-          <span className="text-xs text-text-muted">Unavailable</span>
-        )}
-      </TableCell>
-      <TableCell className="type-figure h-8 px-3 text-right">
-        {row.lineTotalMinor === null ? (
-          <span className="text-xs font-normal text-text-muted">Unavailable</span>
-        ) : (
-          formatDashboardMoney(row.lineTotalMinor)
-        )}
-      </TableCell>
-    </TableRow>
   );
 }
 

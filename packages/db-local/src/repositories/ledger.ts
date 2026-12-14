@@ -183,6 +183,66 @@ export function markPartyAccountOpeningComplete(
   return updated;
 }
 
+export type EnsurePartyAccountOpenedZeroInput = {
+  id: string;
+  stallId: string;
+  partyKind: LedgerPartyKind;
+  partyId: string;
+  cutoffDate: string;
+  completedAt: string;
+  completedByStaffId: string | null;
+  now: string;
+};
+
+/**
+ * Ensures a party_accounts row exists and is opened with zero balance (opened_zero).
+ * Used for temporary walk-in parties so they can participate in financial posting
+ * without a manual imported opening-balance workflow. Idempotent once opened.
+ */
+export function ensurePartyAccountOpenedZero(
+  executor: DbExecutor,
+  input: EnsurePartyAccountOpenedZeroInput,
+): PartyAccountRecord {
+  const account = ensurePartyAccount(executor, {
+    id: input.id,
+    stallId: input.stallId,
+    partyKind: input.partyKind,
+    partyId: input.partyId,
+    createdAt: input.now,
+    updatedAt: input.now,
+  });
+  if (account.openingStatus !== "not_opened") {
+    return account;
+  }
+  executor.db
+    .prepare(
+      `UPDATE party_accounts
+       SET opening_status = 'opened_zero',
+           opening_cutoff_date = ?,
+           opening_completed_at = ?,
+           opening_completed_by_staff_id = ?,
+           opening_draft_id = NULL,
+           opening_posting_id = NULL,
+           updated_at = ?
+       WHERE stall_id = ? AND party_kind = ? AND party_id = ?
+         AND opening_status = 'not_opened'`,
+    )
+    .run(
+      input.cutoffDate,
+      input.completedAt,
+      input.completedByStaffId,
+      input.now,
+      input.stallId,
+      input.partyKind,
+      input.partyId,
+    );
+  const updated = getPartyAccount(executor, input.stallId, input.partyKind, input.partyId);
+  if (updated === null) {
+    throw new RepositoryError("Party account zero-opening did not persist.");
+  }
+  return updated;
+}
+
 export function getOpeningDraftById(
   executor: DbExecutor,
   stallId: string,

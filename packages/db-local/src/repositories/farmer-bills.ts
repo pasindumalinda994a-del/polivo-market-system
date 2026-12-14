@@ -43,6 +43,8 @@ export type FarmerSaleLineQueryRow = {
   packageTypeId: string | null;
   packageTypeCode: string | null;
   packageTypeDisplayName: string | null;
+  lineOrder?: number;
+  activityAt?: string;
 };
 
 export type FarmerPendingDraftLineQueryRow = {
@@ -64,6 +66,8 @@ export type FarmerPendingDraftLineQueryRow = {
   grossWeightHundredths: number;
   unitPricePerKgMinor: number;
   notes: string | null;
+  lineOrder?: number;
+  activityAt?: string;
   weights: Array<{
     rowKey: string;
     packageTypeId: string | null;
@@ -305,6 +309,8 @@ function mapFarmerSaleLineRow(row: Record<string, unknown>): FarmerSaleLineQuery
       row["package_type_display_name"],
       "package_type_display_name",
     ),
+    lineOrder: requireInteger(row["line_order"], "line_order"),
+    activityAt: requireString(row["activity_at"], "activity_at"),
   };
 }
 
@@ -341,7 +347,9 @@ const FARMER_SALES_SELECT = `
     s.posting_id AS sale_posting_id,
     sl.package_type_id AS package_type_id,
     sl.package_type_short_code AS package_type_code,
-    sl.package_type_display_name AS package_type_display_name
+    sl.package_type_display_name AS package_type_display_name,
+    sl.line_order AS line_order,
+    COALESCE(s.finalized_at, s.updated_at) AS activity_at
 `;
 
 export function summarizeFarmerSales(
@@ -391,7 +399,7 @@ export function listFarmerSaleLines(
       `${FARMER_SALES_SELECT}
        ${FARMER_SALES_FROM}
        WHERE ${where}
-       ORDER BY s.business_date DESC, s.finalized_at DESC, sl.line_order ASC, sl.id ASC
+       ORDER BY s.business_date DESC, COALESCE(s.finalized_at, s.updated_at) DESC, sl.line_order DESC, sl.id DESC
        LIMIT ? OFFSET ?`,
     )
     .all(...params, input.limit, input.offset) as Array<Record<string, unknown>>;
@@ -477,6 +485,8 @@ function mapDraftFarmerSaleLineRows(
       grossWeightHundredths,
       unitPricePerKgMinor: moneyMinorFromSqliteInteger(row["unit_price_per_kg_minor"]),
       notes: optionalString(row["notes"], "notes"),
+      lineOrder: requireInteger(row["line_order"], "line_order"),
+      activityAt: requireString(row["activity_at"], "activity_at"),
       weights,
     };
   });
@@ -499,7 +509,9 @@ const DRAFT_FARMER_SALES_SELECT = `
     pt.display_name AS package_type_display_name,
     COALESCE(sl.packaging_weight_hundredths, 0) AS packaging_weight_hundredths,
     sl.unit_price_per_kg_minor AS unit_price_per_kg_minor,
-    sl.notes AS notes
+    sl.notes AS notes,
+    sl.line_order AS line_order,
+    s.updated_at AS activity_at
   FROM sale_lines sl
   INNER JOIN sales s ON s.id = sl.sale_id AND s.stall_id = sl.stall_id
   INNER JOIN traders t ON t.id = s.trader_id AND t.stall_id = s.stall_id
@@ -540,7 +552,7 @@ export function listFarmerPendingDraftLines(
     .prepare(
       `${DRAFT_FARMER_SALES_SELECT}
        WHERE ${where}
-       ORDER BY s.business_date DESC, s.updated_at DESC, sl.line_order ASC, sl.id ASC
+       ORDER BY s.business_date DESC, s.updated_at DESC, sl.line_order DESC, sl.id DESC
        LIMIT 100`,
     )
     .all(...params) as Array<Record<string, unknown>>;

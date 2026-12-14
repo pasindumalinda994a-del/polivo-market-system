@@ -18,12 +18,6 @@ afterEach(() => {
   delete (window as { polivoSalesBilling?: unknown }).polivoSalesBilling;
 });
 
-/** Matches the header working-date paragraph, whose time sits in a nested `<time>`. */
-function workingDateText(pattern: RegExp) {
-  return (_content: string, element: Element | null) =>
-    element?.tagName === "P" && pattern.test(element.textContent ?? "");
-}
-
 /** Pin only the wall clock so the header time is deterministic; timers stay real. */
 function pinClock(date: Date) {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -151,11 +145,13 @@ describe("BillingStaffWorkspace profile chrome", () => {
     const header = workspace.querySelector("header");
     expect(header).not.toBeNull();
     const mainMenu = screen.getByRole("navigation", { name: "Owner main menu" });
-    const workingDate = screen.getByText(workingDateText(/^Working date · pending · \d{2}:\d{2}$/));
+    const workingDate = screen.getByRole("group", { name: "Working date filter" });
     const accountTrigger = screen.getByRole("button", { name: "Account menu" });
     expect(header).toContainElement(mainMenu);
     expect(header).toContainElement(workingDate);
     expect(header).toContainElement(accountTrigger);
+    expect(within(workingDate).getByText("Working date")).toBeInTheDocument();
+    expect(within(workingDate).getByText("pending")).toBeInTheDocument();
     expect(
       mainMenu.compareDocumentPosition(workingDate) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -187,41 +183,83 @@ describe("BillingStaffWorkspace profile chrome", () => {
     pinClock(new Date(2026, 11, 5, 9, 7, 0));
     const data = { ...dashboardFixture(), workingDate: "2026-12-05" };
     renderWorkspace(async () => ({ ok: true, data }), { stallName: "Test stall" });
-    const workingDate = await screen.findByText(
-      workingDateText(/^Working date · 2026-12-05 · 09:07$/),
-    );
+    const workingDate = await screen.findByRole("group", { name: "Working date filter" });
+    const dateInput = (await within(workingDate).findByLabelText(
+      "Working date",
+    )) as HTMLInputElement;
+    expect(dateInput.value).toBe("2026-12-05");
     expect(within(workingDate).getByText("09:07").tagName).toBe("TIME");
     expect(screen.queryByText(/Test stall ·/)).not.toBeInTheDocument();
     const trigger = screen.getByRole("button", { name: "Account menu" });
     expect(screen.getAllByText("Test stall")).toHaveLength(1);
     expect(within(trigger).getByText("Test stall")).toBeInTheDocument();
   });
-});
 
-function recentLine(
-  saleLineId: string,
-  overrides: Partial<BillingStaffDashboardResponse["recentLines"]["items"][number]> = {},
-): BillingStaffDashboardResponse["recentLines"]["items"][number] {
-  return {
-    saleLineId,
-    saleId: `sale-${saleLineId}`,
-    billId: null,
-    billNumber: null,
-    draftReference: null,
-    buyerId: "buyer-ka",
-    buyerShortCode: "KA",
-    farmerId: "farmer-fa",
-    farmerShortCode: "FA",
-    vegetableCode: "CARROT",
-    weightHundredths: 1000,
-    packageCount: 0,
-    pricePerKgMinor: 10_000,
-    lineTotalMinor: null,
-    businessDate: "2026-12-02",
-    rentSupported: false,
-    ...overrides,
-  };
-}
+  it("filters dashboard by Today, stepped past dates, and All dates while keeping F10 New bill on Today", async () => {
+    const user = userEvent.setup();
+    const capturedContexts: Array<string | null> = [];
+    const loadDashboard = vi.fn(async () => ({
+      ok: true as const,
+      data: { ...dashboardFixture(), workingDate: "2026-12-05" },
+    }));
+
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        renderExistingPanel={(_type, ctx) => {
+          capturedContexts.push(ctx.workingDate);
+          return <p>Popup workingDate: {ctx.workingDate}</p>;
+        }}
+        loadDashboard={loadDashboard}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+      />,
+    );
+
+    const dateInput = (await screen.findByLabelText("Working date")) as HTMLInputElement;
+    expect(dateInput.value).toBe("2026-12-05");
+    expect(loadDashboard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ businessDate: "today" }),
+    );
+    expect(screen.getByRole("button", { name: "Next working date" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Previous working date" }));
+    expect(dateInput.value).toBe("2026-12-04");
+    expect(loadDashboard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ businessDate: "2026-12-04" }),
+    );
+    expect(screen.getByRole("button", { name: "Next working date" })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Today" })).toBeInTheDocument();
+
+    // Opening F10 New bill while viewing a past date keeps context.workingDate anchored to Today.
+    await user.click(screen.getByRole("button", { name: /F10.*New bill/i }));
+    expect(await screen.findByText("Popup workingDate: 2026-12-05")).toBeInTheDocument();
+    expect(capturedContexts[capturedContexts.length - 1]).toBe("2026-12-05");
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "All" }));
+    expect(loadDashboard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ businessDate: undefined }),
+    );
+    expect(
+      within(screen.getByRole("group", { name: "Working date filter" })).getByText("All dates"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    expect(loadDashboard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ businessDate: "today" }),
+    );
+    expect(((await screen.findByLabelText("Working date")) as HTMLInputElement).value).toBe(
+      "2026-12-05",
+    );
+  });
+});
 
 describe("BillingStaffWorkspace", () => {
   it("toggles billing dark theme, persists preference, and resets on unmount", async () => {
@@ -247,33 +285,40 @@ describe("BillingStaffWorkspace", () => {
     window.localStorage.removeItem("polivo.billing.theme");
   });
 
-  it("orders each side open, remaining, then settled", async () => {
+  it("exposes buyer and farmer list tabs with open, remaining, then settled tones", async () => {
+    const user = userEvent.setup();
     renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
     await screen.findAllByText("T-444445");
-    const titles = [
-      "Unpaid / drafts",
-      "Remaining balance",
-      "Received payments",
-      "Unpaid / unissued",
-      "Remaining payable",
-      "Paid to farmers",
-    ] as const;
-    const headings = titles.map((name) => screen.getByRole("heading", { name }));
-    for (let index = 0; index < headings.length - 1; index += 1) {
-      expect(
-        headings[index].compareDocumentPosition(headings[index + 1]) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-    }
-    expect(headings[0].closest("section")).toHaveAttribute("data-side", "buyer");
-    expect(headings[0].closest("section")).toHaveAttribute("data-tone", "open");
-    expect(headings[2].closest("section")).toHaveAttribute("data-tone", "settled");
-    expect(headings[3].closest("section")).toHaveAttribute("data-side", "farmer");
-    expect(headings[3].closest("section")).toHaveAttribute("data-tone", "open");
-    expect(headings[5].closest("section")).toHaveAttribute("data-tone", "settled");
+
+    const buyerPane = screen.getByLabelText("Buyer bills");
+    const farmerPane = screen.getByLabelText("Farmer bills");
+    expect(within(buyerPane).getByRole("tab", { name: "Buyer Drafts" })).toBeInTheDocument();
+    expect(within(buyerPane).getByRole("tab", { name: "Remaining Balance" })).toBeInTheDocument();
+    expect(within(buyerPane).getByRole("tab", { name: "Received Payments" })).toBeInTheDocument();
+    expect(within(farmerPane).getByRole("tab", { name: "Unpaid" })).toBeInTheDocument();
+    expect(within(farmerPane).getByRole("tab", { name: "Paid" })).toBeInTheDocument();
+
+    const draftsHeading = within(buyerPane).getByRole("heading", { name: "Buyer Drafts" });
+    expect(draftsHeading.closest("section")).toHaveAttribute("data-side", "buyer");
+    expect(draftsHeading.closest("section")).toHaveAttribute("data-tone", "open");
+
+    await user.click(within(buyerPane).getByRole("tab", { name: "Received Payments" }));
+    const receivedHeading = within(buyerPane).getByRole("heading", { name: "Received Payments" });
+    expect(receivedHeading.closest("section")).toHaveAttribute("data-tone", "settled");
+
+    await user.click(within(farmerPane).getByRole("tab", { name: "Unpaid" }));
+    const unpaidHeading = within(farmerPane).getByRole("heading", { name: "Unpaid" });
+    expect(unpaidHeading.closest("section")).toHaveAttribute("data-side", "farmer");
+    expect(unpaidHeading.closest("section")).toHaveAttribute("data-tone", "open");
+
+    await user.click(within(farmerPane).getByRole("tab", { name: "Paid" }));
+    expect(within(farmerPane).getByRole("heading", { name: "Paid" }).closest("section")).toHaveAttribute(
+      "data-tone",
+      "settled",
+    );
   });
 
-  it("shows one bill id on paid and remaining cards and keeps recent ids", async () => {
+  it("shows one bill id on paid and remaining list rows and opens bills in the workspace pane", async () => {
     const user = userEvent.setup();
     renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
     expect(await screen.findAllByText("T-444445")).toHaveLength(2);
@@ -285,14 +330,12 @@ describe("BillingStaffWorkspace", () => {
     expect(paidCard?.querySelector(".font-mono")?.textContent).toBe("T-444445");
     expect(paidCard?.textContent).not.toMatch(/Partially Paid|Rs\./);
     expect(remainingCard?.textContent).not.toMatch(/Partially Paid|Rs\.|Remaining/);
-    const rentHeader = screen.getByRole("columnheader", { name: "Rent" });
-    const row = rentHeader.closest("table")?.querySelector("tbody tr");
-    expect(row?.textContent).toMatch(/Unavailable/);
-    const line = document.getElementById("billing-staff-line-line-unissued");
-    expect(line).not.toBeNull();
-    await user.click(line!);
-    expect(await screen.findByRole("heading", { name: "Buyer bill" })).toBeInTheDocument();
+    await user.click(remainingCard!);
     expect(await screen.findByText("Existing panel")).toBeInTheDocument();
+    expect(screen.getByTestId("billing-workspace-pane")).toContainElement(
+      screen.getByText("Existing panel"),
+    );
+    expect(screen.queryByRole("region", { name: "Recent bills" })).not.toBeInTheDocument();
   });
 
   it("keeps F-keys in the top main menu and report shortcuts at the bottom", async () => {
@@ -317,25 +360,11 @@ describe("BillingStaffWorkspace", () => {
     );
   });
 
-  it("shows only the three latest recent bill rows", async () => {
-    const data = dashboardFixture();
-    data.recentLines = {
-      items: [
-        recentLine("line-1", { billNumber: "T-1" }),
-        recentLine("line-2", { billNumber: "T-2" }),
-        recentLine("line-3", { billNumber: "T-3" }),
-        recentLine("line-4", { billNumber: "T-4" }),
-        recentLine("line-5", { billNumber: "T-5" }),
-      ],
-      nextCursor: null,
-    };
-    renderWorkspace(async () => ({ ok: true, data }));
-    expect(await screen.findByText("T-1")).toBeInTheDocument();
-    expect(screen.getByText("T-3")).toBeInTheDocument();
-    expect(screen.queryByText("T-4")).not.toBeInTheDocument();
-    expect(screen.queryByText("T-5")).not.toBeInTheDocument();
-    const recent = screen.getByRole("region", { name: "Recent bills" });
-    expect(recent.querySelectorAll("tbody tr")).toHaveLength(3);
+  it("shows an empty billing workspace until a bill tab is opened", async () => {
+    renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
+    await screen.findAllByText("T-444445");
+    expect(screen.getByTestId("billing-workspace-pane")).toHaveTextContent(/F10/);
+    expect(screen.queryByRole("region", { name: "Recent bills" })).not.toBeInTheDocument();
   });
 
   it("shows the D- draft reference on open draft rows instead of the sale id", async () => {
@@ -374,28 +403,29 @@ describe("BillingStaffWorkspace", () => {
     expect(screen.queryByText("Nothing to show")).not.toBeInTheDocument();
   });
 
-  it("opens one function-key shell and drops the listener on unmount", async () => {
+  it("opens F10 as a workspace tab and still allows overlay F-keys", async () => {
     const view = renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
     await screen.findAllByText("T-444445");
     const openEvent = new KeyboardEvent("keydown", { key: "F10", bubbles: true, cancelable: true });
     window.dispatchEvent(openEvent);
     expect(openEvent.defaultPrevented).toBe(true);
-    expect(await screen.findByRole("heading", { name: "Buyer bill" })).toBeInTheDocument();
+    expect(await screen.findByText("Existing panel")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /New buyer bill/i })).toBeInTheDocument();
     const second = new KeyboardEvent("keydown", { key: "F8", bubbles: true, cancelable: true });
     window.dispatchEvent(second);
-    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "History" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "History" })).toBeInTheDocument();
+    expect(screen.getByTestId("billing-staff-popup-frame")).toBeInTheDocument();
     view.unmount();
     const after = new KeyboardEvent("keydown", { key: "F10", bubbles: true, cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
   });
 
-  it("opens popups in one fixed-height frame whose body is a flex column", async () => {
+  it("opens overlay popups in one fixed-height frame whose body is a flex column", async () => {
     renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
     await screen.findAllByText("T-444445");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
-    await screen.findByRole("heading", { name: "Buyer bill" });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
+    await screen.findByRole("heading", { name: "History" });
     const frame = screen.getByTestId("billing-staff-popup-frame");
     expect(frame.className).toContain("h-[calc(100vh-3rem)]");
     expect(frame.className).toContain("max-h-[52rem]");
@@ -403,6 +433,19 @@ describe("BillingStaffWorkspace", () => {
     const body = screen.getByText("Existing panel").parentElement as HTMLElement;
     expect(body.className).toContain("flex-col");
     expect(body.className).toContain("min-h-0");
+  });
+
+  it("opens a second buyer bill tab on repeated F10", async () => {
+    renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
+    await screen.findAllByText("T-444445");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await screen.findByText("Existing panel");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("tablist", { name: "Open bills" })).getAllByRole("tab"),
+      ).toHaveLength(2);
+    });
   });
 });
 
@@ -637,14 +680,14 @@ describe("BillingStaffWorkspace F10 Party not found stability", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Party not found" })).toBeNull();
     });
-    expect(screen.getByRole("dialog", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
     expect(screen.getByLabelText("Buyer short code")).toBeTruthy();
     expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
 
-    // A second Esc now closes the clean Buyer bill popup as expected.
+    // A second Esc now closes the clean Buyer bill tab as expected.
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Buyer bill" })).toBeNull();
+      expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
   });
 
@@ -686,7 +729,7 @@ describe("BillingStaffWorkspace F10 Party not found stability", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Party not found" })).toBeNull();
     });
-    expect(screen.getByRole("dialog", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
     expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
   });
 });
@@ -1018,7 +1061,7 @@ describe("BillingStaffWorkspace F10 post-accept farmer focus", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Delete line" })).toBeNull();
     });
-    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
 
     // Pressing Delete inside a text input does not open the Delete line popup.
     const grossField = screen.getByLabelText("Gross kg");
@@ -1165,16 +1208,17 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     return { createDraft, updateDraft, getDraft };
   }
 
-  it("closes a blank Buyer Bill popup immediately when F10 is pressed again", async () => {
+  it("closes a blank Buyer Bill tab immediately via Back / save & close", async () => {
+    const user = userEvent.setup();
     const { createDraft, updateDraft } = setupCloseWorkspace();
     await screen.findAllByText("T-444445");
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
     expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
 
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
     await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+      expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
     expect(screen.queryByText("Select a buyer before saving.")).toBeNull();
     expect(createDraft).not.toHaveBeenCalled();
@@ -1191,11 +1235,11 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
 
     await user.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Select a buyer before saving.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
     expect(createDraft).not.toHaveBeenCalled();
   });
 
-  it("opens Unfinished line as a popup dialog on F10, focuses Drop line and close, and closes on Enter", async () => {
+  it("opens Unfinished line when saving/closing with a typed line, focuses Drop line and close, and closes on Enter", async () => {
     const user = userEvent.setup();
     setupCloseWorkspace();
     await screen.findAllByText("T-444445");
@@ -1204,7 +1248,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await screen.findByLabelText("Buyer short code");
 
     await user.type(screen.getByLabelText("Gross kg"), "12");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
 
     expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
     expect(
@@ -1218,7 +1262,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await user.keyboard("{Enter}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
-      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+      expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
     expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
   });
@@ -1232,18 +1276,18 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await screen.findByLabelText("Buyer short code");
 
     await user.type(screen.getByLabelText("Gross kg"), "12");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
     expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
     });
-    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
     expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("12");
   });
 
-  it("Esc clears only the unfinished line first, then a second Esc closes the Buyer bill", async () => {
+  it("Esc clears only the unfinished line first, then a second Esc closes the Buyer bill tab", async () => {
     const user = userEvent.setup();
     setupCloseWorkspace();
     await screen.findAllByText("T-444445");
@@ -1257,12 +1301,12 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     expect(
       await screen.findByText("In-progress line cleared. Press Esc again to close."),
     ).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
     expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("");
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+      expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
     expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
   });
@@ -1276,7 +1320,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await screen.findByLabelText("Buyer short code");
 
     await user.type(screen.getByLabelText("Gross kg"), "12");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
     expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
 
     const windowEscSpy = vi.fn();
@@ -1296,7 +1340,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
     });
-    expect(screen.getByRole("heading", { name: "Buyer bill" })).toBeTruthy();
+    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
     expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("12");
   });
 
@@ -1357,7 +1401,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     expect(manRentInput).toHaveFocus();
   });
 
-  it("closes an unchanged reopened draft on F10 without calling updateDraft", async () => {
+  it("closes an unchanged reopened draft via Back without calling updateDraft", async () => {
     const user = userEvent.setup();
     const base = dashboardFixture();
     const dashboardWithDraft: BillingStaffDashboardResponse = {
@@ -1400,9 +1444,9 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await user.click(screen.getByRole("button", { name: /D-00007/ }));
     expect(await screen.findByText(/Kamal/)).toBeTruthy();
 
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
+    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
     await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: "Buyer bill" })).toBeNull();
+      expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
     expect(updateDraft).not.toHaveBeenCalled();
   });

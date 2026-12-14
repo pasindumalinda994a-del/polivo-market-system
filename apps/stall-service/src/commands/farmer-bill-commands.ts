@@ -44,7 +44,7 @@ import {
 import type { ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
 import { postLedgerEntries } from "../ledger/post-with-injection.js";
-import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import { ensurePartyAccountReadyForPosting } from "./party-identity.js";
 import {
   runIdempotentCommand,
   writeAuditAndOutbox,
@@ -160,6 +160,8 @@ export function calculateDraftFarmerSaleLines(
       packageTypeId: draft.packageTypeId,
       packageTypeCode: draft.packageTypeCode,
       packageTypeDisplayName: draft.packageTypeDisplayName,
+      lineOrder: draft.lineOrder,
+      activityAt: draft.activityAt,
       grossWeightHundredths: line.grossWeightHundredths,
       traderPaysMinor: line.traderPaysMinor,
     });
@@ -357,7 +359,6 @@ export function buildFarmerBillPreview(
   if (farmer === null) {
     throw notFoundError("Farmer not found.");
   }
-  rejectTemporaryForFinancialWrite(farmer, "Farmer");
 
   const businessDate = body.businessDate ?? utcCalendarDate(nowIso);
   const rows = resolveSelection(database, stallId, body.farmerId, body.sourceLineIds);
@@ -380,7 +381,6 @@ function executeIssueFarmerBill(
   if (farmer === null) {
     throw notFoundError("Farmer not found.");
   }
-  rejectTemporaryForFinancialWrite(farmer, "Farmer");
 
   const businessDate = input.businessDate ?? utcCalendarDate(deps.now());
   const rows = resolveSelection(tx, context.stallId, input.farmerId, input.sourceLineIds);
@@ -420,6 +420,14 @@ function executeIssueFarmerBill(
     if (!farmer.isActive) {
       throw conflictError("Farmer is inactive and cannot issue a bill from draft lines.");
     }
+    ensurePartyAccountReadyForPosting(tx, {
+      createId: deps.createId,
+      stallId: context.stallId,
+      partyKind: "farmer",
+      partyId: farmer.id,
+      staffId: context.actorRef,
+      now,
+    });
     const account = getPartyAccount(tx, context.stallId, "farmer", farmer.id);
     if (account === null || account.openingStatus === "not_opened") {
       throw conflictError("Farmer account is not ready for operational posting.");

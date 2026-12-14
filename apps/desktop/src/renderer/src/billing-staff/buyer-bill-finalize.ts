@@ -9,7 +9,6 @@ import type {
 import { commitWithRecovery } from "../payments/payment-commit";
 import { allocationsFromPreview } from "../payments/payment-format";
 import type { BuyerBillAcceptedLine } from "./buyer-bill-draft";
-import { draftHasTemporaryParty } from "./buyer-bill-draft";
 import { findObligationForBill, parseEnteredAmountMinor } from "./bill-to-bill-settlement";
 
 /** Layout B modes for Phase 43F finalization and posted view. */
@@ -71,9 +70,6 @@ export function checkFinalizePreconditions(
   if (input.lines.length === 0) {
     return { ok: false, message: EMPTY_DRAFT_FINALIZE_MESSAGE };
   }
-  if (draftHasTemporaryParty(input.buyer, input.lines)) {
-    return { ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE };
-  }
   return { ok: true };
 }
 
@@ -120,11 +116,7 @@ export function buildFinalizeConfirmSummary(input: {
   );
   const packageQuantity = input.lines.reduce((sum, line) => sum + line.packageQuantity, 0);
   const finalTotalMinor = input.preview.totalTraderPaysMinor ?? 0;
-  const temporaryBlocked = draftHasTemporaryParty(input.buyer ?? null, input.lines);
   const issues = input.preview.issues.map((issue) => issue.message);
-  if (temporaryBlocked) {
-    issues.push(TEMPORARY_FINALIZE_BLOCKED_MESSAGE);
-  }
   return {
     buyerShortCode: input.buyerShortCode,
     buyerDisplayName: input.buyerDisplayName,
@@ -142,9 +134,9 @@ export function buildFinalizeConfirmSummary(input: {
     finalTotalMinor,
     receivedNowMinor: 0,
     outstandingAfterFinalizationMinor: finalTotalMinor,
-    readyToFinalize: input.preview.readyToFinalize && !temporaryBlocked,
+    readyToFinalize: input.preview.readyToFinalize,
     issues,
-    calculationFingerprint: temporaryBlocked ? null : input.preview.calculationFingerprint,
+    calculationFingerprint: input.preview.calculationFingerprint,
     draftRevision: input.preview.draftRevision,
   };
 }

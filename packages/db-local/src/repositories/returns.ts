@@ -294,12 +294,6 @@ function resolveEligibility(args: {
       message: "Original weight, price, or commission snapshot is incomplete.",
     };
   }
-  if (args.identityClassification === "temporary") {
-    return {
-      code: "blocked_temporary_party",
-      message: "Temporary party identities cannot receive financial return posting.",
-    };
-  }
   return { code: "allowed", message: "Source is eligible for return preview." };
 }
 

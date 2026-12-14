@@ -8,7 +8,6 @@ import type {
 import {
   EMPTY_SELECTION_ISSUE_MESSAGE,
   INACTIVE_FARMER_ISSUE_BLOCKED_MESSAGE,
-  TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE,
   buildFarmerBillConfirmSummary,
   buildVegetableSummary,
   checkFarmerBillIssuePreconditions,
@@ -121,13 +120,13 @@ describe("checkFarmerBillIssuePreconditions", () => {
     });
   });
 
-  it("blocks temporary farmers", () => {
+  it("allows active temporary farmers", () => {
     expect(
       checkFarmerBillIssuePreconditions({
         ...basePrecondition,
         farmer: { isActive: true, registrationClassification: "temporary" },
       }),
-    ).toEqual({ ok: false, message: TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE });
+    ).toEqual({ ok: true });
   });
 
   it("blocks inactive farmers and empty selections", () => {

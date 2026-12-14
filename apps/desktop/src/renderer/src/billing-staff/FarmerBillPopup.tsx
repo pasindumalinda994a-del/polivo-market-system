@@ -1,10 +1,32 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  CircleX,
+  FileText,
+  Info,
+  Search,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import type {
   EligibleObligationsResponse,
+  FarmerBillListItemDto,
   FarmerBillPreviewResponse,
   FarmerBillRecordDto,
   FarmerSaleLineRowDto,
   IssueFarmerBillResponse,
+  ListFarmerBillsResponse,
   ListFarmerSalesResponse,
   PaymentRecordDto,
   UnappliedPaymentsResponse,
@@ -14,6 +36,12 @@ import {
   AlertDescription,
   AlertTitle,
   Button,
+  cn,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
   Input,
   Label,
   LoadingState,
@@ -28,13 +56,17 @@ import {
 } from "@polivo/ui";
 
 import type { FarmerRecord } from "../../../preload/index";
-import { formatMoneyMinor, formatWeightHundredths, newClientId } from "../billing/billing-format";
+import { formatWeightHundredths, newClientId } from "../billing/billing-format";
 import { classifyFinalizeFailure, shouldResolveFinalizeOutcome } from "../billing/finalize-failure";
 import { ReferenceCombobox, type ReferenceOption } from "../billing/ReferenceCombobox";
 import { PrintActions } from "../printing/PrintActions";
-import { isTemporaryParty } from "./buyer-bill-draft";
+import { isTemporaryParty, stepIsoDate } from "./buyer-bill-draft";
 import { BillToBillAllocation } from "./BillToBillAllocation";
-import { findObligationForBill, type SettlementMode } from "./bill-to-bill-settlement";
+import {
+  findObligationForBill,
+  MISSING_PAY_CAPABILITY_MESSAGE,
+  type SettlementMode,
+} from "./bill-to-bill-settlement";
 import {
   buildFarmerBillConfirmSummary,
   buildVegetableSummary,
@@ -49,8 +81,8 @@ import {
   toggleSelectedLineId,
   type FarmerBillConfirmSummary,
   type FarmerBillViewMode,
-  TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE,
 } from "./farmer-bill-issue";
+import { formatDashboardMoney } from "./format";
 import { MISSING_CORRECT_CAPABILITY_MESSAGE } from "./history-documents";
 import { PartyIdentitySelector } from "./PartyIdentitySelector";
 import type { PopupContext } from "./popup-controller";
@@ -75,7 +107,44 @@ export type FarmerBillPopupProps = {
   onRequestClose: () => void;
 };
 
-type DateFilterMode = "working_date" | "all" | "custom";
+type DateFilterMode = "date" | "all";
+type BillNoticeTone = "info" | "warning" | "error";
+
+const BILL_NOTICE_STYLE: Record<BillNoticeTone, { Icon: LucideIcon; box: string; icon: string }> = {
+  info: { Icon: Info, box: "border-border bg-bg-surface", icon: "text-state-info" },
+  warning: { Icon: CircleAlert, box: "border-border bg-bg-surface", icon: "text-state-warning" },
+  error: {
+    Icon: CircleX,
+    box: "border-state-error/40 bg-state-error-bg",
+    icon: "text-state-error",
+  },
+};
+
+function BillNotice({
+  tone,
+  children,
+  action,
+}: {
+  tone: BillNoticeTone;
+  children: ReactNode;
+  action?: ReactNode;
+}) {
+  const style = BILL_NOTICE_STYLE[tone];
+  const Icon = style.Icon;
+  return (
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      className={cn(
+        "flex min-h-8 items-center gap-2 rounded-md border px-2.5 py-1 text-sm leading-5 text-text-primary",
+        style.box,
+      )}
+    >
+      <Icon className={cn("h-4 w-4 shrink-0", style.icon)} aria-hidden="true" />
+      <div className="min-w-0 flex-1">{children}</div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}
 
 function identityClient() {
   const bridge = window.polivoFarmers;
@@ -92,7 +161,30 @@ function formatNetPrice(line: {
   farmerReceivesMinor: number;
 }): string {
   const net = netPriceAfterCommissionPerKgMinor(line);
-  return net === null ? "—" : formatMoneyMinor(net);
+  return net === null ? "—" : formatDashboardMoney(net);
+}
+
+function paymentStatusBadgeClass(status: string): string {
+  if (status === "fully_paid") {
+    return "bg-state-success-bg text-state-success";
+  }
+  if (status === "partially_paid") {
+    return "bg-state-info-bg text-state-info";
+  }
+  return "bg-state-warning-bg text-state-warning";
+}
+
+function shortPaymentStatusLabel(status: string): string {
+  if (status === "fully_paid") {
+    return "Paid";
+  }
+  if (status === "partially_paid") {
+    return "Partial";
+  }
+  if (status === "unpaid") {
+    return "Unpaid";
+  }
+  return status;
 }
 
 export function FarmerBillPopup({
@@ -116,8 +208,11 @@ export function FarmerBillPopup({
   const issuingRef = useRef(false);
   const issueKeyRef = useRef<string | null>(null);
   const focusRowRef = useRef(0);
+  const billsRequestGen = useRef(0);
+  const historyRequestGen = useRef(0);
 
   const [busy, setBusy] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [loading, setLoading] = useState(Boolean(context.billId || context.partyId));
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -139,18 +234,26 @@ export function FarmerBillPopup({
   const [focusIndex, setFocusIndex] = useState(0);
   const [dirty, setDirty] = useState(false);
 
+  const [billsFinderOpen, setBillsFinderOpen] = useState(false);
+  const [billsFinderQuery, setBillsFinderQuery] = useState("");
+  const [dateIssuedBills, setDateIssuedBills] = useState<FarmerBillListItemDto[]>([]);
+  const [dateIssuedBillsLoading, setDateIssuedBillsLoading] = useState(false);
+  const [farmerHistory, setFarmerHistory] = useState<FarmerBillListItemDto[]>([]);
+  const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
+
   const workingDate = context.workingDate;
   const [dateFilterMode, setDateFilterMode] = useState<DateFilterMode>(
-    workingDate ? "working_date" : "all",
+    workingDate ? "date" : "all",
   );
-  const [customSourceDate, setCustomSourceDate] = useState(workingDate ?? "");
+  const [selectedDate, setSelectedDate] = useState(workingDate ?? "");
 
-  const sourceDateFilter =
-    dateFilterMode === "all"
-      ? null
-      : dateFilterMode === "working_date"
-        ? workingDate
-        : customSourceDate || null;
+  const sourceDateFilter = dateFilterMode === "all" ? null : selectedDate || null;
+  const isFilteringOtherDate =
+    dateFilterMode === "date" &&
+    Boolean(selectedDate && workingDate && selectedDate !== workingDate);
+  const canStepNextDate =
+    dateFilterMode === "date" &&
+    Boolean(selectedDate && (!workingDate || selectedDate < workingDate));
 
   const selectedRows = useMemo(() => selectedRowsFromIds(rows, selectedIds), [rows, selectedIds]);
   const selectedSummary = useMemo(() => summarizeSelectedLines(selectedRows), [selectedRows]);
@@ -165,12 +268,24 @@ export function FarmerBillPopup({
       ),
     [viewMode, issuedBill, preview, selectedRows],
   );
+  const filteredFinderBills = useMemo(() => {
+    const q = billsFinderQuery.trim().toLowerCase();
+    if (!q) {
+      return dateIssuedBills;
+    }
+    return dateIssuedBills.filter(
+      (bill) =>
+        bill.billNumber.toLowerCase().includes(q) ||
+        bill.farmerDisplayName.toLowerCase().includes(q) ||
+        bill.businessDate.toLowerCase().includes(q),
+    );
+  }, [dateIssuedBills, billsFinderQuery]);
 
   const preparationAllowed =
     viewMode === "preparation" && hostAvailable && signedIn && canRead && !busy;
   const mutationsBlocked = !preparationAllowed || viewMode !== "preparation";
 
-  async function refreshFarmerSettlementReads(bill: FarmerBillRecordDto) {
+  const refreshFarmerSettlementReads = useCallback(async (bill: FarmerBillRecordDto) => {
     if (window.polivoPayments) {
       const obligationsResult = await window.polivoPayments.listObligations({
         partyKind: "farmer",
@@ -201,6 +316,32 @@ export function FarmerBillPopup({
         setAvailableAdvanceMinor(data.totalUnappliedMinor);
       }
     }
+  }, []);
+
+  async function openIssuedBillById(billId: string) {
+    if (!window.polivoFarmerBilling) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const result = await window.polivoFarmerBilling.getBill(billId);
+    setBusy(false);
+    if (!result || !result.ok) {
+      setError(result?.message ?? "Could not load farmer bill.");
+      return;
+    }
+    const bill = result.data as FarmerBillRecordDto;
+    setIssuedBill(bill);
+    setViewMode("issued");
+    setBillsFinderOpen(false);
+    setVerifiedWithFarmer(false);
+    if (window.polivoFarmers) {
+      const farmerResult = await window.polivoFarmers.get(bill.farmerId);
+      if (farmerResult.ok) {
+        setFarmer(farmerResult.data);
+      }
+    }
+    void refreshFarmerSettlementReads(bill);
   }
 
   async function reloadIssuedBillAfterSettlement(payment: PaymentRecordDto) {
@@ -218,6 +359,12 @@ export function FarmerBillPopup({
       );
     }
     setSettlementMode(null);
+    onDraftMutated();
+  }
+
+  function finishPreparationAdvance(payment: PaymentRecordDto) {
+    setSettlementMode(null);
+    setInfo(`Advance ${payment.referenceNumber} recorded.`);
     onDraftMutated();
   }
 
@@ -286,15 +433,111 @@ export function FarmerBillPopup({
     return () => {
       cancelled = true;
     };
-  }, [canRead, context.billId, context.partyId, hostAvailable, signedIn, staffKey]);
+  }, [
+    canRead,
+    context.billId,
+    context.partyId,
+    hostAvailable,
+    refreshFarmerSettlementReads,
+    signedIn,
+    staffKey,
+  ]);
 
   useEffect(() => {
-    if (!farmer || !signedIn || !hostAvailable || !canRead || viewMode === "issued") {
+    if (!farmer || !signedIn || !hostAvailable || !canRead || viewMode !== "preparation") {
       return;
     }
     void loadSales(farmer.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload on farmer/date/session
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload on farmer/date/session while preparing
   }, [farmer?.id, sourceDateFilter, signedIn, hostAvailable, staffKey, canRead, viewMode]);
+
+  useEffect(() => {
+    if (
+      !hostAvailable ||
+      !signedIn ||
+      !canRead ||
+      viewMode !== "preparation" ||
+      !window.polivoFarmerBilling?.listBills
+    ) {
+      return;
+    }
+    const gen = ++billsRequestGen.current;
+    setDateIssuedBillsLoading(true);
+    void window.polivoFarmerBilling
+      .listBills({
+        limit: 50,
+        ...(sourceDateFilter
+          ? { businessDateFrom: sourceDateFilter, businessDateTo: sourceDateFilter }
+          : {}),
+      })
+      .then((result) => {
+        if (gen !== billsRequestGen.current) {
+          return;
+        }
+        setDateIssuedBillsLoading(false);
+        if (!result || !result.ok) {
+          setDateIssuedBills([]);
+          return;
+        }
+        const data = result.data as ListFarmerBillsResponse;
+        setDateIssuedBills(data.items ?? []);
+      })
+      .catch(() => {
+        if (gen !== billsRequestGen.current) {
+          return;
+        }
+        setDateIssuedBillsLoading(false);
+        setDateIssuedBills([]);
+      });
+  }, [hostAvailable, signedIn, canRead, viewMode, sourceDateFilter, staffKey, billsFinderOpen]);
+
+  useEffect(() => {
+    if (
+      !farmer ||
+      !hostAvailable ||
+      !signedIn ||
+      !canRead ||
+      viewMode !== "preparation" ||
+      !window.polivoFarmerBilling?.listBills
+    ) {
+      setFarmerHistory([]);
+      return;
+    }
+    const gen = ++historyRequestGen.current;
+    const dateScope = historyScope === "date" ? sourceDateFilter : null;
+    void window.polivoFarmerBilling
+      .listBills({
+        farmerId: farmer.id,
+        limit: 10,
+        ...(dateScope ? { businessDateFrom: dateScope, businessDateTo: dateScope } : {}),
+      })
+      .then((result) => {
+        if (gen !== historyRequestGen.current) {
+          return;
+        }
+        if (!result || !result.ok) {
+          setFarmerHistory([]);
+          return;
+        }
+        const data = result.data as ListFarmerBillsResponse;
+        setFarmerHistory(data.items ?? []);
+      })
+      .catch(() => {
+        if (gen !== historyRequestGen.current) {
+          return;
+        }
+        setFarmerHistory([]);
+      });
+  }, [
+    farmer,
+    hostAvailable,
+    signedIn,
+    canRead,
+    viewMode,
+    historyScope,
+    sourceDateFilter,
+    staffKey,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -377,9 +620,7 @@ export function FarmerBillPopup({
     setDirty(true);
     setError(null);
     setInfo(null);
-    if (isTemporaryParty(next)) {
-      setInfo(TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE);
-    } else if (!next.isActive) {
+    if (!next.isActive) {
       setInfo(
         "This farmer is inactive. Eligible lines may be visible, but issuance stays blocked.",
       );
@@ -393,6 +634,7 @@ export function FarmerBillPopup({
     const result = await window.polivoFarmers.list({
       q: query || undefined,
       active: "all",
+      classification: "all",
       limit: 20,
     });
     if (!result.ok) {
@@ -440,6 +682,33 @@ export function FarmerBillPopup({
     setDirty(true);
   }
 
+  function stepSourceDate(deltaDays: number) {
+    const base = selectedDate || workingDate || "";
+    if (!base) {
+      return;
+    }
+    setDateFilterMode("date");
+    setSelectedDate(stepIsoDate(base, deltaDays));
+    setVerifiedWithFarmer(false);
+    setDirty(true);
+  }
+
+  function resetSourceDateToToday() {
+    if (!workingDate) {
+      return;
+    }
+    setDateFilterMode("date");
+    setSelectedDate(workingDate);
+    setVerifiedWithFarmer(false);
+    setDirty(true);
+  }
+
+  function showAllSourceDates() {
+    setDateFilterMode("all");
+    setVerifiedWithFarmer(false);
+    setDirty(true);
+  }
+
   async function beginReview() {
     const gate = checkFarmerBillIssuePreconditions({
       canIssue,
@@ -457,6 +726,7 @@ export function FarmerBillPopup({
       return;
     }
     setBusy(true);
+    setReviewing(true);
     setError(null);
     const result = await window.polivoFarmerBilling.preview({
       farmerId: farmer.id,
@@ -464,6 +734,7 @@ export function FarmerBillPopup({
       businessDate: workingDate ?? undefined,
     });
     setBusy(false);
+    setReviewing(false);
     if (!result.ok) {
       setError(result.message);
       setPreview(null);
@@ -557,6 +828,7 @@ export function FarmerBillPopup({
     setDirty(false);
     setVerifiedWithFarmer(false);
     onDraftMutated();
+    void refreshFarmerSettlementReads(issued.bill);
   }
 
   async function resolveUnknownOutcome() {
@@ -578,6 +850,7 @@ export function FarmerBillPopup({
     setInfo(`Resolved issued farmer bill ${issued.billNumber}.`);
     setDirty(false);
     onDraftMutated();
+    void refreshFarmerSettlementReads(issued.bill);
   }
 
   function onTableKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -595,6 +868,10 @@ export function FarmerBillPopup({
       return;
     }
     if (event.key === " " || event.key === "Spacebar") {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "BUTTON")) {
+        return;
+      }
       event.preventDefault();
       const row = rows[focusRowRef.current];
       if (row) {
@@ -633,88 +910,135 @@ export function FarmerBillPopup({
 
   if (viewMode === "confirm" && confirmSummary && preview) {
     return (
-      <div className="space-y-4">
-        <header className="space-y-1">
+      <div className="space-y-4" aria-label="Farmer bill issue confirmation">
+        <header className="space-y-0.5">
           <h2 className="type-section">Review farmer bill</h2>
           <p className="text-sm text-muted-foreground">
             Confirm Issue allocates an official F number. No payment is posted.
           </p>
         </header>
-        {error ? (
-          <Alert variant="destructive">
-            <AlertTitle>Issue blocked</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        ) : null}
-        <div className="grid gap-x-4 gap-y-2 rounded-lg border border-border bg-state-neutral-bg/60 p-3 text-sm md:grid-cols-2">
-          <div>
-            Farmer: <strong>{confirmSummary.farmerShortCode}</strong> —{" "}
-            {confirmSummary.farmerDisplayName}
-          </div>
-          <div>
-            <span className="type-label">Issue date:</span>{" "}
-            <span className="type-figure">{confirmSummary.businessDate}</span>
-          </div>
-          <div>
-            <span className="type-label">Lines:</span>{" "}
-            <span className="type-figure">{confirmSummary.lineCount}</span>
-          </div>
-          <div>
-            <span className="type-label">Weight:</span>{" "}
-            <span className="type-figure">
-              {formatWeightHundredths(confirmSummary.totalNetWeightHundredths)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Packages:</span>{" "}
-            <span className="type-figure">{confirmSummary.totalPackageCount}</span>
-          </div>
-          <div>
-            <span className="type-label">Gross:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(confirmSummary.totalSaleAmountMinor)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Commission:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(confirmSummary.totalCommissionMinor)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Farmer entitlement:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(confirmSummary.totalFarmerReceivesMinor)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Applied advances:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(confirmSummary.appliedAdvancesMinor)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Other settlements:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(confirmSummary.otherSettlementsMinor)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Remaining payable:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(confirmSummary.remainingPayableMinor)}
-            </span>
-          </div>
-          <div className="md:col-span-2">
-            Original buyer bills:{" "}
-            {confirmSummary.traderBillNumbers.length > 0
-              ? confirmSummary.traderBillNumbers.join(", ")
-              : "—"}
-          </div>
-          <div className="md:col-span-2 text-muted-foreground">
-            Farmer Bill No: Not Issued — Locked until Confirm Issue
-          </div>
+        {error ? <BillNotice tone="error">{error}</BillNotice> : null}
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_18rem]">
+          <section className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface p-3.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] sm:grid-cols-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Farmer
+              </p>
+              <p className="type-value truncate">
+                <span className="font-mono text-xs font-semibold">
+                  {confirmSummary.farmerShortCode}
+                </span>
+                {confirmSummary.farmerDisplayName.trim().toLowerCase() !==
+                confirmSummary.farmerShortCode.trim().toLowerCase()
+                  ? ` — ${confirmSummary.farmerDisplayName}`
+                  : null}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Issue date
+              </p>
+              <p className="type-value tabular-nums">{confirmSummary.businessDate}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Bill number
+              </p>
+              <p className="font-mono text-xs font-semibold text-muted-foreground">
+                Not Issued (assigned on confirm)
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Lines
+              </p>
+              <p className="type-value tabular-nums">{confirmSummary.lineCount}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Total weight
+              </p>
+              <p className="type-figure">
+                {formatWeightHundredths(confirmSummary.totalNetWeightHundredths)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Packages
+              </p>
+              <p className="type-value tabular-nums">{confirmSummary.totalPackageCount}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Gross value
+              </p>
+              <p className="type-figure">
+                {formatDashboardMoney(confirmSummary.totalSaleAmountMinor)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Commission (-)
+              </p>
+              <p className="type-figure">
+                {formatDashboardMoney(confirmSummary.totalCommissionMinor)}
+              </p>
+            </div>
+            <div className="col-span-2 sm:col-span-3">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Original buyer bills
+              </p>
+              {confirmSummary.traderBillNumbers.length > 0 ? (
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {confirmSummary.traderBillNumbers.map((billNo) => (
+                    <span
+                      key={billNo}
+                      className="inline-flex items-center rounded-sm border border-border bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary"
+                    >
+                      {billNo}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="type-value text-muted-foreground">—</p>
+              )}
+            </div>
+          </section>
+
+          <section className="flex flex-col justify-between gap-3 rounded-lg border border-border bg-bg-surface p-3.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]">
+            <div className="flex items-baseline justify-between border-b border-border pb-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Farmer entitlement
+              </p>
+              <p className="text-xl font-bold tabular-nums text-text-primary">
+                {formatDashboardMoney(confirmSummary.totalFarmerReceivesMinor)}
+              </p>
+            </div>
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Applied advances</span>
+                <span className="font-medium tabular-nums text-text-primary">
+                  {formatDashboardMoney(confirmSummary.appliedAdvancesMinor)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Other settlements</span>
+                <span className="font-medium tabular-nums text-text-primary">
+                  {formatDashboardMoney(confirmSummary.otherSettlementsMinor)}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-baseline justify-between border-t border-border pt-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Remaining payable
+              </p>
+              <p className="text-base font-semibold tabular-nums text-text-primary">
+                {formatDashboardMoney(confirmSummary.remainingPayableMinor)}
+              </p>
+            </div>
+          </section>
         </div>
+
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -825,416 +1149,937 @@ export function FarmerBillPopup({
       ? "Missing payments.pay_farmer (Decision 01 unresolved)."
       : issuedBill.paymentStatus === "fully_paid"
         ? "Bill is fully paid."
-        : farmer && isTemporaryParty(farmer)
-          ? TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE
-          : null;
+        : null;
+    const totalBags = vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0);
+
     return (
-      <div className={POPUP_VIEW}>
-        <header className="grid grid-cols-4 gap-x-4 gap-y-1 rounded-lg border border-border bg-state-neutral-bg/60 px-3 py-2 text-sm">
+      <div className={POPUP_VIEW} aria-label="Issued farmer bill">
+        <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
           <div>
-            Farmer: <strong>{issuedBill.farmerShortCode}</strong> — {issuedBill.farmerDisplayName}
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Bill No
+            </p>
+            <p className="font-mono text-sm font-semibold text-text-primary">
+              {issuedBill.billNumber}
+            </p>
           </div>
           <div>
-            Farmer Bill No: <strong>{issuedBill.billNumber}</strong>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Issue date
+            </p>
+            <p className="type-value tabular-nums">
+              {issuedBill.businessDate}
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                ({issuedBill.coveredBusinessDateFrom} → {issuedBill.coveredBusinessDateTo})
+              </span>
+            </p>
           </div>
           <div>
-            <span className="type-label">Issue date:</span>{" "}
-            <span className="type-figure">{issuedBill.businessDate}</span>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Farmer
+            </p>
+            <p className="type-value truncate">
+              <span className="font-mono text-xs font-semibold">{issuedBill.farmerShortCode}</span>
+              {issuedBill.farmerDisplayName.trim().toLowerCase() !==
+              issuedBill.farmerShortCode.trim().toLowerCase()
+                ? ` — ${issuedBill.farmerDisplayName}`
+                : null}
+            </p>
           </div>
           <div>
-            Covered: {issuedBill.coveredBusinessDateFrom} → {issuedBill.coveredBusinessDateTo}
-          </div>
-          <div>Settlement: {settlementLabelFromPaymentStatus(issuedBill.paymentStatus)}</div>
-          <div>
-            <span className="type-label">Gross:</span>{" "}
-            <span className="type-figure">{formatMoneyMinor(issuedBill.totalSaleAmountMinor)}</span>
-          </div>
-          <div>
-            <span className="type-label">Commission:</span>{" "}
-            <span className="type-figure">{formatMoneyMinor(issuedBill.totalCommissionMinor)}</span>
-          </div>
-          <div>
-            <span className="type-label">Entitlement:</span>{" "}
-            <span className="type-figure">
-              {formatMoneyMinor(issuedBill.totalFarmerReceivesMinor)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Available advance:</span>{" "}
-            <span className="type-figure">{formatMoneyMinor(availableAdvanceMinor)}</span>
-          </div>
-          <div>
-            <span className="type-label">Settled:</span>{" "}
-            <span className="type-figure">
-              {settled === null ? "—" : formatMoneyMinor(settled)}
-            </span>
-          </div>
-          <div>
-            <span className="type-label">Remaining payable:</span>{" "}
-            <span className="type-figure">
-              {remaining === null ? "—" : formatMoneyMinor(remaining)}
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Status
+            </p>
+            <span
+              className={cn(
+                "mt-0.5 inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold",
+                paymentStatusBadgeClass(issuedBill.paymentStatus),
+              )}
+            >
+              {settlementLabelFromPaymentStatus(issuedBill.paymentStatus)}
             </span>
           </div>
         </header>
 
+        {error ? <BillNotice tone="error">{error}</BillNotice> : null}
         {info ? (
-          <Alert>
-            <AlertTitle>Status</AlertTitle>
-            <AlertDescription>{info}</AlertDescription>
-          </Alert>
-        ) : null}
-        {error ? (
-          <Alert variant="destructive">
-            <AlertTitle>Error</AlertTitle>
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <BillNotice
+            tone="info"
+            action={
+              <button
+                type="button"
+                className="rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-neutral-bg hover:text-text-primary"
+                aria-label="Dismiss status"
+                onClick={() => setInfo(null)}
+              >
+                ×
+              </button>
+            }
+          >
+            {info}
+          </BillNotice>
         ) : null}
 
-        <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_18rem]`}>
-          <div className={POPUP_COLUMN}>
-            <TableContainer fill>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Buyer bill</TableHead>
-                    <TableHead>Veg</TableHead>
-                    <TableHead className="text-right">kg</TableHead>
-                    <TableHead className="text-right">Price</TableHead>
-                    <TableHead className="text-right">Net price</TableHead>
-                    <TableHead className="text-right">Gross</TableHead>
-                    <TableHead className="text-right">Bags</TableHead>
-                    <TableHead>Sale date</TableHead>
-                    <TableHead className="text-right">Commission</TableHead>
-                    <TableHead className="text-right">Net</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {issuedBill.lines.map((line) => (
-                    <TableRow key={line.saleLineId}>
-                      <TableCell>{line.traderBillNumber ?? "—"}</TableCell>
-                      <TableCell>
-                        {line.vegetableCode} — {line.vegetableDisplayName}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatWeightHundredths(line.netWeightHundredths)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatMoneyMinor(line.unitPricePerKgMinor)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatNetPrice(line)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatMoneyMinor(line.saleAmountMinor)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">{line.packageCount}</TableCell>
-                      <TableCell>{line.businessDate}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatMoneyMinor(line.commissionAmountMinor)}
-                      </TableCell>
-                      <TableCell className="type-figure text-right">
-                        {formatMoneyMinor(line.farmerReceivesMinor)}
-                      </TableCell>
+        <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_14.5rem]`}>
+          <div className={`${POPUP_COLUMN} gap-2`}>
+            <section
+              aria-label="Issued farmer bill lines"
+              className="flex min-h-40 flex-1 flex-col"
+            >
+              <TableContainer fill>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Buyer bill
+                      </TableHead>
+                      <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Vegetable
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Net kg
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Price
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Net price
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Gross
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Bags
+                      </TableHead>
+                      <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Sale date
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Comm
+                      </TableHead>
+                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                        Net
+                      </TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
+                  </TableHeader>
+                  <TableBody>
+                    {[...issuedBill.lines].reverse().map((line) => (
+                      <TableRow key={line.saleLineId}>
+                        <TableCell>
+                          <span className="inline-flex items-center rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                            {line.traderBillNumber ?? "—"}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                              {line.vegetableCode}
+                            </span>
+                            <span className="font-medium text-text-primary">
+                              {line.vegetableDisplayName}
+                            </span>
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatWeightHundredths(line.netWeightHundredths)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatDashboardMoney(line.unitPricePerKgMinor)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatNetPrice(line)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatDashboardMoney(line.saleAmountMinor)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {line.packageCount}
+                        </TableCell>
+                        <TableCell className="tabular-nums text-muted-foreground">
+                          {line.businessDate}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatDashboardMoney(line.commissionAmountMinor)}
+                        </TableCell>
+                        <TableCell className="text-right font-semibold tabular-nums text-text-primary">
+                          {formatDashboardMoney(line.farmerReceivesMinor)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </section>
 
-            {settlementDisabledReason ? (
-              <p className="text-sm text-muted-foreground">{settlementDisabledReason}</p>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" onClick={onRequestClose}>
-                Back
-              </Button>
-              <Button
-                type="button"
-                disabled={settlementDisabledReason !== null}
-                onClick={() => setSettlementMode("farmer_payout")}
-              >
-                Pay farmer
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={!canPay || Boolean(farmer && isTemporaryParty(farmer))}
-                onClick={() => setSettlementMode("farmer_advance")}
-              >
-                Record advance
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={
-                  !canPay ||
-                  availableAdvanceMinor <= 0 ||
-                  issuedBill.paymentStatus === "fully_paid" ||
-                  Boolean(farmer && isTemporaryParty(farmer))
-                }
-                onClick={() => setSettlementMode("farmer_advance_apply")}
-              >
-                Apply advance
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={
-                  !canPay ||
-                  !canCheque ||
-                  issuedBill.paymentStatus === "fully_paid" ||
-                  Boolean(farmer && isTemporaryParty(farmer))
-                }
-                onClick={() => setSettlementMode("farmer_cheque")}
-              >
-                Cheque handover
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={!canCorrect}
-                title={
-                  canCorrect
-                    ? "Open History (F8), select the linked buyer bill, then Correct for line-level farmer assignment."
-                    : MISSING_CORRECT_CAPABILITY_MESSAGE
-                }
-                onClick={() =>
-                  setError(
+            <section
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-stretch overflow-hidden rounded-lg border border-border bg-bg-surface text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+              aria-label="Farmer financial summary"
+            >
+              <div className="grid grid-cols-4 divide-x divide-border">
+                <div className="flex flex-col justify-center px-3 py-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                    Gross value
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                    {formatDashboardMoney(issuedBill.totalSaleAmountMinor)}
+                  </p>
+                </div>
+                <div className="flex flex-col justify-center px-3 py-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                    Commission (-)
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                    {formatDashboardMoney(issuedBill.totalCommissionMinor)}
+                  </p>
+                </div>
+                <div className="flex flex-col justify-center px-3 py-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                    Available advance
+                  </p>
+                  <p
+                    className={cn(
+                      "mt-0.5 text-sm font-semibold tabular-nums",
+                      availableAdvanceMinor > 0 ? "text-text-primary" : "text-muted-foreground",
+                    )}
+                  >
+                    {formatDashboardMoney(availableAdvanceMinor)}
+                  </p>
+                </div>
+                <div className="flex flex-col justify-center px-3 py-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                    Settled
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                    {settled === null ? "—" : formatDashboardMoney(settled)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex min-w-[13.5rem] flex-col justify-center border-l border-border bg-[color-mix(in_srgb,var(--brand-leaf)_8%,var(--bg-surface))] px-4 py-2 text-right">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                  Remaining payable
+                </p>
+                <p className="mt-0.5 text-2xl font-bold leading-tight tabular-nums text-text-primary">
+                  {remaining === null ? "—" : formatDashboardMoney(remaining)}
+                </p>
+              </div>
+            </section>
+          </div>
+
+          <div className={`${POPUP_COLUMN} gap-2`}>
+            <aside
+              className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+              aria-label="Issued farmer bill actions"
+            >
+              <div className="space-y-1.5">
+                <Button
+                  type="button"
+                  className="w-full"
+                  disabled={settlementDisabledReason !== null}
+                  title={settlementDisabledReason ?? undefined}
+                  onClick={() => setSettlementMode("farmer_payout")}
+                >
+                  Pay farmer
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={!canPay}
+                  title={canPay ? undefined : MISSING_PAY_CAPABILITY_MESSAGE}
+                  onClick={() => setSettlementMode("farmer_advance")}
+                >
+                  Record advance
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={
+                    !canPay ||
+                    availableAdvanceMinor <= 0 ||
+                    issuedBill.paymentStatus === "fully_paid"
+                  }
+                  onClick={() => setSettlementMode("farmer_advance_apply")}
+                >
+                  Apply advance
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={!canPay || !canCheque || issuedBill.paymentStatus === "fully_paid"}
+                  onClick={() => setSettlementMode("farmer_cheque")}
+                >
+                  Cheque handover
+                </Button>
+                {settlementDisabledReason ? (
+                  <p className="text-[11px] leading-4 text-muted-foreground">
+                    {settlementDisabledReason}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 border-t border-border pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8"
+                  disabled={!canCorrect}
+                  title={
                     canCorrect
-                      ? "Farmer-line correction uses the buyer sale path. Open History (F8), select the linked T bill, then Correct."
-                      : MISSING_CORRECT_CAPABILITY_MESSAGE,
-                  )
-                }
-              >
-                Correction
-              </Button>
-              <Button type="button" variant="outline" onClick={() => setReturnsOpen(true)}>
-                Return
-              </Button>
-            </div>
+                      ? "Open History (F8), select the linked buyer bill, then Correct for line-level farmer assignment."
+                      : MISSING_CORRECT_CAPABILITY_MESSAGE
+                  }
+                  onClick={() =>
+                    setError(
+                      canCorrect
+                        ? "Farmer-line correction uses the buyer sale path. Open History (F8), select the linked T bill, then Correct."
+                        : MISSING_CORRECT_CAPABILITY_MESSAGE,
+                    )
+                  }
+                >
+                  Correction
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8"
+                  onClick={() => setReturnsOpen(true)}
+                >
+                  Return
+                </Button>
+              </div>
 
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-sm">
+              <div className="border-t border-border pt-2">
+                <Button type="button" variant="outline" className="w-full" onClick={onRequestClose}>
+                  Back
+                </Button>
+              </div>
+            </aside>
+
+            <section
+              className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 text-xs shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+              aria-label="Farmer verification and printing"
+            >
+              <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                Verification & print
+              </h3>
+              <label className="flex cursor-pointer items-start gap-2 text-xs leading-4 text-text-primary">
                 <input
                   type="checkbox"
+                  className="mt-0.5 shrink-0"
                   checked={verifiedWithFarmer}
                   onChange={(event) => setVerifiedWithFarmer(event.target.checked)}
                 />
-                Vegetables and quantities verified with the farmer
+                <span>Vegetables and quantities verified with the farmer</span>
               </label>
               {canPrint && verifiedWithFarmer ? (
                 <PrintActions documentKind="farmer_bill" documentId={issuedBill.id} />
               ) : (
-                <p className="text-sm text-muted-foreground">
+                <p className="text-[11px] leading-4 text-muted-foreground">
                   {canPrint
                     ? "Confirm farmer verification before the first print."
                     : "Print capability is required to print this bill."}
                 </p>
               )}
-            </div>
+            </section>
+
+            <ScrollPanel
+              framed={false}
+              className="rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+            >
+              <section className="space-y-2" aria-label="Vegetable summary">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    Vegetable summary
+                  </h3>
+                  <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
+                    {totalBags} {totalBags === 1 ? "bag" : "bags"}
+                  </span>
+                </div>
+                <ul className="space-y-1.5 text-xs">
+                  {vegetableSummary.map((row) => (
+                    <li
+                      key={row.vegetableCode}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-bg-base/50 px-2 py-1"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 rounded-sm bg-state-neutral-bg px-1 py-0.5 font-mono text-[10px] font-semibold text-text-primary">
+                          {row.vegetableCode}
+                        </span>
+                        <span className="truncate font-medium text-text-primary">
+                          {row.vegetableDisplayName}
+                        </span>
+                      </span>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">
+                        {formatWeightHundredths(row.totalNetWeightHundredths)} ·{" "}
+                        {row.totalPackageCount}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </ScrollPanel>
           </div>
-          <ScrollPanel framed={false} className="space-y-3">
-            <section
-              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
-              aria-label="Vegetable summary"
-            >
-              <h3 className="type-card-title">Vegetable summary</h3>
-              {vegetableSummary.map((row) => (
-                <p key={row.vegetableCode}>
-                  {row.vegetableDisplayName}: {formatWeightHundredths(row.totalNetWeightHundredths)}{" "}
-                  · Bags {row.totalPackageCount}
-                </p>
-              ))}
-            </section>
-            <section
-              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
-              aria-label="Farmer financial summary"
-            >
-              <h3 className="type-card-title">Farmer financial summary</h3>
-              <p>
-                <span className="type-label">Gross vegetable value:</span>{" "}
-                <span className="type-figure">
-                  {formatMoneyMinor(issuedBill.totalSaleAmountMinor)}
-                </span>
-              </p>
-              <p>
-                <span className="type-label">Commission:</span>{" "}
-                <span className="type-figure">
-                  {formatMoneyMinor(issuedBill.totalCommissionMinor)}
-                </span>
-              </p>
-              <p>
-                <span className="type-label">Farmer entitlement:</span>{" "}
-                <span className="type-figure">
-                  {formatMoneyMinor(issuedBill.totalFarmerReceivesMinor)}
-                </span>
-              </p>
-              <p>
-                <span className="type-label">Available advance:</span>{" "}
-                <span className="type-figure">{formatMoneyMinor(availableAdvanceMinor)}</span>
-              </p>
-              <p>
-                <span className="type-label">Other settlements:</span>{" "}
-                <span className="type-figure">
-                  {settled === null ? "—" : formatMoneyMinor(settled)}
-                </span>
-              </p>
-              <p className="border-t border-border pt-1.5">
-                <span className="type-label">Remaining payable:</span>{" "}
-                <span className="type-total">
-                  {remaining === null ? "—" : formatMoneyMinor(remaining)}
-                </span>
-              </p>
-            </section>
-          </ScrollPanel>
         </div>
       </div>
     );
   }
 
+  if (viewMode === "preparation" && settlementMode === "farmer_advance" && farmer) {
+    return (
+      <div className={POPUP_VIEW}>
+        <BillToBillAllocation
+          mode="farmer_advance"
+          partyKind="farmer"
+          partyId={farmer.id}
+          partyShortCode={farmer.shortCode}
+          partyDisplayName={farmer.displayName}
+          isTemporaryParty={isTemporaryParty(farmer)}
+          focusBillId={null}
+          paymentStatus={null}
+          hostAvailable={hostAvailable}
+          signedIn={signedIn}
+          canReceive={false}
+          canPay={canPay}
+          canCheque={canCheque}
+          canPrint={canPrint}
+          staffKey={staffKey}
+          onSettled={finishPreparationAdvance}
+          onRequestClose={() => setSettlementMode(null)}
+          onUnsavedChange={onUnsavedChange}
+        />
+      </div>
+    );
+  }
+
+  const totalVegBags = vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0);
+
   return (
-    <div className={POPUP_VIEW} onKeyDown={onTableKeyDown}>
-      <header className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
-        <div className="space-y-2 md:col-span-2">
-          <Label htmlFor={`${baseId}-farmer`}>Farmer</Label>
-          {farmer ? (
-            <div className="rounded-md border border-accent-primary/30 bg-bg-selected px-3 py-2 text-sm">
-              <strong>{farmer.shortCode}</strong> — {farmer.displayName}
-              {isTemporaryParty(farmer) ? " (Temporary)" : null}
-              {!farmer.isActive ? " (Inactive)" : null}
-              <Button
-                type="button"
-                variant="ghost"
-                className="ml-2"
-                disabled={mutationsBlocked}
-                onClick={() => {
-                  setFarmer(null);
-                  setRows([]);
-                  clearSelection();
-                }}
-              >
-                Change
-              </Button>
+    <div
+      className={`${POPUP_VIEW} relative`}
+      onKeyDown={onTableKeyDown}
+      aria-label="Farmer bill preparation"
+    >
+      {error || info ? (
+        <div className="pointer-events-none absolute bottom-14 left-2 right-[14.25rem] z-40 flex flex-col gap-1.5">
+          {error ? (
+            <div className="pointer-events-auto shadow-md">
+              <BillNotice tone="error">{error}</BillNotice>
             </div>
-          ) : canManageParties ? (
-            <PartyIdentitySelector
-              kind="farmer"
-              client={identityClient()}
-              disabled={mutationsBlocked}
-              onCommit={commitFarmer}
-            />
-          ) : (
-            <ReferenceCombobox
-              id={`${baseId}-farmer`}
-              label="Farmer"
-              value={null}
-              disabled={mutationsBlocked}
-              onChange={(option: ReferenceOption | null) => {
-                if (!option || !window.polivoFarmers) {
-                  return;
+          ) : null}
+          {info ? (
+            <div className="pointer-events-auto shadow-md">
+              <BillNotice
+                tone="info"
+                action={
+                  <button
+                    type="button"
+                    className="rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-neutral-bg hover:text-text-primary"
+                    aria-label="Dismiss status"
+                    onClick={() => setInfo(null)}
+                  >
+                    ×
+                  </button>
                 }
-                void window.polivoFarmers.get(option.id).then((result) => {
-                  if (result.ok) {
-                    commitFarmer(result.data);
-                  } else {
-                    setError(result.message);
-                  }
-                });
-              }}
-              search={searchFarmers}
-            />
-          )}
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor={`${baseId}-source-date`}>Source date</Label>
-          <select
-            id={`${baseId}-source-date`}
-            className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-sm"
-            disabled={mutationsBlocked || !farmer}
-            value={dateFilterMode}
-            onChange={(event) => {
-              setDateFilterMode(event.target.value as DateFilterMode);
-              setVerifiedWithFarmer(false);
-              setDirty(true);
-            }}
-          >
-            <option value="working_date">
-              Working date{workingDate ? ` (${workingDate})` : ""}
-            </option>
-            <option value="all">All dates</option>
-            <option value="custom">Custom date</option>
-          </select>
-          {dateFilterMode === "custom" ? (
-            <Input
-              type="date"
-              value={customSourceDate}
-              disabled={mutationsBlocked}
-              onChange={(event) => {
-                setCustomSourceDate(event.target.value);
-                setVerifiedWithFarmer(false);
-                setDirty(true);
-              }}
-            />
+              >
+                {info}
+              </BillNotice>
+            </div>
           ) : null}
         </div>
-        <div className="grid grid-cols-2 gap-x-3 text-sm">
-          <p className="type-label">Farmer Bill No</p>
-          <p className="type-label">Total weight</p>
-          <p className="type-value">Not Issued — Locked</p>
-          <p className="type-figure">
-            {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)}
-          </p>
-        </div>
-      </header>
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertTitle>Farmer bill error</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
-      {info ? (
-        <Alert>
-          <AlertTitle>Status</AlertTitle>
-          <AlertDescription>{info}</AlertDescription>
-        </Alert>
       ) : null}
 
-      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_18rem]`}>
-        <div className={POPUP_COLUMN}>
-          <div
-            className="flex min-h-0 flex-1 flex-col overflow-auto rounded-lg border border-border bg-bg-surface"
+      <Dialog open={reviewSourceOpen} onOpenChange={setReviewSourceOpen}>
+        <DialogContent
+          className="w-[34rem] max-w-[92vw]"
+          aria-label="Selected source references"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setReviewSourceOpen(false);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Selected source references</DialogTitle>
+            <DialogDescription>
+              {selectedRows.length} {selectedRows.length === 1 ? "line" : "lines"} selected ·{" "}
+              {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)} · Entitlement{" "}
+              {formatDashboardMoney(selectedSummary.totalFarmerReceivesMinor)}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-bg-base/40">
+            {selectedRows.length === 0 ? (
+              <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                No lines selected.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border text-xs">
+                {selectedRows.map((row) => {
+                  const billLabel =
+                    row.traderBillNumber ??
+                    (row.draftReference
+                      ? `${row.draftReference} (Draft)`
+                      : row.sourceStatus === "draft"
+                        ? "Draft"
+                        : "—");
+                  return (
+                    <li
+                      key={row.saleLineId}
+                      className="flex items-center justify-between gap-2 px-3 py-2 tabular-nums"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
+                          {billLabel}
+                        </span>
+                        <span className="shrink-0 rounded-sm bg-state-neutral-bg px-1 py-0.5 font-mono text-[11px] font-medium text-text-primary">
+                          {row.vegetableCode}
+                        </span>
+                        <span className="truncate text-muted-foreground">
+                          {row.traderDisplayName} · {row.businessDate}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-semibold text-text-primary">
+                        {formatDashboardMoney(row.farmerReceivesMinor)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={billsFinderOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBillsFinderOpen(false);
+          }
+        }}
+      >
+        <DialogContent
+          className="w-[34rem] max-w-[92vw]"
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setBillsFinderOpen(false);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Find farmer bills</DialogTitle>
+            <DialogDescription>Filter issued farmer bills by date and farmer.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
+                  isFilteringOtherDate
+                    ? "border-state-info/50 bg-state-info-bg/40"
+                    : "border-border",
+                )}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 w-6 p-0"
+                  aria-label="Previous day in finder"
+                  disabled={busy || loading || !(selectedDate || workingDate)}
+                  onClick={() => stepSourceDate(-1)}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+                <Input
+                  type="date"
+                  aria-label="Finder date"
+                  className={cn(
+                    "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
+                    isFilteringOtherDate && "font-semibold text-state-info",
+                  )}
+                  value={dateFilterMode === "all" ? "" : selectedDate}
+                  disabled={busy || loading}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    if (nextDate) {
+                      setDateFilterMode("date");
+                      setSelectedDate(nextDate);
+                    } else if (workingDate) {
+                      resetSourceDateToToday();
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 w-6 p-0"
+                  aria-label="Next day in finder"
+                  disabled={busy || loading || !canStepNextDate}
+                  onClick={() => stepSourceDate(1)}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
+                  disabled={
+                    busy ||
+                    loading ||
+                    !workingDate ||
+                    (dateFilterMode === "date" && !isFilteringOtherDate)
+                  }
+                  onClick={resetSourceDateToToday}
+                >
+                  Today
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className={cn(
+                    "h-8 w-[2.5rem] shrink-0 justify-center px-1.5",
+                    dateFilterMode === "all" &&
+                      "border-state-info/50 bg-state-info-bg/40 font-semibold text-state-info",
+                  )}
+                  disabled={busy || loading}
+                  onClick={showAllSourceDates}
+                >
+                  All
+                </Button>
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                type="text"
+                aria-label="Filter farmer bills by farmer or number"
+                placeholder="Filter by farmer name or bill number…"
+                className="h-8 pl-8 pr-8 text-xs"
+                value={billsFinderQuery}
+                onChange={(event) => setBillsFinderQuery(event.target.value)}
+              />
+              {billsFinderQuery.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label="Clear bill filter"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-text-primary"
+                  onClick={() => setBillsFinderQuery("")}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            <div className="h-72 overflow-y-auto rounded-md border border-border bg-bg-base/40">
+              {dateIssuedBillsLoading ? (
+                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                  Loading farmer bills…
+                </div>
+              ) : filteredFinderBills.length === 0 ? (
+                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                  {billsFinderQuery.trim().length > 0
+                    ? "No matching farmer bills."
+                    : sourceDateFilter
+                      ? `No farmer bills on ${sourceDateFilter}.`
+                      : "No issued farmer bills."}
+                </div>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {filteredFinderBills.map((bill) => (
+                    <li key={bill.id}>
+                      <button
+                        type="button"
+                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs tabular-nums transition-colors hover:bg-bg-selected"
+                        disabled={busy || loading}
+                        onClick={() => void openIssuedBillById(bill.id)}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
+                            {bill.billNumber}
+                          </span>
+                          <span className="truncate font-medium text-text-primary">
+                            {bill.farmerDisplayName}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            {shortPaymentStatusLabel(bill.paymentStatus)}
+                          </span>
+                          <span className="font-semibold text-text-primary">
+                            {formatDashboardMoney(bill.totalFarmerReceivesMinor)}
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_13.5rem]`}>
+        <div className={`${POPUP_COLUMN} gap-2`}>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface px-3 py-1.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]">
+            <section className="min-w-0" aria-label="Farmer selection">
+              <div className="w-[18.5rem] max-w-full">
+                {farmer ? (
+                  <div className="min-w-0 space-y-1">
+                    <Label>Farmer short code</Label>
+                    <div className="flex h-8 min-w-0 items-center justify-between gap-2 rounded-sm border border-input bg-bg-surface pl-2 pr-1 text-sm">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 rounded-sm bg-bg-selected px-1.5 py-0.5 font-mono text-xs font-semibold text-text-primary">
+                          {farmer.shortCode}
+                        </span>
+                        {farmer.displayName.trim().toLowerCase() !==
+                        farmer.shortCode.trim().toLowerCase() ? (
+                          <span className="truncate font-medium text-text-primary">
+                            {farmer.displayName}
+                          </span>
+                        ) : null}
+                        {isTemporaryParty(farmer) ? (
+                          <span className="shrink-0 rounded-sm bg-state-warning-bg px-1 py-0.5 text-[10px] font-medium text-state-warning">
+                            Temp
+                          </span>
+                        ) : null}
+                        {!farmer.isActive ? (
+                          <span className="shrink-0 rounded-sm bg-state-error-bg px-1 py-0.5 text-[10px] font-medium text-state-error">
+                            Inactive
+                          </span>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        className="inline-flex h-6 shrink-0 items-center rounded-sm px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-state-neutral-bg hover:text-text-primary disabled:pointer-events-none disabled:opacity-40"
+                        disabled={mutationsBlocked}
+                        onClick={() => {
+                          setFarmer(null);
+                          setRows([]);
+                          clearSelection();
+                        }}
+                      >
+                        Change
+                      </button>
+                    </div>
+                  </div>
+                ) : canManageParties ? (
+                  <PartyIdentitySelector
+                    compact
+                    kind="farmer"
+                    client={identityClient()}
+                    disabled={mutationsBlocked}
+                    registrationMode="popup"
+                    onCommit={commitFarmer}
+                  />
+                ) : (
+                  <ReferenceCombobox
+                    id={`${baseId}-farmer`}
+                    label="Farmer"
+                    value={null}
+                    hideSelectedHint
+                    disabled={mutationsBlocked}
+                    onChange={(option: ReferenceOption | null) => {
+                      if (!option || !window.polivoFarmers) {
+                        return;
+                      }
+                      void window.polivoFarmers.get(option.id).then((result) => {
+                        if (result.ok) {
+                          commitFarmer(result.data);
+                        } else {
+                          setError(result.message);
+                        }
+                      });
+                    }}
+                    search={searchFarmers}
+                  />
+                )}
+              </div>
+            </section>
+
+            <header
+              className="flex shrink-0 items-center gap-1.5 border-l border-border pl-3"
+              aria-label="Farmer bill details"
+            >
+              <span
+                className="inline-flex h-8 w-[6.25rem] shrink-0 items-center justify-center truncate rounded-sm border border-border bg-state-neutral-bg px-2 font-mono text-xs font-semibold text-muted-foreground"
+                title="Farmer Bill No: Not Issued — assigned on Confirm Issue"
+              >
+                Not Issued
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Label htmlFor={`${baseId}-source-date`} className="sr-only">
+                  Source date
+                </Label>
+                <div
+                  className={cn(
+                    "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
+                    isFilteringOtherDate
+                      ? "border-state-info/50 bg-state-info-bg/40"
+                      : "border-border",
+                  )}
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 w-6 p-0"
+                    aria-label="Previous day"
+                    disabled={mutationsBlocked || !(selectedDate || workingDate)}
+                    onClick={() => stepSourceDate(-1)}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                  <Input
+                    id={`${baseId}-source-date`}
+                    type="date"
+                    aria-label="Source date"
+                    className={cn(
+                      "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
+                      isFilteringOtherDate && "font-semibold text-state-info",
+                    )}
+                    value={dateFilterMode === "all" ? "" : selectedDate}
+                    disabled={mutationsBlocked}
+                    onChange={(event) => {
+                      const nextDate = event.target.value;
+                      if (nextDate) {
+                        setDateFilterMode("date");
+                        setSelectedDate(nextDate);
+                        setVerifiedWithFarmer(false);
+                        setDirty(true);
+                      } else if (workingDate) {
+                        resetSourceDateToToday();
+                      }
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-6 w-6 p-0"
+                    aria-label="Next day"
+                    disabled={mutationsBlocked || !canStepNextDate}
+                    onClick={() => stepSourceDate(1)}
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
+                  disabled={
+                    mutationsBlocked ||
+                    !workingDate ||
+                    (dateFilterMode === "date" && !isFilteringOtherDate)
+                  }
+                  onClick={resetSourceDateToToday}
+                >
+                  Today
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className={cn(
+                    "h-8 w-[2.5rem] shrink-0 justify-center px-1.5",
+                    dateFilterMode === "all" &&
+                      "border-state-info/50 bg-state-info-bg/40 font-semibold text-state-info",
+                  )}
+                  disabled={mutationsBlocked}
+                  onClick={showAllSourceDates}
+                >
+                  All
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="h-8 w-[4.75rem] shrink-0 justify-center gap-1 px-1.5"
+                  aria-label="Find farmer bills"
+                  disabled={busy || loading}
+                  onClick={() => {
+                    setBillsFinderQuery(farmer?.displayName ?? "");
+                    setBillsFinderOpen(true);
+                  }}
+                >
+                  <FileText
+                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span>Bills</span>
+                  <span className="rounded-sm bg-state-neutral-bg px-1 font-mono text-[10px] font-semibold tabular-nums text-text-primary">
+                    {dateIssuedBills.length}
+                  </span>
+                </Button>
+              </div>
+            </header>
+          </div>
+
+          <section
+            aria-label="Eligible farmer source lines"
+            className="flex min-h-40 flex-1 flex-col"
             tabIndex={0}
             role="grid"
-            aria-label="Eligible farmer source lines"
           >
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Select</TableHead>
-                  <TableHead>Buyer</TableHead>
-                  <TableHead>Veg</TableHead>
-                  <TableHead className="text-right">kg</TableHead>
-                  <TableHead className="text-right">Price</TableHead>
-                  <TableHead className="text-right">Net price</TableHead>
-                  <TableHead className="text-right">Gross</TableHead>
-                  <TableHead className="text-right">Bags</TableHead>
-                  <TableHead>Original buyer bill</TableHead>
-                  <TableHead>Sale date</TableHead>
-                  <TableHead className="text-right">Commission</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.length === 0 ? (
+            <TableContainer fill>
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={11} className="text-sm text-muted-foreground">
-                      {farmer
-                        ? "No eligible unbilled source lines for this filter."
-                        : "Select a farmer to load eligible source lines."}
-                    </TableCell>
+                    <TableHead className="w-10 text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      <span className="sr-only">Select</span>
+                    </TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Buyer
+                    </TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Vegetable
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Net kg
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Price
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Net price
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Gross
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Bags
+                    </TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Source bill
+                    </TableHead>
+                    <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Sale date
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Comm
+                    </TableHead>
+                    <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                      Net
+                    </TableHead>
                   </TableRow>
-                ) : (
-                  rows.map((row, index) => {
+                </TableHeader>
+                <TableBody>
+                  {rows.map((row, index) => {
                     const checked = selectedIds.has(row.saleLineId);
                     const focused = index === focusIndex;
                     const sourceBillLabel =
@@ -1244,11 +2089,16 @@ export function FarmerBillPopup({
                         : row.sourceStatus === "draft"
                           ? "Draft"
                           : "—");
+                    const isDraftSource = row.sourceStatus === "draft" && !row.traderBillNumber;
                     return (
                       <TableRow
                         key={row.saleLineId}
                         data-focused={focused ? "true" : undefined}
-                        className={focused ? "bg-bg-selected" : undefined}
+                        className={
+                          focused
+                            ? "bg-bg-selected shadow-[inset_3px_0_0_var(--accent-primary)]"
+                            : undefined
+                        }
                         onClick={() => setFocusIndex(index)}
                       >
                         <TableCell>
@@ -1260,176 +2110,317 @@ export function FarmerBillPopup({
                             aria-label={`Select source ${row.saleLineId}`}
                           />
                         </TableCell>
-                        <TableCell>{row.traderDisplayName}</TableCell>
+                        <TableCell className="font-medium text-text-primary">
+                          {row.traderDisplayName}
+                        </TableCell>
                         <TableCell>
-                          {row.vegetableCode} — {row.vegetableDisplayName}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                              {row.vegetableCode}
+                            </span>
+                            <span className="font-medium text-text-primary">
+                              {row.vegetableDisplayName}
+                            </span>
+                          </span>
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {formatWeightHundredths(row.netWeightHundredths)}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {formatMoneyMinor(row.unitPricePerKgMinor)}
+                          {formatDashboardMoney(row.unitPricePerKgMinor)}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {formatNetPrice(row)}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {formatMoneyMinor(row.saleAmountMinor)}
+                          {formatDashboardMoney(row.saleAmountMinor)}
                         </TableCell>
                         <TableCell className="text-right tabular-nums">
                           {row.packageCount}
                         </TableCell>
-                        <TableCell>{sourceBillLabel}</TableCell>
-                        <TableCell>{row.businessDate}</TableCell>
+                        <TableCell>
+                          <span
+                            className={cn(
+                              "inline-flex items-center rounded-sm px-1.5 py-0.5 font-mono text-xs font-medium",
+                              isDraftSource
+                                ? "bg-state-warning-bg text-state-warning"
+                                : "bg-state-neutral-bg text-text-primary",
+                            )}
+                          >
+                            {sourceBillLabel}
+                          </span>
+                        </TableCell>
+                        <TableCell className="tabular-nums text-muted-foreground">
+                          {row.businessDate}
+                        </TableCell>
                         <TableCell className="text-right tabular-nums">
-                          {formatMoneyMinor(row.commissionAmountMinor)}
+                          {formatDashboardMoney(row.commissionAmountMinor)}
+                        </TableCell>
+                        <TableCell className="text-right font-semibold tabular-nums text-text-primary">
+                          {formatDashboardMoney(row.farmerReceivesMinor)}
                         </TableCell>
                       </TableRow>
                     );
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                  })}
+                </TableBody>
+              </Table>
+              {rows.length === 0 ? (
+                <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+                  {farmer
+                    ? "No eligible unbilled source lines for this filter."
+                    : "Select a farmer to load eligible source lines."}
+                </p>
+              ) : null}
+            </TableContainer>
+          </section>
 
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={mutationsBlocked || rows.length === 0}
-              onClick={selectAllUnbilled}
-            >
-              Select all unbilled
-            </Button>
-            <span className="self-center text-sm text-muted-foreground">
-              Selected {selectedSummary.lineCount} ·{" "}
-              {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)} · Entitlement{" "}
-              {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
-            </span>
-          </div>
-
-          {reviewSourceOpen ? (
-            <Alert>
-              <AlertTitle>Selected source references</AlertTitle>
-              <AlertDescription>
-                {selectedRows.length === 0
-                  ? "No lines selected."
-                  : selectedRows
-                      .map((row) => {
-                        const billLabel =
-                          row.traderBillNumber ??
-                          (row.draftReference
-                            ? `${row.draftReference} (Draft)`
-                            : row.sourceStatus === "draft"
-                              ? "Draft"
-                              : "—");
-                        return `${billLabel} · ${row.vegetableCode} · ${row.businessDate} · ${formatMoneyMinor(row.farmerReceivesMinor)}`;
-                      })
-                      .join(" | ")}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={onRequestClose}>
-              Back
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={mutationsBlocked || selectedIds.size === 0}
-              onClick={clearSelection}
-            >
-              Remove Selection
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={selectedIds.size === 0}
-              onClick={() => setReviewSourceOpen((open) => !open)}
-            >
-              Review Source
-            </Button>
-            <Button
-              type="button"
-              disabled={mutationsBlocked || !canIssue || selectedIds.size === 0}
-              onClick={() => void beginReview()}
-            >
-              Issue Bill
-            </Button>
-            <Button type="button" variant="outline" disabled title="Issue the bill before printing">
-              Print
-            </Button>
-          </div>
+          <section
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-stretch overflow-hidden rounded-lg border border-border bg-bg-surface text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+            aria-label="Farmer financial summary"
+          >
+            <div className="grid grid-cols-4 divide-x divide-border">
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Selected · Bags
+                </p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                  {selectedSummary.lineCount} {selectedSummary.lineCount === 1 ? "line" : "lines"} ·{" "}
+                  {selectedSummary.totalPackageCount}{" "}
+                  {selectedSummary.totalPackageCount === 1 ? "bag" : "bags"}
+                </p>
+              </div>
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Total weight
+                </p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                  {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)}
+                </p>
+              </div>
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Gross value
+                </p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+                  {formatDashboardMoney(selectedSummary.totalSaleAmountMinor)}
+                </p>
+              </div>
+              <div className="flex flex-col justify-center px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Commission (-)
+                </p>
+                <p
+                  className={cn(
+                    "mt-0.5 text-sm font-semibold tabular-nums",
+                    selectedSummary.totalCommissionMinor > 0
+                      ? "text-text-primary"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {formatDashboardMoney(selectedSummary.totalCommissionMinor)}
+                </p>
+              </div>
+            </div>
+            <div className="flex min-w-[13.5rem] flex-col justify-center border-l border-border bg-[color-mix(in_srgb,var(--brand-leaf)_8%,var(--bg-surface))] px-4 py-2 text-right">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                Farmer entitlement
+              </p>
+              <p className="mt-0.5 text-2xl font-bold leading-tight tabular-nums text-text-primary">
+                {formatDashboardMoney(selectedSummary.totalFarmerReceivesMinor)}
+              </p>
+            </div>
+          </section>
         </div>
-        <ScrollPanel framed={false}>
-          <div className="space-y-3">
-            <section
-              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
-              aria-label="Vegetable summary"
-            >
-              <h3 className="type-card-title">Vegetable summary</h3>
-              {vegetableSummary.length === 0 ? (
-                <p className="text-muted-foreground">No selected lines.</p>
-              ) : (
-                vegetableSummary.map((row) => (
-                  <p key={row.vegetableCode}>
-                    {row.vegetableDisplayName}:{" "}
-                    {formatWeightHundredths(row.totalNetWeightHundredths)} · Bags{" "}
-                    {row.totalPackageCount}
-                  </p>
-                ))
-              )}
-              <p>
-                Total bags: {vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0)}
-              </p>
-            </section>
-            <section
-              className="space-y-1.5 rounded-lg border border-border p-3 text-sm"
-              aria-label="Farmer financial summary"
-            >
-              <h3 className="type-card-title">Farmer financial summary</h3>
-              <p>
-                <span className="type-label">Gross vegetable value:</span>{" "}
-                <span className="type-figure">
-                  {formatMoneyMinor(selectedSummary.totalSaleAmountMinor)}
-                </span>
-              </p>
-              <p>
-                <span className="type-label">Commission:</span>{" "}
-                <span className="type-figure">
-                  {formatMoneyMinor(selectedSummary.totalCommissionMinor)}
-                </span>
-              </p>
-              <p>
-                <span className="type-label">Farmer entitlement:</span>{" "}
-                <span className="type-figure">
-                  {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
-                </span>
-              </p>
-              <p>
-                <span className="type-label">Applied advances:</span>{" "}
-                <span className="type-figure">{formatMoneyMinor(0)}</span>
-              </p>
-              <p>
-                <span className="type-label">Other settlements:</span>{" "}
-                <span className="type-figure">{formatMoneyMinor(0)}</span>
-              </p>
-              <p className="border-t border-border pt-1.5">
-                <span className="type-label">Remaining payable:</span>{" "}
-                <span className="type-total">
-                  {formatMoneyMinor(selectedSummary.totalFarmerReceivesMinor)}
-                </span>
-              </p>
-            </section>
-          </div>
 
-          <div className="space-y-2 rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground">
-            <p>Today&apos;s Payment: Deferred until Phase 43H</p>
-            <p>Payment Method: Deferred until Phase 43H</p>
-            <p>Post-Payment Balance: Deferred until Phase 43H</p>
-          </div>
-        </ScrollPanel>
+        <div className={`${POPUP_COLUMN} gap-2`}>
+          <aside
+            className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+            aria-label="Farmer bill actions"
+          >
+            <div className="space-y-1.5">
+              <Button
+                type="button"
+                className="w-full"
+                disabled={mutationsBlocked || !canIssue || selectedIds.size === 0}
+                onClick={() => void beginReview()}
+              >
+                {reviewing ? "Reviewing…" : "Issue Bill"}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-full"
+                disabled
+                title="Issue the bill before printing"
+              >
+                Print
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={!farmer || !canPay || busy}
+                title={canPay ? undefined : MISSING_PAY_CAPABILITY_MESSAGE}
+                onClick={() => setSettlementMode("farmer_advance")}
+              >
+                Record advance
+              </Button>
+            </div>
+
+            <div className="space-y-1.5 border-t border-border pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={mutationsBlocked || rows.length === 0}
+                onClick={selectAllUnbilled}
+              >
+                Select all unbilled
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={mutationsBlocked || selectedIds.size === 0}
+                onClick={clearSelection}
+              >
+                Remove Selection
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={selectedIds.size === 0}
+                onClick={() => setReviewSourceOpen(true)}
+              >
+                Review Source
+              </Button>
+            </div>
+
+            <div className="border-t border-border pt-2">
+              <Button type="button" variant="outline" className="w-full" onClick={onRequestClose}>
+                Back
+              </Button>
+            </div>
+          </aside>
+
+          <ScrollPanel
+            framed={false}
+            className="space-y-3 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+          >
+            <section className="space-y-2" aria-label="Vegetable summary">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                  Vegetable summary
+                </h3>
+                <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
+                  {totalVegBags} {totalVegBags === 1 ? "bag" : "bags"}
+                </span>
+              </div>
+              {vegetableSummary.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No selected lines.</p>
+              ) : (
+                <ul className="space-y-1.5 text-xs">
+                  {vegetableSummary.map((row) => (
+                    <li
+                      key={row.vegetableCode}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-bg-base/50 px-2 py-1"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 rounded-sm bg-state-neutral-bg px-1 py-0.5 font-mono text-[10px] font-semibold text-text-primary">
+                          {row.vegetableCode}
+                        </span>
+                        <span className="truncate font-medium text-text-primary">
+                          {row.vegetableDisplayName}
+                        </span>
+                      </span>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">
+                        {formatWeightHundredths(row.totalNetWeightHundredths)} ·{" "}
+                        {row.totalPackageCount}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            {farmer ? (
+              <section
+                className="space-y-2 border-t border-border pt-2.5"
+                aria-label="Farmer bill history"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                    Issued history
+                  </h3>
+                  <div
+                    className="inline-flex items-center rounded-sm border border-border bg-state-neutral-bg/70 p-0.5 text-[10px]"
+                    role="group"
+                    aria-label="Farmer bill history date scope"
+                  >
+                    <button
+                      type="button"
+                      className={cn(
+                        "rounded-xs px-1.5 py-0.5 font-medium transition-colors",
+                        historyScope === "date"
+                          ? "bg-bg-surface text-text-primary shadow-xs"
+                          : "text-muted-foreground hover:text-text-primary",
+                      )}
+                      onClick={() => setHistoryScope("date")}
+                    >
+                      Date
+                    </button>
+                    <button
+                      type="button"
+                      className={cn(
+                        "rounded-xs px-1.5 py-0.5 font-medium transition-colors",
+                        historyScope === "all"
+                          ? "bg-bg-surface text-text-primary shadow-xs"
+                          : "text-muted-foreground hover:text-text-primary",
+                      )}
+                      onClick={() => setHistoryScope("all")}
+                    >
+                      All
+                    </button>
+                  </div>
+                </div>
+                {farmerHistory.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {historyScope === "date" && sourceDateFilter
+                      ? `No farmer bills on ${sourceDateFilter}.`
+                      : "No prior farmer bills."}
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5 text-xs">
+                    {farmerHistory.map((bill) => (
+                      <li key={bill.id}>
+                        <button
+                          type="button"
+                          className="w-full rounded-md border border-border bg-bg-base/60 px-2 py-1.5 text-left tabular-nums transition-colors hover:border-accent-primary/40 hover:bg-bg-selected/70 disabled:pointer-events-none disabled:opacity-50"
+                          disabled={busy || loading}
+                          onClick={() => void openIssuedBillById(bill.id)}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-mono font-semibold text-text-primary">
+                              {bill.billNumber}
+                            </span>
+                            <span className="font-semibold text-text-primary">
+                              {formatDashboardMoney(bill.totalFarmerReceivesMinor)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                            <span>{bill.businessDate}</span>
+                            <span>{shortPaymentStatusLabel(bill.paymentStatus)}</span>
+                          </div>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ) : null}
+          </ScrollPanel>
+        </div>
       </div>
     </div>
   );

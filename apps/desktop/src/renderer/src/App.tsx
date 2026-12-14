@@ -507,7 +507,7 @@ export default function App() {
           if (popupType === "buyer_bill") {
             return (
               <BuyerBillPopup
-                key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.draftId ?? "new"}`}
+                key={`${staffSessionKey ?? "signed-out"}-${context.invokingControlId}-${context.billId ?? context.draftId ?? "new"}`}
                 context={context}
                 hostAvailable={hostAvailable}
                 signedIn={signedIn}
@@ -532,7 +532,7 @@ export default function App() {
           if (popupType === "farmer_bill") {
             return (
               <FarmerBillPopup
-                key={`${staffSessionKey ?? "signed-out"}-${context.billId ?? context.partyId ?? context.saleLineId ?? "new"}`}
+                key={`${staffSessionKey ?? "signed-out"}-${context.invokingControlId}-${context.billId ?? context.partyId ?? context.saleLineId ?? "new"}`}
                 context={context}
                 hostAvailable={hostAvailable}
                 signedIn={signedIn}

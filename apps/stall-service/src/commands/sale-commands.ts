@@ -76,7 +76,13 @@ import {
 
 import type { ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
-import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import {
+  assertTemporaryBuyerReusableForNewDraft,
+  assertTemporaryFarmerReusableForDraftLine,
+  ensurePartyAccountReadyForPosting,
+  OPEN_WORKING_BILL_CONFLICT_MESSAGE,
+  rejectTemporaryForFinancialWrite,
+} from "./party-identity.js";
 import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import {
   runIdempotentCommand,
@@ -85,8 +91,7 @@ import {
   type CommandDeps,
 } from "./command-runner.js";
 
-export const OPEN_WORKING_BILL_CONFLICT_MESSAGE =
-  "This buyer already has an open bill for this working date.";
+export { OPEN_WORKING_BILL_CONFLICT_MESSAGE };
 
 export const BILLS_CREATE_CAPABILITY = "bills.create";
 export const BILLS_EDIT_DRAFT_CAPABILITY = "bills.edit_draft";
@@ -366,11 +371,19 @@ function validateDraftReferences(
   stallId: string,
   traderId: string,
   lines: readonly SaleDraftLineInput[],
+  options?: { excludeSaleId?: string; lockedLineIds?: ReadonlySet<string> },
 ): void {
-  // Drafts are non-posting (ADR 0014). Temporary identities may link here; finalize still rejects them.
-  assertActiveBuyer(tx, stallId, traderId, { allowTemporary: true });
+  const buyer = assertActiveBuyer(tx, stallId, traderId, { allowTemporary: true });
+  assertTemporaryBuyerReusableForNewDraft(tx, {
+    stallId,
+    buyer,
+    excludeSaleId: options?.excludeSaleId,
+  });
   for (const line of lines) {
-    assertActiveFarmer(tx, stallId, line.farmerId, { allowTemporary: true });
+    const farmer = assertActiveFarmer(tx, stallId, line.farmerId, { allowTemporary: true });
+    if (line.lineId === undefined || !options?.lockedLineIds?.has(line.lineId)) {
+      assertTemporaryFarmerReusableForDraftLine(tx, { stallId, farmer });
+    }
     assertActiveVegetable(tx, stallId, line.vegetableId);
     assertActivePackageType(tx, stallId, line.packageTypeId);
   }
@@ -798,7 +811,10 @@ function updateDraftDefinition(
       const lockedMap = new Map(lockedRows.map((row) => [row.saleLineId, row.billNumber]));
       assertLockedLinesUnchanged(existing, lockedMap, input.lines);
       const lockedLineIds = new Set(lockedMap.keys());
-      validateDraftReferences(tx, context.stallId, input.traderId, input.lines);
+      validateDraftReferences(tx, context.stallId, input.traderId, input.lines, {
+        excludeSaleId: existing.id,
+        lockedLineIds,
+      });
       try {
         const mappedLines = mapDraftLinesForInsert(deps, input.lines);
         const updated = replaceSaleDraftWithExpectedRevision(tx, {
@@ -949,14 +965,31 @@ function executeFinalizeSale(
     ]);
   }
 
-  const buyer = assertActiveBuyer(tx, context.stallId, existing.traderId);
+  const now = deps.now();
+  const buyer = assertActiveBuyer(tx, context.stallId, existing.traderId, { allowTemporary: true });
+  ensurePartyAccountReadyForPosting(tx, {
+    createId: deps.createId,
+    stallId: context.stallId,
+    partyKind: "trader",
+    partyId: buyer.id,
+    staffId: context.actorRef,
+    now,
+  });
   assertAccountOpened(tx, context.stallId, "trader", buyer.id, "Buyer");
 
   const lineInputs = saleLinesToPolicyInputs(existing.lines);
   for (const line of lineInputs) {
-    assertActiveFarmer(tx, context.stallId, line.farmerId);
+    const farmer = assertActiveFarmer(tx, context.stallId, line.farmerId, { allowTemporary: true });
     assertActiveVegetable(tx, context.stallId, line.vegetableId);
     assertActivePackageType(tx, context.stallId, line.packageTypeId);
+    ensurePartyAccountReadyForPosting(tx, {
+      createId: deps.createId,
+      stallId: context.stallId,
+      partyKind: "farmer",
+      partyId: farmer.id,
+      staffId: context.actorRef,
+      now,
+    });
     assertAccountOpened(tx, context.stallId, "farmer", line.farmerId, "Farmer");
   }
 
@@ -1019,7 +1052,6 @@ function executeFinalizeSale(
   ensureBillSequencesForStall(tx, context.stallId);
   const sequence = allocateNextBillSequence(tx, context.stallId, "trader");
   const billNumber = formatBillNumber("trader", sequence);
-  const now = deps.now();
   const postingId = deps.createId();
   const traderBillId = deps.createId();
 
@@ -1094,7 +1126,7 @@ function executeFinalizeSale(
   }
 
   const lineSnapshots = bill.lines.map((line) => {
-    const farmer = assertActiveFarmer(tx, context.stallId, line.farmerId);
+    const farmer = assertActiveFarmer(tx, context.stallId, line.farmerId, { allowTemporary: true });
     const vegetable = assertActiveVegetable(tx, context.stallId, line.vegetableId);
     const packageType = assertActivePackageType(tx, context.stallId, line.packageTypeId);
     const existingLine = lineById.get(line.lineId ?? "");

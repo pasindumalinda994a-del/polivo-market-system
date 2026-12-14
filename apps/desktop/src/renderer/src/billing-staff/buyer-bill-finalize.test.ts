@@ -5,7 +5,6 @@ import {
   AMOUNT_RECEIVED_ABOVE_TOTAL_MESSAGE,
   AMOUNT_RECEIVED_INVALID_MESSAGE,
   EMPTY_DRAFT_FINALIZE_MESSAGE,
-  TEMPORARY_FINALIZE_BLOCKED_MESSAGE,
   UNSAVED_LINE_FINALIZE_MESSAGE,
   buildFinalizeConfirmSummary,
   checkFinalizePreconditions,
@@ -63,22 +62,22 @@ describe("checkFinalizePreconditions", () => {
     });
   });
 
-  it("blocks temporary buyers", () => {
+  it("allows temporary buyers", () => {
     expect(
       checkFinalizePreconditions({
         ...basePrecondition,
         buyer: { registrationClassification: "temporary" },
       }),
-    ).toEqual({ ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE });
+    ).toEqual({ ok: true });
   });
 
-  it("blocks drafts with a temporary farmer on an accepted line", () => {
+  it("allows drafts with a temporary farmer on an accepted line", () => {
     expect(
       checkFinalizePreconditions({
         ...basePrecondition,
         lines: [{ ...line, farmerRegistrationClassification: "temporary" }],
       }),
-    ).toEqual({ ok: false, message: TEMPORARY_FINALIZE_BLOCKED_MESSAGE });
+    ).toEqual({ ok: true });
   });
 
   it("blocks empty drafts and dirty entry lines", () => {
@@ -129,7 +128,7 @@ describe("buildFinalizeConfirmSummary", () => {
     expect(summary.unroundedTotalMinor).toBeNull();
   });
 
-  it("marks confirm not ready when a line farmer is temporary", () => {
+  it("keeps confirm ready when a line farmer is temporary", () => {
     const preview: SalePreviewResponse = {
       saleId: "sale-1",
       draftRevision: 3,
@@ -157,9 +156,9 @@ describe("buildFinalizeConfirmSummary", () => {
       packagingRentPreviewMinor: 0,
       buyer: { registrationClassification: "permanent" },
     });
-    expect(summary.readyToFinalize).toBe(false);
-    expect(summary.calculationFingerprint).toBeNull();
-    expect(summary.issues).toContain(TEMPORARY_FINALIZE_BLOCKED_MESSAGE);
+    expect(summary.readyToFinalize).toBe(true);
+    expect(summary.calculationFingerprint).toBe("fp-1");
+    expect(summary.issues).toEqual([]);
     expect(summary.roundingAdjustmentMinor).toBeNull();
   });
 });

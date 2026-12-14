@@ -5,8 +5,6 @@ import type {
   PaymentStatus,
 } from "@polivo/contracts";
 
-import { isTemporaryParty } from "./buyer-bill-draft";
-
 /** Layout F modes for Phase 43G preparation, review, and issued view. */
 export type FarmerBillViewMode =
   "preparation" | "confirm" | "pending" | "issued" | "outcome_unknown";
@@ -55,9 +53,6 @@ export function checkFarmerBillIssuePreconditions(
   }
   if (!input.farmer) {
     return { ok: false, message: "Select a farmer before issuing." };
-  }
-  if (isTemporaryParty(input.farmer)) {
-    return { ok: false, message: TEMPORARY_FARMER_ISSUE_BLOCKED_MESSAGE };
   }
   if (input.farmer.isActive === false) {
     return { ok: false, message: INACTIVE_FARMER_ISSUE_BLOCKED_MESSAGE };

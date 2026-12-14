@@ -46,13 +46,11 @@ import {
   DuplicateFinancialEventError,
   allocateNextPaymentSequence,
   describeObligationTarget,
-  ensurePartyAccount,
   ensurePaymentSequencesForStall,
   findOriginalFarmerBillInclusion,
   findReversalEntryFor,
   getBuyerById,
   getFarmerById,
-  getPartyAccount,
   findPotentialChequeDuplicates,
   getPaymentById,
   insertPayment,
@@ -89,7 +87,7 @@ import {
 
 import { resolveBoundStall, type ExecutionContext } from "../context/execution-context.js";
 import { AppError, conflictError, notFoundError, validationError } from "../errors/app-error.js";
-import { rejectTemporaryForFinancialWrite } from "./party-identity.js";
+import { ensurePartyAccountReadyForPosting } from "./party-identity.js";
 import { postLedgerEntries } from "../ledger/post-with-injection.js";
 import {
   runIdempotentCommand,
@@ -315,7 +313,11 @@ function requirePayment(executor: DbExecutor, stallId: string, paymentId: string
   return payment;
 }
 
-type PartyIdentity = { code: string; displayName: string };
+type PartyIdentity = {
+  code: string;
+  displayName: string;
+  registrationClassification: "permanent" | "temporary";
+};
 
 function loadParty(
   executor: DbExecutor,
@@ -330,8 +332,11 @@ function loadParty(
   if (party === null) {
     throw notFoundError(partyKind === "trader" ? "Buyer was not found." : "Farmer was not found.");
   }
-  rejectTemporaryForFinancialWrite(party, partyKind === "trader" ? "Buyer" : "Farmer");
-  return { code: party.shortCode, displayName: party.displayName };
+  return {
+    code: party.shortCode,
+    displayName: party.displayName,
+    registrationClassification: party.registrationClassification,
+  };
 }
 
 function assertDirectionMatchesParty(partyKind: PaymentPartyKind, direction: PaymentDirection) {
@@ -386,19 +391,6 @@ function loadEligibleRows(
     }
     return a.targetId.localeCompare(b.targetId);
   });
-}
-
-function readPartyAccountBlocker(
-  executor: DbExecutor,
-  stallId: string,
-  partyKind: PaymentPartyKind,
-  partyId: string,
-): string | null {
-  const account = getPartyAccount(executor, stallId, partyKind, partyId);
-  if (account === null || account.openingStatus === "not_opened") {
-    return "Party account opening must be completed before recording payments.";
-  }
-  return null;
 }
 
 export function buildEligibleObligations(
@@ -595,6 +587,7 @@ function sortedAllocationMaterial(
 }
 
 type EvaluatedPayment = {
+  party: PartyIdentity;
   preview: PaymentPreviewResponse;
   businessDate: string;
   allocations: ResolvedAllocation[];
@@ -611,15 +604,6 @@ function evaluatePayment(
   const businessDate = request.businessDate ?? todayUtcCalendarDate(nowIso);
 
   const blockingErrors: string[] = [];
-  const accountBlocker = readPartyAccountBlocker(
-    executor,
-    stallId,
-    request.partyKind,
-    request.partyId,
-  );
-  if (accountBlocker !== null) {
-    blockingErrors.push(accountBlocker);
-  }
 
   const rows = loadEligibleRows(executor, stallId, request.partyKind, request.partyId);
   const resolution = resolveAllocations({
@@ -747,7 +731,7 @@ function evaluatePayment(
     warnings,
   });
 
-  return { preview, businessDate, allocations: resolution.allocations };
+  return { party, preview, businessDate, allocations: resolution.allocations };
 }
 
 /** Authoritative, side-effect-free payment preview. Never consumes a reference or posts money. */
@@ -888,13 +872,13 @@ function executePostPayment(
 
   const paymentId = deps.createId();
   const postingId = deps.createId();
-  ensurePartyAccount(tx, {
-    id: deps.createId(),
+  ensurePartyAccountReadyForPosting(tx, {
+    createId: deps.createId,
     stallId: context.stallId,
     partyKind: input.partyKind,
     partyId: input.partyId,
-    createdAt: now,
-    updatedAt: now,
+    staffId: context.actorRef,
+    now,
   });
   postLedgerEntries(tx, {
     postingId,

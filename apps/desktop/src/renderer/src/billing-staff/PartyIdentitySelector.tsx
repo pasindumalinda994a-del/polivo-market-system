@@ -281,16 +281,38 @@ export function PartyIdentitySelector({
     onCommit(result.data);
   }
 
+  async function saveAsTemporaryFromPopup() {
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const tempCode = trimmed.endsWith(".") ? trimmed : `${trimmed}.`;
+    skipCancelOnCloseRef.current = true;
+    dismissRegistration();
+    await prepareTemporary(tempCode, name);
+  }
+
+  const trimmedCode = query.trim();
+  const temporaryCandidateCode =
+    trimmedCode.length > 0 ? (trimmedCode.endsWith(".") ? trimmedCode : `${trimmedCode}.`) : "";
+  const canOfferTemporary =
+    temporaryCandidateCode.length > 1 && isTemporaryCode(temporaryCandidateCode);
+  const noun = kind === "buyer" ? "buyer" : "farmer";
+
   const registrationFields = (
     <>
-      <p className="text-sm">Short code: {query.trim()}</p>
-      <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-state-neutral-bg/70 px-2.5 py-1.5">
+        <span className="text-xs font-medium text-muted-foreground">Short code</span>
+        <span className="font-mono text-sm font-semibold text-text-primary">{trimmedCode}</span>
+      </div>
+      <div className="space-y-1.5">
         <Label htmlFor={`${labelId}-name`}>Name</Label>
         <Input
           id={`${labelId}-name`}
           ref={nameInputRef}
           value={name}
           disabled={busy}
+          placeholder={`Full name (optional — defaults to ${trimmedCode || "code"})`}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
@@ -301,14 +323,26 @@ export function PartyIdentitySelector({
         />
       </div>
       {message ? <p className="text-sm text-state-error">{message}</p> : null}
-      <div className="flex gap-2">
-        <Button type="button" disabled={busy} onClick={() => void saveInline()}>
-          Save
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" disabled={busy} onClick={() => void saveInline()}>
+            Save
+          </Button>
+          {registrationMode === "popup" && canOfferTemporary ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void saveAsTemporaryFromPopup()}
+            >
+              Use as Temporary ({temporaryCandidateCode})
+            </Button>
+          ) : null}
+        </div>
         {registrationMode === "inline" ? (
-          <span className="self-center text-sm text-muted-foreground">Temporary / Esc</span>
+          <span className="text-xs text-muted-foreground">Temporary / Esc</span>
         ) : (
-          <span className="self-center text-sm text-muted-foreground">Esc cancels</span>
+          <span className="text-xs text-muted-foreground">Enter saves · Esc cancels</span>
         )}
       </div>
     </>
@@ -389,7 +423,13 @@ export function PartyIdentitySelector({
                       <span className="truncate">— {item.displayName}</span>
                     ) : null}
                   </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
+                  <span
+                    className={`shrink-0 rounded-sm px-1.5 py-0.5 text-[11px] font-medium ${
+                      item.registrationClassification === "temporary"
+                        ? "bg-state-warning-bg text-state-warning"
+                        : "bg-state-neutral-bg text-muted-foreground"
+                    }`}
+                  >
                     {item.registrationClassification === "temporary" ? "Temporary" : "Registered"}
                   </span>
                 </button>
@@ -431,7 +471,7 @@ export function PartyIdentitySelector({
             <DialogHeader>
               <DialogTitle>Party not found</DialogTitle>
               <DialogDescription>
-                Save this short code as a registered party, or press Esc to cancel.
+                Register this {noun} permanently, or use as a temporary walk-in code.
               </DialogDescription>
             </DialogHeader>
             {registrationFields}

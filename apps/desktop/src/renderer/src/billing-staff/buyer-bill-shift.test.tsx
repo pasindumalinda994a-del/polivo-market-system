@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -11,6 +11,7 @@ afterEach(() => {
   delete (window as { polivoFarmers?: unknown }).polivoFarmers;
   delete (window as { polivoVegetables?: unknown }).polivoVegetables;
   delete (window as { polivoPackageTypes?: unknown }).polivoPackageTypes;
+  delete (window as { polivoPackageRules?: unknown }).polivoPackageRules;
   delete (window as { polivoSalesBilling?: unknown }).polivoSalesBilling;
 });
 
@@ -306,13 +307,220 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     await selectBuyer();
     expect(await screen.findByLabelText("Farmer short code")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(
-      await screen.findByText("Opened the existing working bill. Its lines were not changed."),
-    ).toBeTruthy();
+    expect(await screen.findByText("Opened the existing working bill.")).toBeTruthy();
     expect(screen.getAllByText("Tomato")).toHaveLength(2);
     expect(createDraft).toHaveBeenCalledTimes(1);
     expect(updateDraft).not.toHaveBeenCalled();
     expect(getDraft).toHaveBeenCalledWith(draftRecord.id);
+  });
+
+  it("reopens a temporary buyer's existing draft across dates on select", async () => {
+    const user = userEvent.setup();
+    const tempBuyer = {
+      ...buyer,
+      id: "buyer-gh",
+      shortCode: "gh.",
+      displayName: "gh.",
+      registrationClassification: "temporary" as const,
+      normalizedCode: "GH",
+    };
+    const tempDraft = {
+      ...draftRecord,
+      id: "sale-gh",
+      traderId: tempBuyer.id,
+      businessDate: "2026-12-07",
+      draftReference: "D-00019",
+    };
+    const tempListItem = {
+      ...listItem,
+      id: tempDraft.id,
+      traderId: tempBuyer.id,
+      traderDisplayName: tempBuyer.displayName,
+      businessDate: tempDraft.businessDate,
+      draftReference: tempDraft.draftReference,
+      lineCount: 2,
+    };
+    const listDrafts = vi.fn(async (input?: { traderId?: string; businessDate?: string }) => {
+      if (!input?.traderId) {
+        return { ok: true as const, data: { items: [], nextCursor: null } };
+      }
+      // Temporary buyers look up without businessDate (any date).
+      if (input.businessDate === undefined) {
+        return { ok: true as const, data: { items: [tempListItem], nextCursor: null } };
+      }
+      return { ok: true as const, data: { items: [], nextCursor: null } };
+    });
+    const getDraft = vi.fn(async () => ({ ok: true as const, data: tempDraft }));
+    const createDraft = vi.fn();
+    installBridges({
+      listDrafts,
+      getDraft,
+      createDraft,
+      updateDraft: vi.fn(),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    });
+    (window as { polivoBuyers?: unknown }).polivoBuyers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [tempBuyer] } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: tempBuyer })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+      get: vi.fn(async () => ({ ok: true as const, data: tempBuyer })),
+    };
+
+    renderBill();
+    await user.type(await screen.findByLabelText("Buyer short code"), "gh.");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Opened the working bill for this buyer.")).toBeTruthy();
+    expect(await screen.findByText("D-00019")).toBeTruthy();
+    expect(listDrafts).toHaveBeenCalledWith({
+      traderId: tempBuyer.id,
+      limit: 20,
+    });
+    expect(getDraft).toHaveBeenCalledWith(tempDraft.id);
+    expect(createDraft).not.toHaveBeenCalled();
+  });
+
+  it("on create conflict for a temporary buyer, reopens the draft and updates with the pending line", async () => {
+    const user = userEvent.setup();
+    const tempBuyer = {
+      ...buyer,
+      id: "buyer-gh2",
+      shortCode: "gh.",
+      displayName: "gh.",
+      registrationClassification: "temporary" as const,
+      normalizedCode: "GH",
+    };
+    const tempDraft = {
+      ...draftRecord,
+      id: "sale-gh2",
+      traderId: tempBuyer.id,
+      draftReference: "D-00019",
+      lines: [draftLines[0]!],
+    };
+    const tempListItem = {
+      ...listItem,
+      id: tempDraft.id,
+      traderId: tempBuyer.id,
+      traderDisplayName: tempBuyer.displayName,
+      draftReference: tempDraft.draftReference,
+      lineCount: 1,
+    };
+    let lookups = 0;
+    const listDrafts = vi.fn(async (input?: { traderId?: string }) => {
+      if (!input?.traderId) {
+        return { ok: true as const, data: { items: [], nextCursor: null } };
+      }
+      lookups += 1;
+      // First select: no draft yet. After create conflict: draft exists.
+      return {
+        ok: true as const,
+        data: { items: lookups === 1 ? [] : [tempListItem], nextCursor: null },
+      };
+    });
+    const getDraft = vi.fn(async () => ({ ok: true as const, data: tempDraft }));
+    const createDraft = vi.fn(async () => ({
+      ok: false as const,
+      code: "CONFLICT",
+      message: "This buyer already has an open bill for this working date.",
+      conflict: true,
+    }));
+    const updateDraft = vi.fn(async (_id: string, input: { lines: unknown[] }) => ({
+      ok: true as const,
+      data: {
+        ...tempDraft,
+        revision: tempDraft.revision + 1,
+        lines: input.lines,
+      },
+    }));
+    installBridges({
+      listDrafts,
+      getDraft,
+      createDraft,
+      updateDraft,
+      previewDraft: vi.fn(async () => ({
+        ok: false as const,
+        code: "SKIP",
+        message: "preview skipped",
+      })),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    });
+    (window as { polivoBuyers?: unknown }).polivoBuyers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [tempBuyer] } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: tempBuyer })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+      get: vi.fn(async () => ({ ok: true as const, data: tempBuyer })),
+    };
+    (window as { polivoPackageRules?: unknown }).polivoPackageRules = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        data: {
+          items: [
+            {
+              packageTypeId: packageType.id,
+              vegetableId: vegetable.id,
+              deductionWeightHundredths: 0,
+              rentPerPackageMinor: 0,
+              revision: 1,
+              isActive: true,
+            },
+          ],
+        },
+      })),
+    };
+
+    renderBill();
+    await user.type(await screen.findByLabelText("Buyer short code"), "gh.");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Farmer short code")).toBeTruthy();
+    });
+
+    await user.type(screen.getByLabelText("Farmer short code"), "SU");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByText(/Farmer:/)).toBeTruthy();
+    });
+
+    const vegInput = screen.getByLabelText("Vegetable");
+    await user.type(vegInput, "TV");
+    expect(await screen.findByRole("option", { name: /TV19/ })).toBeTruthy();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Gross kg")).toHaveFocus();
+    });
+    await user.type(screen.getByLabelText("Gross kg"), "10");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Price / kg")).toHaveFocus();
+    });
+    await user.type(screen.getByLabelText("Price / kg"), "100");
+    await user.keyboard("{Enter}");
+    await user.clear(screen.getByLabelText("Package qty"));
+    await user.type(screen.getByLabelText("Package qty"), "1");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.getByLabelText("Man rent (-)")).toHaveFocus();
+    });
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(createDraft).toHaveBeenCalled();
+      expect(updateDraft).toHaveBeenCalled();
+    });
+    expect(
+      await screen.findByText("Opened the existing working bill and saved the new line."),
+    ).toBeTruthy();
+    const updateInput = updateDraft.mock.calls[0]?.[1] as { lines: { lineId?: string }[] };
+    expect(updateInput.lines.length).toBe(2);
+    expect(getDraft).toHaveBeenCalledWith(tempDraft.id);
   });
 
   it("triggers Shift on standalone keyboard Shift tap (not Shift+key) and loads recent drafts via ArrowLeft/ArrowRight + Enter", async () => {
@@ -524,5 +732,139 @@ describe("Buyer bill Shift and one open draft per working date", () => {
       });
     });
     expect(await screen.findByText(`No buyer bills on ${workingDate}.`)).toBeTruthy();
+  });
+
+  it("renders the latest bill line at the top of both Draft and Posted Buyer Bill tables", async () => {
+    const getDraft = vi.fn(async () => ({ ok: true as const, data: draftRecord }));
+    const getTraderBill = vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        id: "tb-1",
+        stallId: "stall-1",
+        saleId: "sale-1",
+        traderId: buyer.id,
+        traderShortCode: buyer.shortCode,
+        traderDisplayName: buyer.displayName,
+        billNumber: "T-00010",
+        businessDate: workingDate,
+        status: "finalized",
+        correctionStatus: "active",
+        paymentStatus: "unpaid",
+        totalAmountMinor: 340_000,
+        packagingRentMinor: 0,
+        manRentMinor: 0,
+        totalCommissionMinor: 15_000,
+        totalFarmerReceivesMinor: 325_000,
+        finalizedAt: "2026-12-08T09:00:00.000Z",
+        lines: [
+          {
+            lineId: "posted-1",
+            lineOrder: 1,
+            farmerId: farmer.id,
+            farmerShortCode: farmer.shortCode,
+            farmerDisplayName: farmer.displayName,
+            vegetableId: "veg-1",
+            vegetableCode: "CA",
+            vegetableDisplayName: "Carrot",
+            packageTypeId: packageType.id,
+            netWeightHundredths: 1000,
+            unitPricePerKgMinor: 10_000,
+            traderPaysMinor: 100_000,
+            commissionAmountMinor: 5_000,
+            farmerReceivesBeforeDeductionsMinor: 95_000,
+          },
+          {
+            lineId: "posted-2",
+            lineOrder: 2,
+            farmerId: farmer.id,
+            farmerShortCode: farmer.shortCode,
+            farmerDisplayName: farmer.displayName,
+            vegetableId: "veg-2",
+            vegetableCode: "BE",
+            vegetableDisplayName: "Beans",
+            packageTypeId: packageType.id,
+            netWeightHundredths: 2000,
+            unitPricePerKgMinor: 12_000,
+            traderPaysMinor: 240_000,
+            commissionAmountMinor: 10_000,
+            farmerReceivesBeforeDeductionsMinor: 230_000,
+          },
+        ],
+      },
+    }));
+    installBridges({
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [listItem], nextCursor: null },
+      })),
+      getDraft,
+      getTraderBill,
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    });
+
+    // 1. Draft lines table: line-2 (gross 20 / price 120) must render above line-1 (gross 10 / price 100).
+    const { unmount } = render(
+      <BuyerBillPopup
+        context={{ ...context, draftId: draftRecord.id }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize={false}
+        canPrint={false}
+        canReceive={false}
+        canCorrect={false}
+        canCancel={false}
+        canManageParties
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const draftSection = await screen.findByRole("region", { name: "Draft lines" });
+    await waitFor(() => {
+      expect(within(draftSection).getAllByRole("row")).toHaveLength(3);
+    });
+    const draftBodyRows = within(draftSection).getAllByRole("row").slice(1);
+    expect(within(draftBodyRows[0]!).getByText("Rs.120")).toBeTruthy();
+    expect(within(draftBodyRows[1]!).getByText("Rs.100")).toBeTruthy();
+
+    unmount();
+
+    // 2. Posted Buyer Bill table: Beans (lineOrder 2) must render above Carrot (lineOrder 1).
+    render(
+      <BuyerBillPopup
+        context={{ ...context, billId: "tb-1" }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize={false}
+        canPrint={false}
+        canReceive={false}
+        canCorrect={false}
+        canCancel={false}
+        canManageParties
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    await screen.findByText("T-00010");
+    const postedBodyRows = screen.getAllByRole("row").slice(1);
+    expect(postedBodyRows).toHaveLength(2);
+    expect(within(postedBodyRows[0]!).getByText(/Beans/)).toBeTruthy();
+    expect(within(postedBodyRows[1]!).getByText(/Carrot/)).toBeTruthy();
   });
 });

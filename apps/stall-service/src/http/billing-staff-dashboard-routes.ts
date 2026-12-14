@@ -1,4 +1,7 @@
-import { billingStaffDashboardQuerySchema, billingStaffDashboardResponseSchema } from "@polivo/contracts";
+import {
+  billingStaffDashboardQuerySchema,
+  billingStaffDashboardResponseSchema,
+} from "@polivo/contracts";
 import { loadBillingStaffDashboard } from "@polivo/db-local";
 import type { FastifyInstance } from "fastify";
 
@@ -98,9 +101,13 @@ export function registerBillingStaffDashboardRoutes(
       throw binding;
     }
     const query = parseWithSchema(billingStaffDashboardQuerySchema, request.query, "query");
+    const observedAt = deps.now();
+    const businessDate =
+      query.businessDate === "today" ? observedAt.slice(0, 10) : query.businessDate;
     const record = loadBillingStaffDashboard(deps.database, {
       stallId: binding.stallId,
-      observedAt: deps.now(),
+      observedAt,
+      businessDate,
       limit: query.limit,
       buyerReceived: {
         search: query.buyerReceivedSearch,

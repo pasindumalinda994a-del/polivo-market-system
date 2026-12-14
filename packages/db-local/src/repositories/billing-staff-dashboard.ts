@@ -23,6 +23,7 @@ export type BillingStaffCardQuery = {
 export type LoadBillingStaffDashboardInput = {
   stallId: string;
   observedAt: string;
+  businessDate?: string;
   limit: number;
   buyerReceived: BillingStaffCardQuery;
   buyerRemaining: BillingStaffCardQuery;
@@ -112,6 +113,19 @@ function likePattern(search: string): string {
   return `%${search.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")}%`;
 }
 
+function appendBusinessDate(
+  where: string,
+  params: Array<string | number>,
+  businessDate: string | undefined,
+  column: string,
+): string {
+  if (businessDate === undefined) {
+    return where;
+  }
+  params.push(businessDate);
+  return `${where} AND ${column} = ?`;
+}
+
 function appendSearch(
   where: string,
   params: Array<string | number>,
@@ -164,6 +178,7 @@ function listIds(
 function buyerBillSql(
   paymentPredicate: string,
   search: string | undefined,
+  businessDate: string | undefined,
 ): { sql: string; params: Array<string | number> } {
   const params: Array<string | number> = [];
   let where = `
@@ -176,6 +191,7 @@ function buyerBillSql(
       AND tb.total_amount_minor IS NOT NULL
       AND ${paymentPredicate}
   `;
+  where = appendBusinessDate(where, params, businessDate, "tb.business_date");
   where = appendSearch(where, params, search, [
     "COALESCE(tb.trader_short_code, t.short_code)",
     "tb.bill_number",
@@ -187,6 +203,7 @@ function buyerBillSql(
 function farmerBillSql(
   paymentPredicate: string,
   search: string | undefined,
+  businessDate: string | undefined,
 ): { sql: string; params: Array<string | number> } {
   const params: Array<string | number> = [];
   let where = `
@@ -196,6 +213,7 @@ function farmerBillSql(
       AND fb.status = 'finalized'
       AND ${paymentPredicate}
   `;
+  where = appendBusinessDate(where, params, businessDate, "fb.business_date");
   where = appendSearch(where, params, search, ["fb.farmer_short_code", "fb.bill_number"]);
   where += ` ORDER BY fb.finalized_at DESC, fb.id DESC`;
   return { sql: where, params };
@@ -258,11 +276,12 @@ function loadPaidCard(
   limit: number,
   kind: "buyer" | "farmer",
   paymentPredicate: string,
+  businessDate: string | undefined,
 ): BillingStaffCardPage<BillingStaffPaidRowRecord> {
   const built =
     kind === "buyer"
-      ? buyerBillSql(paymentPredicate, query.search)
-      : farmerBillSql(paymentPredicate, query.search);
+      ? buyerBillSql(paymentPredicate, query.search, businessDate)
+      : farmerBillSql(paymentPredicate, query.search, businessDate);
   const ids = listIds(executor, built.sql, [stallId, ...built.params], limit, query.offset);
   const items: BillingStaffPaidRowRecord[] = [];
   for (const id of ids.slice(0, limit)) {
@@ -286,11 +305,12 @@ function loadRemainingCard(
   query: BillingStaffCardQuery,
   limit: number,
   kind: "buyer" | "farmer",
+  businessDate: string | undefined,
 ): BillingStaffCardPage<BillingStaffRemainingRowRecord> {
   const built =
     kind === "buyer"
-      ? buyerBillSql(`tb.payment_status = 'partially_paid'`, query.search)
-      : farmerBillSql(`fb.payment_status = 'partially_paid'`, query.search);
+      ? buyerBillSql(`tb.payment_status = 'partially_paid'`, query.search, businessDate)
+      : farmerBillSql(`fb.payment_status = 'partially_paid'`, query.search, businessDate);
   const ids = listIds(executor, built.sql, [stallId, ...built.params], limit, query.offset);
   const items: BillingStaffRemainingRowRecord[] = [];
   for (const id of ids.slice(0, limit)) {
@@ -325,9 +345,11 @@ function loadBuyerOpen(
   stallId: string,
   query: BillingStaffCardQuery,
   limit: number,
+  businessDate: string | undefined,
 ): BillingStaffCardPage<BillingStaffOpenRowRecord> {
   const params: Array<string | number> = [stallId];
   let draftWhere = `s.stall_id = ? AND s.status = 'draft'`;
+  draftWhere = appendBusinessDate(draftWhere, params, businessDate, "s.business_date");
   draftWhere = appendSearch(draftWhere, params, query.search, [
     "COALESCE(s.trader_short_code, t.short_code)",
     "s.id",
@@ -340,6 +362,7 @@ function loadBuyerOpen(
     AND tb.payment_status = 'unpaid'
     AND tb.total_amount_minor IS NOT NULL
   `;
+  unpaidWhere = appendBusinessDate(unpaidWhere, params, businessDate, "tb.business_date");
   unpaidWhere = appendSearch(unpaidWhere, params, query.search, [
     "COALESCE(tb.trader_short_code, bt.short_code)",
     "tb.bill_number",
@@ -377,9 +400,11 @@ function loadFarmerOpen(
   stallId: string,
   query: BillingStaffCardQuery,
   limit: number,
+  businessDate: string | undefined,
 ): BillingStaffCardPage<BillingStaffOpenRowRecord> {
   const params: Array<string | number> = [stallId];
   let unpaidWhere = `fb.stall_id = ? AND fb.status = 'finalized' AND fb.payment_status = 'unpaid'`;
+  unpaidWhere = appendBusinessDate(unpaidWhere, params, businessDate, "fb.business_date");
   unpaidWhere = appendSearch(unpaidWhere, params, query.search, [
     "fb.farmer_short_code",
     "fb.bill_number",
@@ -391,6 +416,7 @@ function loadFarmerOpen(
     AND sl.farmer_id IS NOT NULL
     AND fbl.sale_line_id IS NULL
   `;
+  unissuedWhere = appendBusinessDate(unissuedWhere, params, businessDate, "s.business_date");
   unissuedWhere = appendSearch(unissuedWhere, params, query.search, [
     "COALESCE(sl.farmer_short_code, f.short_code)",
     "COALESCE(tb.bill_number, '')",
@@ -546,7 +572,15 @@ function loadRecentLines(
   stallId: string,
   limit: number,
   offset: number,
+  businessDate: string | undefined,
 ): BillingStaffCardPage<BillingStaffRecentLineRecord> {
+  const params: Array<string | number> = [stallId];
+  let where = `
+    sl.stall_id = ?
+    AND s.status = 'finalized'
+    AND s.correction_status = 'active'
+  `;
+  where = appendBusinessDate(where, params, businessDate, "s.business_date");
   const rows = executor.db
     .prepare(
       `SELECT sl.id AS sale_line_id, sl.sale_id AS sale_id, tb.id AS bill_id, tb.bill_number AS bill_number,
@@ -573,13 +607,11 @@ function loadRecentLines(
        LEFT JOIN farmers f ON f.id = sl.farmer_id AND f.stall_id = sl.stall_id
        LEFT JOIN trader_bills tb
          ON tb.sale_id = s.id AND tb.stall_id = s.stall_id AND tb.status = 'finalized'
-       WHERE sl.stall_id = ?
-         AND s.status = 'finalized'
-         AND s.correction_status = 'active'
-       ORDER BY COALESCE(s.finalized_at, s.updated_at) DESC, sl.line_order ASC, sl.id ASC
+       WHERE ${where}
+       ORDER BY COALESCE(s.finalized_at, s.updated_at) DESC, sl.line_order DESC, sl.id DESC
        LIMIT ? OFFSET ?`,
     )
-    .all(stallId, limit + 1, offset) as Array<Record<string, unknown>>;
+    .all(...params, limit + 1, offset) as Array<Record<string, unknown>>;
   const page = rows.slice(0, limit);
   return {
     items: page.map((row) => ({
@@ -611,20 +643,34 @@ function readDashboard(
 ): BillingStaffDashboardRecord {
   const stallId = input.stallId;
   const limit = input.limit;
+  const businessDate = input.businessDate;
+  const buyerCountParams: Array<string | number> = [stallId];
+  const buyerCountWhere = appendBusinessDate(
+    `stall_id = ? AND status = 'finalized' AND correction_status = 'active'`,
+    buyerCountParams,
+    businessDate,
+    "business_date",
+  );
+  const farmerCountParams: Array<string | number> = [stallId];
+  const farmerCountWhere = appendBusinessDate(
+    `stall_id = ? AND status = 'finalized'`,
+    farmerCountParams,
+    businessDate,
+    "business_date",
+  );
   return {
     stallId,
     observedAt: input.observedAt,
     workingDate: input.observedAt.slice(0, 10),
     distinctBuyerBillCount: countRows(
       executor,
-      `SELECT COUNT(*) AS count FROM trader_bills
-       WHERE stall_id = ? AND status = 'finalized' AND correction_status = 'active'`,
-      [stallId],
+      `SELECT COUNT(*) AS count FROM trader_bills WHERE ${buyerCountWhere}`,
+      buyerCountParams,
     ),
     distinctFarmerBillCount: countRows(
       executor,
-      `SELECT COUNT(*) AS count FROM farmer_bills WHERE stall_id = ? AND status = 'finalized'`,
-      [stallId],
+      `SELECT COUNT(*) AS count FROM farmer_bills WHERE ${farmerCountWhere}`,
+      farmerCountParams,
     ),
     buyerReceived: loadPaidCard(
       executor,
@@ -633,9 +679,17 @@ function readDashboard(
       limit,
       "buyer",
       `tb.payment_status IN ('fully_paid', 'partially_paid')`,
+      businessDate,
     ),
-    buyerRemaining: loadRemainingCard(executor, stallId, input.buyerRemaining, limit, "buyer"),
-    buyerOpen: loadBuyerOpen(executor, stallId, input.buyerOpen, limit),
+    buyerRemaining: loadRemainingCard(
+      executor,
+      stallId,
+      input.buyerRemaining,
+      limit,
+      "buyer",
+      businessDate,
+    ),
+    buyerOpen: loadBuyerOpen(executor, stallId, input.buyerOpen, limit, businessDate),
     farmerPaid: loadPaidCard(
       executor,
       stallId,
@@ -643,10 +697,18 @@ function readDashboard(
       limit,
       "farmer",
       `fb.payment_status IN ('fully_paid', 'partially_paid')`,
+      businessDate,
     ),
-    farmerRemaining: loadRemainingCard(executor, stallId, input.farmerRemaining, limit, "farmer"),
-    farmerOpen: loadFarmerOpen(executor, stallId, input.farmerOpen, limit),
-    recentLines: loadRecentLines(executor, stallId, limit, input.recentOffset),
+    farmerRemaining: loadRemainingCard(
+      executor,
+      stallId,
+      input.farmerRemaining,
+      limit,
+      "farmer",
+      businessDate,
+    ),
+    farmerOpen: loadFarmerOpen(executor, stallId, input.farmerOpen, limit, businessDate),
+    recentLines: loadRecentLines(executor, stallId, limit, input.recentOffset, businessDate),
   };
 }
 

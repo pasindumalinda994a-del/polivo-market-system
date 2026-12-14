@@ -21,6 +21,7 @@ const optionalSearchSchema = z
 
 export const billingStaffDashboardQuerySchema = z.strictObject({
   limit: paginationLimitQuerySchema.default(PAGINATION_DEFAULT_LIMIT),
+  businessDate: z.union([calendarDateSchema, z.literal("today")]).optional(),
   buyerReceivedSearch: optionalSearchSchema,
   buyerReceivedCursor: paginationCursorSchema.optional(),
   buyerRemainingSearch: optionalSearchSchema,

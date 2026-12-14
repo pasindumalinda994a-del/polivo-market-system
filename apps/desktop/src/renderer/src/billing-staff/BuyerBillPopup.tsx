@@ -61,6 +61,7 @@ import {
   formatWeightMajor,
   isAllowedDecimalInput,
   isAllowedWholeNumberInput,
+  mergeReopenedDraftLines,
   missingPackagingRuleMessage,
   packagingRulesLoadFailedMessage,
   pickOpenWorkingDraft,
@@ -699,7 +700,7 @@ export function BuyerBillPopup({
     }
   }, [focusTarget]);
 
-  async function applyLoadedDraft(draft: SaleDraftRecordDto): Promise<void> {
+  async function applyLoadedDraft(draft: SaleDraftRecordDto): Promise<BuyerBillAcceptedLine[]> {
     setSaleId(draft.id);
     setDraftReferenceValue(draft.draftReference);
     setRevision(draft.revision);
@@ -784,6 +785,7 @@ export function BuyerBillPopup({
       setFarmerSeedQuery("");
       setFocusTarget("farmer");
     }
+    return accepted;
   }
 
   const loadHistory = useCallback(async (traderId: string, dateFilter?: string): Promise<void> => {
@@ -846,13 +848,25 @@ export function BuyerBillPopup({
     setEntryDirty(true);
   }
 
-  async function ensureDraft(): Promise<{ saleId: string; revision: number } | null> {
+  type EnsureDraftResult = {
+    saleId: string;
+    revision: number;
+    businessDate: string;
+    /** Present when create conflicted and the existing draft was reopened. */
+    reopenedBaseLines?: BuyerBillAcceptedLine[];
+  };
+
+  async function ensureDraft(): Promise<EnsureDraftResult | null> {
     if (!buyer) {
       setError("Select a buyer before saving.");
       return null;
     }
     if (saleId && revision !== null) {
-      return { saleId, revision };
+      if (!businessDate) {
+        setError("Working date is required before saving.");
+        return null;
+      }
+      return { saleId, revision, businessDate };
     }
     if (!canCreate || !window.polivoSalesBilling) {
       setError("Missing bills.create capability or sales bridge.");
@@ -871,12 +885,19 @@ export function BuyerBillPopup({
     setBusy(false);
     if (!result.ok) {
       if (result.conflict && buyer) {
-        const lookup = await lookupWorkingDraft(buyer.id, createDate ?? null);
-        if (lookup === "opened") {
-          setInfo("Opened the existing working bill. Its lines were not changed.");
+        const lookup = await lookupWorkingDraft(buyer.id, createDate ?? null, {
+          anyDate: buyer.registrationClassification === "temporary",
+        });
+        if (lookup.status === "opened") {
+          setInfo("Opened the existing working bill.");
           setError(null);
           setConflict(null);
-          return null;
+          return {
+            saleId: lookup.saleId,
+            revision: lookup.revision,
+            businessDate: lookup.businessDate,
+            reopenedBaseLines: lookup.lines,
+          };
         }
       }
       setError(result.message);
@@ -889,12 +910,12 @@ export function BuyerBillPopup({
     setBusinessDate(draft.businessDate);
     setDirty(false);
     onDraftMutated();
-    return { saleId: draft.id, revision: draft.revision };
+    return { saleId: draft.id, revision: draft.revision, businessDate: draft.businessDate };
   }
 
   async function persistLines(
     nextLines: BuyerBillAcceptedLine[],
-  ): Promise<SaleDraftRecordDto | null> {
+  ): Promise<{ draft: SaleDraftRecordDto; lines: BuyerBillAcceptedLine[]; reopened: boolean } | null> {
     if (!canEditDraft && !(saleId === null && canCreate)) {
       setError("Missing bills.edit_draft capability.");
       return null;
@@ -914,7 +935,10 @@ export function BuyerBillPopup({
       setError("Missing bills.edit_draft capability to save lines.");
       return null;
     }
-    const date = businessDate;
+    const linesToSave = ensured.reopenedBaseLines
+      ? mergeReopenedDraftLines(ensured.reopenedBaseLines, nextLines)
+      : nextLines;
+    const date = ensured.businessDate;
     if (!date) {
       setError("Working date is required before saving.");
       return null;
@@ -927,7 +951,7 @@ export function BuyerBillPopup({
         expectedRevision: ensured.revision,
         traderId: buyer!.id,
         businessDate: date,
-        lines: toSaleDraftLines(nextLines),
+        lines: toSaleDraftLines(linesToSave),
       },
       newClientId("update"),
     );
@@ -948,10 +972,16 @@ export function BuyerBillPopup({
     setDraftReferenceValue(draft.draftReference);
     setRevision(draft.revision);
     setBusinessDate(draft.businessDate);
+    setLines(linesToSave);
     setDirty(false);
-    setInfo("Draft saved. No financial posting occurred.");
+    const reopened = ensured.reopenedBaseLines !== undefined;
+    setInfo(
+      reopened
+        ? "Opened the existing working bill and saved the new line."
+        : "Draft saved. No financial posting occurred.",
+    );
     onDraftMutated();
-    return draft;
+    return { draft, lines: linesToSave, reopened };
   }
 
   async function saveDraft(options: { dropEntry?: boolean } = {}): Promise<boolean> {
@@ -1156,7 +1186,7 @@ export function BuyerBillPopup({
       if (!saved) {
         return;
       }
-      setLines(nextLines);
+      setLines(saved.lines);
       setRecall({
         vegetableId: built.line.vegetableId,
         vegetableShortCode: built.line.vegetableShortCode,
@@ -1171,10 +1201,14 @@ export function BuyerBillPopup({
       });
       clearLineEntry(false);
       setSelectedLineId(built.line.lineId);
-      setInfo("Line accepted. Draft saved.");
+      setInfo(
+        saved.reopened
+          ? "Opened the existing working bill and saved the new line."
+          : "Line accepted. Draft saved.",
+      );
       prepareNextLineFarmerEntry();
       setError(null);
-      void refreshAdrPreview(saved.id);
+      void refreshAdrPreview(saved.draft.id);
     } finally {
       enterGuard.current.end();
     }
@@ -1504,7 +1538,7 @@ export function BuyerBillPopup({
     if (!saved) {
       return;
     }
-    setLines(nextLines);
+    setLines(saved.lines);
     if (editingLineId === lineId) {
       clearLineEntry(false);
     }
@@ -1512,7 +1546,7 @@ export function BuyerBillPopup({
       setSelectedLineId(null);
     }
     setInfo("Line removed. Draft saved.");
-    void refreshAdrPreview(saved.id);
+    void refreshAdrPreview(saved.draft.id);
   }
 
   function requestDeleteLine(line: BuyerBillAcceptedLine): void {
@@ -1647,36 +1681,58 @@ export function BuyerBillPopup({
     }, 0);
   }
 
-  type WorkingDraftLookup = "opened" | "none" | "unavailable";
+  type WorkingDraftLookup =
+    | {
+        status: "opened";
+        saleId: string;
+        revision: number;
+        businessDate: string;
+        lines: BuyerBillAcceptedLine[];
+      }
+    | { status: "none" }
+    | { status: "unavailable" };
 
   async function lookupWorkingDraft(
     traderId: string,
     date: string | null,
+    options: { anyDate?: boolean } = {},
   ): Promise<WorkingDraftLookup> {
-    if (!date || !window.polivoSalesBilling?.listDrafts || !window.polivoSalesBilling.getDraft) {
-      return "none";
+    const anyDate = options.anyDate === true;
+    if (
+      (!anyDate && !date) ||
+      !window.polivoSalesBilling?.listDrafts ||
+      !window.polivoSalesBilling.getDraft
+    ) {
+      return { status: "none" };
     }
     const listed = await window.polivoSalesBilling.listDrafts({
       traderId,
-      businessDate: date,
+      ...(anyDate || !date ? {} : { businessDate: date }),
       limit: 20,
     });
     if (!listed.ok) {
       setError(listed.message);
-      return "unavailable";
+      return { status: "unavailable" };
     }
     const data = listed.data as { items?: OpenWorkingDraftCandidate[] };
-    const picked = pickOpenWorkingDraft(data.items ?? [], date);
+    const picked = pickOpenWorkingDraft(data.items ?? [], anyDate ? null : date);
     if (!picked) {
-      return "none";
+      return { status: "none" };
     }
     const loaded = await window.polivoSalesBilling.getDraft(picked.id);
     if (!loaded.ok) {
       setError(loaded.message);
-      return "unavailable";
+      return { status: "unavailable" };
     }
-    await applyLoadedDraft(loaded.data as SaleDraftRecordDto);
-    return "opened";
+    const draft = loaded.data as SaleDraftRecordDto;
+    const lines = await applyLoadedDraft(draft);
+    return {
+      status: "opened",
+      saleId: draft.id,
+      revision: draft.revision,
+      businessDate: draft.businessDate,
+      lines,
+    };
   }
 
   function resetToBuyerSelect(): void {
@@ -1981,16 +2037,17 @@ export function BuyerBillPopup({
 
   async function commitBuyer(party: PartyRecord): Promise<void> {
     const lookupDate = activeDateFilter || context.workingDate;
-    if (lookupDate && window.polivoSalesBilling) {
+    const anyDate = party.registrationClassification === "temporary";
+    if ((lookupDate || anyDate) && window.polivoSalesBilling) {
       setBusy(true);
-      const lookup = await lookupWorkingDraft(party.id, lookupDate);
+      const lookup = await lookupWorkingDraft(party.id, lookupDate, { anyDate });
       setBusy(false);
-      if (lookup === "opened") {
+      if (lookup.status === "opened") {
         setInfo("Opened the working bill for this buyer.");
         setError(null);
         return;
       }
-      if (lookup === "unavailable") {
+      if (lookup.status === "unavailable") {
         return;
       }
     }
@@ -1998,7 +2055,7 @@ export function BuyerBillPopup({
     setBuyer(party);
     setDirty(true);
     setError(null);
-    if (isFilteringOtherDate && context.workingDate) {
+    if (isFilteringOtherDate && context.workingDate && !anyDate) {
       setInfo(
         `No open draft for ${party.displayName} on ${activeDateFilter}. Started a new bill on Today (${context.workingDate}).`,
       );
@@ -2361,7 +2418,7 @@ export function BuyerBillPopup({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {postedBill.lines.map((line) => (
+              {[...postedBill.lines].reverse().map((line) => (
                 <TableRow key={line.lineId}>
                   <TableCell>
                     <span className="font-mono text-xs font-medium">{line.farmerShortCode}</span> —{" "}
@@ -3764,7 +3821,7 @@ export function BuyerBillPopup({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {lines.map((line) => {
+                  {[...lines].reverse().map((line) => {
                     const editColumn = (target: FocusTarget) => {
                       setSelectedLineId(line.lineId);
                       if (!mutationsBlocked) {

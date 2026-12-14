@@ -616,3 +616,105 @@ export function suggestBuyers(
     ) as Record<string, unknown>[];
   return rows.map((row) => mapBuyerRow(row));
 }
+
+export type UnsettledTemporaryPartyActivity = {
+  kind: "open_draft" | "unsettled_trader_bill" | "unsettled_farmer_bill";
+  recordId: string;
+  reference: string;
+  paymentStatus?: string;
+};
+
+/**
+ * Checks whether a temporary buyer still has an open draft or an unpaid/partially-paid
+ * active finalized buyer bill. While unsettled, the temporary code is held for that bill
+ * and cannot be reused for another new bill.
+ */
+export function findUnsettledTemporaryBuyerActivity(
+  executor: DbExecutor,
+  input: { stallId: string; traderId: string; excludeSaleId?: string },
+): UnsettledTemporaryPartyActivity | null {
+  const draftRow = executor.db
+    .prepare(
+      `SELECT id, draft_reference
+       FROM sales
+       WHERE stall_id = ?
+         AND trader_id = ?
+         AND status = 'draft'
+         AND (? IS NULL OR id <> ?)
+       ORDER BY updated_at DESC, id ASC
+       LIMIT 1`,
+    )
+    .get(
+      input.stallId,
+      input.traderId,
+      input.excludeSaleId ?? null,
+      input.excludeSaleId ?? null,
+    ) as { id: string; draft_reference: string | null } | undefined;
+  if (draftRow !== undefined) {
+    return {
+      kind: "open_draft",
+      recordId: draftRow.id,
+      reference: draftRow.draft_reference ?? draftRow.id,
+    };
+  }
+
+  const billRow = executor.db
+    .prepare(
+      `SELECT id, bill_number, payment_status
+       FROM trader_bills
+       WHERE stall_id = ?
+         AND trader_id = ?
+         AND status = 'finalized'
+         AND correction_status = 'active'
+         AND payment_status IN ('unpaid', 'partially_paid')
+       ORDER BY finalized_at DESC, id ASC
+       LIMIT 1`,
+    )
+    .get(input.stallId, input.traderId) as
+    | { id: string; bill_number: string; payment_status: string }
+    | undefined;
+  if (billRow !== undefined) {
+    return {
+      kind: "unsettled_trader_bill",
+      recordId: billRow.id,
+      reference: billRow.bill_number,
+      paymentStatus: billRow.payment_status,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Checks whether a temporary farmer still has an unpaid/partially-paid issued farmer bill.
+ * While unsettled, the temporary code is held until paid ("Paid to farmers") before reuse.
+ */
+export function findUnsettledTemporaryFarmerActivity(
+  executor: DbExecutor,
+  input: { stallId: string; farmerId: string },
+): UnsettledTemporaryPartyActivity | null {
+  const billRow = executor.db
+    .prepare(
+      `SELECT id, bill_number, payment_status
+       FROM farmer_bills
+       WHERE stall_id = ?
+         AND farmer_id = ?
+         AND status = 'finalized'
+         AND payment_status IN ('unpaid', 'partially_paid')
+       ORDER BY finalized_at DESC, id ASC
+       LIMIT 1`,
+    )
+    .get(input.stallId, input.farmerId) as
+    | { id: string; bill_number: string; payment_status: string }
+    | undefined;
+  if (billRow !== undefined) {
+    return {
+      kind: "unsettled_farmer_bill",
+      recordId: billRow.id,
+      reference: billRow.bill_number,
+      paymentStatus: billRow.payment_status,
+    };
+  }
+
+  return null;
+}
