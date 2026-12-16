@@ -62,6 +62,7 @@ import { ReferenceCombobox, type ReferenceOption } from "../billing/ReferenceCom
 import { PrintActions } from "../printing/PrintActions";
 import { isTemporaryParty, stepIsoDate } from "./buyer-bill-draft";
 import { BillToBillAllocation } from "./BillToBillAllocation";
+import { FarmerDraftLineEdit, type DraftLineFocusTarget } from "./FarmerDraftLineEdit";
 import {
   findObligationForBill,
   MISSING_PAY_CAPABILITY_MESSAGE,
@@ -74,6 +75,9 @@ import {
   issuedBillRemainingPayableMinor,
   issuedBillSettledMinor,
   netPriceAfterCommissionPerKgMinor,
+  postCurrentFarmerBillCashPayout,
+  postFarmerCashAdvance,
+  resolveAmountPaidToday,
   selectUnbilledLineIds,
   selectedRowsFromIds,
   settlementLabelFromPaymentStatus,
@@ -94,6 +98,7 @@ export type FarmerBillPopupProps = {
   hostAvailable: boolean;
   signedIn: boolean;
   canRead: boolean;
+  canEditDraft: boolean;
   canIssue: boolean;
   canPrint: boolean;
   canPay: boolean;
@@ -119,6 +124,8 @@ export type FarmerBillPopupProps = {
   onRegisterEntryFocus?: (handler: (() => void) | null) => void;
   /** After Shift with a selected farmer: hand focus to the right Farmer Unpaid list. */
   onShiftToSideList?: () => void;
+  /** Esc while Edit line is open returns to preparation instead of closing the tab. */
+  onRegisterEscapeEntry?: (handler: (() => boolean) | null) => void;
 };
 
 type DateFilterMode = "date" | "all";
@@ -206,6 +213,7 @@ export function FarmerBillPopup({
   hostAvailable,
   signedIn,
   canRead,
+  canEditDraft,
   canIssue,
   canPrint,
   canPay,
@@ -220,6 +228,7 @@ export function FarmerBillPopup({
   onBillTabMetaChange,
   onRegisterEntryFocus,
   onShiftToSideList,
+  onRegisterEscapeEntry,
 }: FarmerBillPopupProps) {
   const baseId = useId();
   const billRootRef = useRef<HTMLDivElement | null>(null);
@@ -253,6 +262,8 @@ export function FarmerBillPopup({
   const [availableAdvanceMinor, setAvailableAdvanceMinor] = useState(0);
   const [verifiedWithFarmer, setVerifiedWithFarmer] = useState(false);
   const [reviewSourceOpen, setReviewSourceOpen] = useState(false);
+  const [editingSource, setEditingSource] = useState<FarmerSaleLineRowDto | null>(null);
+  const [editingFocus, setEditingFocus] = useState<DraftLineFocusTarget>("gross");
   const [focusIndex, setFocusIndex] = useState(0);
   const [dirty, setDirty] = useState(false);
 
@@ -262,6 +273,7 @@ export function FarmerBillPopup({
   const [dateIssuedBillsLoading, setDateIssuedBillsLoading] = useState(false);
   const [farmerHistory, setFarmerHistory] = useState<FarmerBillListItemDto[]>([]);
   const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
+  const [amountPaidText, setAmountPaidText] = useState("");
 
   const workingDate = context.workingDate;
   const [dateFilterMode, setDateFilterMode] = useState<DateFilterMode>(
@@ -308,11 +320,14 @@ export function FarmerBillPopup({
   const mutationsBlocked = !preparationAllowed || viewMode !== "preparation";
 
   // Keep Open bills tab title aligned with the selected farmer / issued bill.
+  // Do not publish a null farmer before load: that patch clears the partyId
+  // that opened an unissued row and cancels the farmer fetch.
   useEffect(() => {
+    if (!farmer && !issuedBill) {
+      return;
+    }
     const code =
-      farmer && farmer.shortCode.trim()
-        ? farmer.shortCode
-        : issuedBill?.farmerShortCode ?? null;
+      farmer && farmer.shortCode.trim() ? farmer.shortCode : (issuedBill?.farmerShortCode ?? null);
     onBillTabMetaChangeRef.current?.({
       partyId: farmer?.id ?? issuedBill?.farmerId ?? null,
       partyShortCode: code,
@@ -419,20 +434,80 @@ export function FarmerBillPopup({
     onDraftMutated();
   }
 
-  function finishPreparationAdvance(payment: PaymentRecordDto) {
-    setSettlementMode(null);
-    setInfo(`Advance ${payment.referenceNumber} recorded.`);
+  async function payIssuedBillNow(): Promise<void> {
+    if (!issuedBill || !canPay || busy || !window.polivoPayments) {
+      return;
+    }
+    const due =
+      obligationRemainingMinor !== null
+        ? obligationRemainingMinor
+        : issuedBillRemainingPayableMinor(issuedBill);
+    if (due === null || due <= 0) {
+      return;
+    }
+    const amount = resolveAmountPaidToday(amountPaidText, due);
+    if (!amount.ok || amount.paidNowMinor <= 0) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const payout = await postCurrentFarmerBillCashPayout({
+      partyId: issuedBill.farmerId,
+      billId: issuedBill.id,
+      amountMinor: amount.paidNowMinor,
+      businessDate: issuedBill.businessDate,
+      idempotencyKey: newClientId("payout"),
+    });
+    if (!payout.ok) {
+      setBusy(false);
+      setError(payout.message);
+      return;
+    }
+    let bill = issuedBill;
+    if (window.polivoFarmerBilling) {
+      const refreshed = await window.polivoFarmerBilling.getBill(issuedBill.id);
+      if (refreshed.ok) {
+        bill = refreshed.data as FarmerBillRecordDto;
+        setIssuedBill(bill);
+        await refreshFarmerSettlementReads(bill);
+      }
+    }
+    setAmountPaidText("");
+    setBusy(false);
+    setInfo(
+      bill.paymentStatus === "fully_paid"
+        ? `Payment recorded. ${bill.billNumber} is on Paid.`
+        : `Payment recorded. ${bill.billNumber} stays on Unpaid.`,
+    );
     onDraftMutated();
   }
 
   useEffect(() => {
+    if (editingSource || settlementMode !== null) {
+      return;
+    }
     onUnsavedChange(dirty && viewMode === "preparation" && selectedIds.size > 0);
-  }, [dirty, onUnsavedChange, selectedIds.size, viewMode]);
+  }, [dirty, editingSource, onUnsavedChange, selectedIds.size, settlementMode, viewMode]);
 
   useEffect(() => {
     onRegisterSaveClose(null);
     return () => onRegisterSaveClose(null);
   }, [onRegisterSaveClose]);
+
+  useEffect(() => {
+    if (!onRegisterEscapeEntry) {
+      return;
+    }
+    if (!editingSource) {
+      onRegisterEscapeEntry(null);
+      return () => onRegisterEscapeEntry(null);
+    }
+    onRegisterEscapeEntry(() => {
+      setEditingSource(null);
+      return true;
+    });
+    return () => onRegisterEscapeEntry(null);
+  }, [editingSource, onRegisterEscapeEntry]);
 
   useEffect(() => {
     focusRowRef.current = focusIndex;
@@ -646,7 +721,8 @@ export function FarmerBillPopup({
       billsFinderOpen ||
       reviewSourceOpen ||
       returnsOpen ||
-      settlementMode !== null
+      settlementMode !== null ||
+      editingSource !== null
     ) {
       bareShiftPendingRef.current = false;
       return;
@@ -709,6 +785,7 @@ export function FarmerBillPopup({
     reviewSourceOpen,
     returnsOpen,
     settlementMode,
+    editingSource,
     farmer,
     mutationsBlocked,
     onShiftToSideList,
@@ -890,22 +967,54 @@ export function FarmerBillPopup({
       return;
     }
     const nextPreview = result.data as FarmerBillPreviewResponse;
+    const summary = buildFarmerBillConfirmSummary(nextPreview);
     setPreview(nextPreview);
-    setConfirmSummary(buildFarmerBillConfirmSummary(nextPreview));
-    setViewMode("confirm");
-    setInfo(null);
-  }
-
-  async function confirmIssue() {
-    if (!farmer || !preview || !window.polivoFarmerBilling || !canIssue || issuingRef.current) {
+    setConfirmSummary(summary);
+    const amount = resolveAmountPaidToday(
+      canPay ? amountPaidText : "",
+      summary.totalFarmerReceivesMinor,
+    );
+    if (!amount.ok) {
+      setError(amount.message);
       return;
     }
+    if (!nextPreview.selectionFingerprint) {
+      setError("Authoritative preview is not ready to issue.");
+      return;
+    }
+    await confirmIssue(nextPreview, amount.paidNowMinor);
+  }
+
+  async function confirmIssue(
+    previewOverride?: FarmerBillPreviewResponse,
+    paidNowOverride?: number,
+  ) {
+    const activePreview = previewOverride ?? preview;
+    if (
+      !farmer ||
+      !activePreview ||
+      !window.polivoFarmerBilling ||
+      !canIssue ||
+      issuingRef.current
+    ) {
+      return;
+    }
+    const amount = resolveAmountPaidToday(
+      canPay ? amountPaidText : "",
+      activePreview.totalFarmerReceivesMinor,
+    );
+    if (paidNowOverride === undefined && !amount.ok) {
+      setError(amount.message);
+      setViewMode("preparation");
+      return;
+    }
+    const paidNowMinor = paidNowOverride ?? (amount.ok ? amount.paidNowMinor : 0);
     const gate = checkFarmerBillIssuePreconditions({
       canIssue,
       hostAvailable,
       signedIn,
       farmer,
-      selectedLineIds: preview.lines.map((line) => line.saleLineId),
+      selectedLineIds: activePreview.lines.map((line) => line.saleLineId),
       busy: false,
     });
     if (!gate.ok) {
@@ -922,9 +1031,9 @@ export function FarmerBillPopup({
     issueKeyRef.current = key;
     const payload = {
       farmerId: farmer.id,
-      sourceLineIds: preview.lines.map((line) => line.saleLineId),
-      expectedSelectionFingerprint: preview.selectionFingerprint,
-      businessDate: preview.businessDate,
+      sourceLineIds: activePreview.lines.map((line) => line.saleLineId),
+      expectedSelectionFingerprint: activePreview.selectionFingerprint,
+      businessDate: activePreview.businessDate,
     };
     await window.polivoFarmerBilling.setIssueRecovery({
       farmerId: payload.farmerId,
@@ -967,16 +1076,63 @@ export function FarmerBillPopup({
     const issued = result.data as IssueFarmerBillResponse;
     await window.polivoFarmerBilling.clearIssueRecovery();
     issueKeyRef.current = null;
-    setIssuedBill(issued.bill);
+    let bill = issued.bill;
+    const paysBillInFull =
+      paidNowMinor > 0 && paidNowMinor === activePreview.totalFarmerReceivesMinor;
+    if (paidNowMinor > 0) {
+      const payout = paysBillInFull
+        ? await postCurrentFarmerBillCashPayout({
+            partyId: farmer.id,
+            billId: bill.id,
+            amountMinor: paidNowMinor,
+            businessDate: activePreview.businessDate,
+            idempotencyKey: newClientId("payout"),
+          })
+        : await postFarmerCashAdvance({
+            partyId: farmer.id,
+            amountMinor: paidNowMinor,
+            businessDate: activePreview.businessDate,
+            idempotencyKey: newClientId("advance"),
+          });
+      if (!payout.ok) {
+        setIssuedBill(bill);
+        setViewMode("issued");
+        setSelectedIds(new Set());
+        setPreview(null);
+        setConfirmSummary(null);
+        setDirty(false);
+        setAmountPaidText("");
+        setError(`${payout.message} The bill is issued. Use Pay farmer on this bill.`);
+        onDraftMutated();
+        void refreshFarmerSettlementReads(bill);
+        return;
+      }
+      if (paysBillInFull) {
+        const refreshed = await window.polivoFarmerBilling.getBill(bill.id);
+        if (refreshed.ok) {
+          bill = refreshed.data as FarmerBillRecordDto;
+        }
+      }
+    }
+    setIssuedBill(bill);
     setViewMode("issued");
-    setInfo(`Issued farmer bill ${issued.billNumber}.`);
+    setInfo(
+      paidNowMinor <= 0
+        ? `Issued farmer bill ${issued.billNumber}. No payment was posted.`
+        : paysBillInFull
+          ? bill.paymentStatus === "fully_paid"
+            ? `Issued farmer bill ${issued.billNumber}. It is on Paid.`
+            : `Issued farmer bill ${issued.billNumber}. It stays on Unpaid.`
+          : `Issued farmer bill ${issued.billNumber}. The payment is on Advance.`,
+    );
     setSelectedIds(new Set());
     setPreview(null);
     setConfirmSummary(null);
     setDirty(false);
     setVerifiedWithFarmer(false);
+    setAmountPaidText("");
     onDraftMutated();
-    void refreshFarmerSettlementReads(issued.bill);
+    void refreshFarmerSettlementReads(bill);
   }
 
   async function resolveUnknownOutcome() {
@@ -1062,7 +1218,8 @@ export function FarmerBillPopup({
         <header className="space-y-0.5">
           <h2 className="type-section">Review farmer bill</h2>
           <p className="text-sm text-muted-foreground">
-            Confirm Issue allocates an official F number. No payment is posted.
+            Confirm Issue allocates an official F number. Any amount paid today is posted on this
+            bill.
           </p>
         </header>
         {error ? <BillNotice tone="error">{error}</BillNotice> : null}
@@ -1298,6 +1455,16 @@ export function FarmerBillPopup({
       : issuedBill.paymentStatus === "fully_paid"
         ? "Bill is fully paid."
         : null;
+    const postedAmount =
+      remaining !== null && remaining > 0
+        ? resolveAmountPaidToday(canPay ? amountPaidText : "", remaining)
+        : null;
+    const payNowDisabled =
+      settlementDisabledReason !== null ||
+      postedAmount === null ||
+      !postedAmount.ok ||
+      postedAmount.paidNowMinor <= 0 ||
+      busy;
     const totalBags = vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0);
 
     return (
@@ -1518,7 +1685,31 @@ export function FarmerBillPopup({
               className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
               aria-label="Issued farmer bill actions"
             >
+              {remaining !== null && remaining > 0 ? (
+                <AmountPaidControl
+                  id={`${baseId}-paid-today`}
+                  value={amountPaidText}
+                  disabled={!canPay || busy}
+                  dueMinor={remaining}
+                  blockedMessage={canPay ? null : MISSING_PAY_CAPABILITY_MESSAGE}
+                  onChange={(value) => {
+                    setAmountPaidText(value);
+                    setError(null);
+                  }}
+                />
+              ) : null}
               <div className="space-y-1.5">
+                {remaining !== null && remaining > 0 ? (
+                  <Button
+                    type="button"
+                    className="w-full"
+                    disabled={payNowDisabled}
+                    title={settlementDisabledReason ?? undefined}
+                    onClick={() => void payIssuedBillNow()}
+                  >
+                    Pay now
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   className="w-full"
@@ -1527,16 +1718,6 @@ export function FarmerBillPopup({
                   onClick={() => setSettlementMode("farmer_payout")}
                 >
                   Pay farmer
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  disabled={!canPay}
-                  title={canPay ? undefined : MISSING_PAY_CAPABILITY_MESSAGE}
-                  onClick={() => setSettlementMode("farmer_advance")}
-                >
-                  Record advance
                 </Button>
                 <Button
                   type="button"
@@ -1676,33 +1857,6 @@ export function FarmerBillPopup({
     );
   }
 
-  if (viewMode === "preparation" && settlementMode === "farmer_advance" && farmer) {
-    return (
-      <div className={POPUP_VIEW}>
-        <BillToBillAllocation
-          mode="farmer_advance"
-          partyKind="farmer"
-          partyId={farmer.id}
-          partyShortCode={farmer.shortCode}
-          partyDisplayName={farmer.displayName}
-          isTemporaryParty={isTemporaryParty(farmer)}
-          focusBillId={null}
-          paymentStatus={null}
-          hostAvailable={hostAvailable}
-          signedIn={signedIn}
-          canReceive={false}
-          canPay={canPay}
-          canCheque={canCheque}
-          canPrint={canPrint}
-          staffKey={staffKey}
-          onSettled={finishPreparationAdvance}
-          onRequestClose={() => setSettlementMode(null)}
-          onUnsavedChange={onUnsavedChange}
-        />
-      </div>
-    );
-  }
-
   const totalVegBags = vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0);
 
   return (
@@ -1741,6 +1895,44 @@ export function FarmerBillPopup({
           ) : null}
         </div>
       ) : null}
+
+      <Dialog
+        open={editingSource !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditingSource(null);
+          }
+        }}
+      >
+        {editingSource && farmer ? (
+          <DialogContent
+            className="w-[46rem] max-w-[92vw]"
+            onEscapeKeyDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setEditingSource(null);
+            }}
+          >
+            <FarmerDraftLineEdit
+              source={editingSource}
+              farmerShortCode={farmer.shortCode}
+              farmerDisplayName={farmer.displayName}
+              canEditDraft={canEditDraft}
+              canManageParties={canManageParties}
+              focusTarget={editingFocus}
+              hostAvailable={hostAvailable}
+              onUnsavedChange={onUnsavedChange}
+              onRequestClose={() => setEditingSource(null)}
+              onSaved={() => {
+                setEditingSource(null);
+                setInfo("Draft line saved.");
+                onDraftMutated();
+                void loadSales(farmer.id);
+              }}
+            />
+          </DialogContent>
+        ) : null}
+      </Dialog>
 
       <Dialog open={reviewSourceOpen} onOpenChange={setReviewSourceOpen}>
         <DialogContent
@@ -2252,6 +2444,21 @@ export function FarmerBillPopup({
                           ? "Draft"
                           : "—");
                     const isDraftSource = row.sourceStatus === "draft" && !row.traderBillNumber;
+                    const highlight = () => {
+                      if (mutationsBlocked) {
+                        return;
+                      }
+                      setFocusIndex(index);
+                    };
+                    const openAt = (target: DraftLineFocusTarget) => {
+                      if (mutationsBlocked) {
+                        return;
+                      }
+                      setFocusIndex(index);
+                      setEditingFocus(target);
+                      setEditingSource(row);
+                    };
+                    const clickable = mutationsBlocked ? undefined : "cursor-pointer";
                     return (
                       <TableRow
                         key={row.saleLineId}
@@ -2261,21 +2468,37 @@ export function FarmerBillPopup({
                             ? "bg-bg-selected shadow-[inset_3px_0_0_var(--accent-primary)]"
                             : undefined
                         }
-                        onClick={() => setFocusIndex(index)}
                       >
-                        <TableCell>
+                        <TableCell
+                          onClick={(event) => {
+                            event.stopPropagation();
+                          }}
+                          onDoubleClick={(event) => {
+                            event.stopPropagation();
+                          }}
+                        >
                           <input
                             type="checkbox"
                             checked={checked}
                             disabled={mutationsBlocked || row.inclusionStatus !== "unbilled"}
                             onChange={() => toggleRow(row.saleLineId)}
+                            onClick={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
                             aria-label={`Select source ${row.saleLineId}`}
                           />
                         </TableCell>
-                        <TableCell className="font-medium text-text-primary">
+                        <TableCell
+                          className={cn("font-medium text-text-primary", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt(canManageParties ? "buyer" : "gross")}
+                        >
                           {row.traderDisplayName}
                         </TableCell>
-                        <TableCell>
+                        <TableCell
+                          className={clickable}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("vegetable")}
+                        >
                           <span className="inline-flex items-center gap-1.5">
                             <span className="rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
                               {row.vegetableCode}
@@ -2285,22 +2508,46 @@ export function FarmerBillPopup({
                             </span>
                           </span>
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell
+                          className={cn("text-right tabular-nums", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("gross")}
+                        >
                           {formatWeightHundredths(row.netWeightHundredths)}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell
+                          className={cn("text-right tabular-nums", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("price")}
+                        >
                           {formatDashboardMoney(row.unitPricePerKgMinor)}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell
+                          className={cn("text-right tabular-nums", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("price")}
+                        >
                           {formatNetPrice(row)}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell
+                          className={cn("text-right tabular-nums", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("gross")}
+                        >
                           {formatDashboardMoney(row.saleAmountMinor)}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell
+                          className={cn("text-right tabular-nums", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("quantity")}
+                        >
                           {row.packageCount}
                         </TableCell>
-                        <TableCell>
+                        <TableCell
+                          className={clickable}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("gross")}
+                        >
                           <span
                             className={cn(
                               "inline-flex items-center rounded-sm px-1.5 py-0.5 font-mono text-xs font-medium",
@@ -2312,13 +2559,28 @@ export function FarmerBillPopup({
                             {sourceBillLabel}
                           </span>
                         </TableCell>
-                        <TableCell className="tabular-nums text-muted-foreground">
+                        <TableCell
+                          className={cn("tabular-nums text-muted-foreground", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("gross")}
+                        >
                           {row.businessDate}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
+                        <TableCell
+                          className={cn("text-right tabular-nums", clickable)}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("gross")}
+                        >
                           {formatDashboardMoney(row.commissionAmountMinor)}
                         </TableCell>
-                        <TableCell className="text-right font-semibold tabular-nums text-text-primary">
+                        <TableCell
+                          className={cn(
+                            "text-right font-semibold tabular-nums text-text-primary",
+                            clickable,
+                          )}
+                          onClick={highlight}
+                          onDoubleClick={() => openAt("gross")}
+                        >
                           {formatDashboardMoney(row.farmerReceivesMinor)}
                         </TableCell>
                       </TableRow>
@@ -2399,11 +2661,31 @@ export function FarmerBillPopup({
             className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
             aria-label="Farmer bill actions"
           >
+            <AmountPaidControl
+              id={`${baseId}-paid-today`}
+              value={amountPaidText}
+              disabled={!canPay || busy || reviewing}
+              dueMinor={selectedSummary.totalFarmerReceivesMinor}
+              blockedMessage={canPay ? null : MISSING_PAY_CAPABILITY_MESSAGE}
+              onChange={(value) => {
+                setAmountPaidText(value);
+                setError(null);
+              }}
+            />
             <div className="space-y-1.5">
               <Button
                 type="button"
                 className="w-full"
-                disabled={mutationsBlocked || !canIssue || selectedIds.size === 0}
+                disabled={
+                  mutationsBlocked ||
+                  !canIssue ||
+                  selectedIds.size === 0 ||
+                  (canPay &&
+                    !resolveAmountPaidToday(
+                      amountPaidText,
+                      selectedSummary.totalFarmerReceivesMinor,
+                    ).ok)
+                }
                 onClick={() => void beginReview()}
               >
                 {reviewing ? "Reviewing…" : "Issue Bill"}
@@ -2417,19 +2699,24 @@ export function FarmerBillPopup({
               >
                 Print
               </Button>
+            </div>
+
+            <div className="space-y-1.5 border-t border-border pt-2">
               <Button
                 type="button"
                 variant="outline"
                 className="w-full"
-                disabled={!farmer || !canPay || busy}
-                title={canPay ? undefined : MISSING_PAY_CAPABILITY_MESSAGE}
-                onClick={() => setSettlementMode("farmer_advance")}
+                disabled={mutationsBlocked || rows.length === 0}
+                onClick={() => {
+                  const row = rows[Math.min(focusIndex, Math.max(rows.length - 1, 0))];
+                  if (row) {
+                    setEditingFocus("gross");
+                    setEditingSource(row);
+                  }
+                }}
               >
-                Record advance
+                Edit line
               </Button>
-            </div>
-
-            <div className="space-y-1.5 border-t border-border pt-2">
               <Button
                 type="button"
                 variant="outline"
@@ -2584,6 +2871,45 @@ export function FarmerBillPopup({
           </ScrollPanel>
         </div>
       </div>
+    </div>
+  );
+}
+
+function AmountPaidControl({
+  id,
+  value,
+  disabled,
+  dueMinor,
+  blockedMessage,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  dueMinor: number;
+  blockedMessage: string | null;
+  onChange: (value: string) => void;
+}) {
+  const resolved = resolveAmountPaidToday(disabled ? "" : value, dueMinor);
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id}>Amount paid today</Label>
+      <Input
+        id={id}
+        fieldSize="entry"
+        className="text-right tabular-nums"
+        inputMode="decimal"
+        autoComplete="off"
+        disabled={disabled}
+        value={value}
+        placeholder="0"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {blockedMessage ? (
+        <p className="text-xs text-muted-foreground">{blockedMessage}</p>
+      ) : !resolved.ok ? (
+        <p className="text-xs text-destructive">{resolved.message}</p>
+      ) : null}
     </div>
   );
 }

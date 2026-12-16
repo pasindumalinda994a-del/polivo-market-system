@@ -178,6 +178,17 @@ export function resolveAmountReceivedToday(
   };
 }
 
+/** Blank, zero, or a short payment stays on Credit. Paying the amount due moves the bill to Complete. */
+export function buyerBillListDestination(
+  receivedNowMinor: number,
+  dueMinor: number,
+): "Credit" | "Complete" {
+  if (dueMinor > 0 && receivedNowMinor === dueMinor) {
+    return "Complete";
+  }
+  return "Credit";
+}
+
 /**
  * After the buyer bill exists, post a cash receipt allocated only to that bill.
  * Does not finalize the sale and does not print.

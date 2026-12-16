@@ -36,12 +36,12 @@ function dashboardFixture(): BillingStaffDashboardResponse {
     buyerReceived: {
       items: [
         {
-          billId: "tb-partial",
+          billId: "tb-paid",
           partyId: "buyer-ka",
           partyShortCode: "KA",
-          billNumber: "T-444445",
-          settlementLabel: "partially_paid",
-          settledAmountMinor: 8_000_000,
+          billNumber: "T-444444",
+          settlementLabel: "fully_paid",
+          settledAmountMinor: 10_000_000,
           businessDate: "2026-12-02",
           recordedAt: "2026-12-02T08:00:00.000Z",
         },
@@ -65,6 +65,7 @@ function dashboardFixture(): BillingStaffDashboardResponse {
     buyerOpen: emptyPage,
     farmerPaid: emptyPage,
     farmerRemaining: emptyPage,
+    farmerAdvances: emptyPage,
     farmerOpen: emptyPage,
     recentLines: {
       items: [
@@ -285,6 +286,56 @@ describe("BillingStaffWorkspace", () => {
     window.localStorage.removeItem("polivo.billing.theme");
   });
 
+  it("opens an unissued farmer row with that farmer, label, and date", async () => {
+    const user = userEvent.setup();
+    const data = dashboardFixture();
+    data.farmerOpen = {
+      items: [
+        {
+          recordKind: "unissued_entitlement",
+          recordId: "line-gh-1",
+          partyId: "farmer-gh",
+          partyShortCode: "gh",
+          billNumber: null,
+          draftReference: "Unissued · 6 lines",
+          amountMinor: null,
+          settlementLabel: "unissued_entitlement",
+          businessDate: "2026-12-16",
+          recordedAt: "2026-12-16T08:00:00.000Z",
+        },
+      ],
+      nextCursor: null,
+    };
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context) => (
+          <p>
+            {context.partyId}|{context.partyShortCode}|{context.draftReference}|
+            {context.workingDate}|{context.saleLineId}|{String(context.billId)}
+          </p>
+        )}
+      />,
+    );
+
+    const farmerPane = await screen.findByLabelText("Farmer bills");
+    await user.click(within(farmerPane).getByRole("button", { name: /gh/ }));
+
+    expect(await screen.findByRole("tab", { name: "gh · Unissued · 6 lines" })).toBeInTheDocument();
+    expect(
+      screen.getByText("farmer-gh|gh|Unissued · 6 lines|2026-12-16|line-gh-1|null"),
+    ).toBeInTheDocument();
+  });
+
   it("exposes buyer and farmer list tabs with open, remaining, then settled tones", async () => {
     const user = userEvent.setup();
     renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
@@ -292,18 +343,19 @@ describe("BillingStaffWorkspace", () => {
 
     const buyerPane = screen.getByLabelText("Buyer bills");
     const farmerPane = screen.getByLabelText("Farmer bills");
-    expect(within(buyerPane).getByRole("tab", { name: "Drafts" })).toBeInTheDocument();
-    expect(within(buyerPane).getByRole("tab", { name: "Remaining" })).toBeInTheDocument();
-    expect(within(buyerPane).getByRole("tab", { name: "Received" })).toBeInTheDocument();
+    expect(within(buyerPane).getByRole("tab", { name: "Draft" })).toBeInTheDocument();
+    expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toBeInTheDocument();
+    expect(within(buyerPane).getByRole("tab", { name: "Complete" })).toBeInTheDocument();
     expect(within(farmerPane).getByRole("tab", { name: "Unpaid" })).toBeInTheDocument();
+    expect(within(farmerPane).getByRole("tab", { name: "Advance" })).toBeInTheDocument();
     expect(within(farmerPane).getByRole("tab", { name: "Paid" })).toBeInTheDocument();
 
-    const draftsHeading = within(buyerPane).getByRole("heading", { name: "Buyer Drafts" });
+    const draftsHeading = within(buyerPane).getByRole("heading", { name: "Working bills" });
     expect(draftsHeading.closest("section")).toHaveAttribute("data-side", "buyer");
     expect(draftsHeading.closest("section")).toHaveAttribute("data-tone", "open");
 
-    await user.click(within(buyerPane).getByRole("tab", { name: "Received" }));
-    const receivedHeading = within(buyerPane).getByRole("heading", { name: "Received Payments" });
+    await user.click(within(buyerPane).getByRole("tab", { name: "Complete" }));
+    const receivedHeading = within(buyerPane).getByRole("heading", { name: "Completed" });
     expect(receivedHeading.closest("section")).toHaveAttribute("data-tone", "settled");
 
     await user.click(within(farmerPane).getByRole("tab", { name: "Unpaid" }));
@@ -312,22 +364,23 @@ describe("BillingStaffWorkspace", () => {
     expect(unpaidHeading.closest("section")).toHaveAttribute("data-tone", "open");
 
     await user.click(within(farmerPane).getByRole("tab", { name: "Paid" }));
-    expect(within(farmerPane).getByRole("heading", { name: "Paid" }).closest("section")).toHaveAttribute(
-      "data-tone",
-      "settled",
-    );
+    expect(
+      within(farmerPane).getByRole("heading", { name: "Paid" }).closest("section"),
+    ).toHaveAttribute("data-tone", "settled");
   });
 
-  it("shows one bill id on paid and remaining list rows and opens bills in the workspace pane", async () => {
+  it("keeps a half-paid buyer bill on Credit only and opens it in the workspace pane", async () => {
     const user = userEvent.setup();
     renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
-    expect(await screen.findAllByText("T-444445")).toHaveLength(2);
-    const paidCard = document.getElementById("billing-staff-row-tb-partial-paid");
+    expect(await screen.findAllByText("T-444445")).toHaveLength(1);
+    expect(screen.queryByText("T-444444")).toBeInTheDocument();
+    const paidCard = document.getElementById("billing-staff-row-tb-paid-paid");
     const remainingCard = document.getElementById("billing-staff-row-tb-partial-remaining");
-    expect(paidCard?.textContent).toBe("KA T-444445");
+    expect(document.getElementById("billing-staff-row-tb-partial-paid")).toBeNull();
+    expect(paidCard?.textContent).toBe("KA T-444444");
     expect(remainingCard?.textContent).toBe("KA T-444445");
     expect(paidCard?.className).toMatch(/rounded-lg/);
-    expect(paidCard?.querySelector(".font-mono")?.textContent).toBe("T-444445");
+    expect(paidCard?.querySelector(".font-mono")?.textContent).toBe("T-444444");
     expect(paidCard?.textContent).not.toMatch(/Partially Paid|Rs\./);
     expect(remainingCard?.textContent).not.toMatch(/Partially Paid|Rs\.|Remaining/);
     await user.click(remainingCard!);
@@ -336,6 +389,53 @@ describe("BillingStaffWorkspace", () => {
       screen.getByText("Existing panel"),
     );
     expect(screen.queryByRole("region", { name: "Recent bills" })).not.toBeInTheDocument();
+  });
+
+  it("opens an unapplied farmer advance without selecting a bill", async () => {
+    const user = userEvent.setup();
+    const data = dashboardFixture();
+    data.farmerAdvances = {
+      items: [
+        {
+          paymentId: "pay-advance",
+          partyId: "farmer-fa",
+          partyShortCode: "FA",
+          referenceNumber: "P-ADV",
+          unappliedAmountMinor: 500_000,
+          businessDate: "2026-12-02",
+        },
+      ],
+      nextCursor: null,
+    };
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context) => (
+          <p>
+            {context.partyId}|{context.partyShortCode}|{String(context.billId)}|
+            {context.workingDate}
+          </p>
+        )}
+      />,
+    );
+
+    const farmerPane = await screen.findByLabelText("Farmer bills");
+    await user.click(within(farmerPane).getByRole("tab", { name: "Advance" }));
+    expect(within(farmerPane).getByRole("heading", { name: "Advances" })).toBeInTheDocument();
+    const advanceRow = document.getElementById("billing-staff-row-pay-advance-advance");
+    expect(advanceRow?.textContent).toBe("FA P-ADV");
+    expect(advanceRow?.textContent).not.toMatch(/Rs\./);
+    await user.click(advanceRow!);
+    expect(await screen.findByText("farmer-fa|FA|null|2026-12-02")).toBeInTheDocument();
   });
 
   it("keeps F-keys in the top main menu and report shortcuts at the bottom", async () => {
@@ -480,26 +580,26 @@ describe("BillingStaffWorkspace", () => {
 
     await user.click(buyerPane);
     expect(buyerPane).toHaveAttribute("data-focused", "true");
-    expect(within(buyerPane).getByRole("tab", { name: "Drafts" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Draft" })).toHaveAttribute(
       "data-state",
       "active",
     );
 
     await user.keyboard("{ArrowRight}");
     expect(buyerPane).toHaveAttribute("data-focused", "true");
-    expect(within(buyerPane).getByRole("tab", { name: "Remaining" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toHaveAttribute(
       "data-state",
       "active",
     );
 
     await user.keyboard("{ArrowRight}");
-    expect(within(buyerPane).getByRole("tab", { name: "Received" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Complete" })).toHaveAttribute(
       "data-state",
       "active",
     );
 
     await user.keyboard("{ArrowLeft}{ArrowLeft}");
-    expect(within(buyerPane).getByRole("tab", { name: "Drafts" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Draft" })).toHaveAttribute(
       "data-state",
       "active",
     );
@@ -507,7 +607,7 @@ describe("BillingStaffWorkspace", () => {
     await user.click(farmerPane);
     expect(farmerPane).toHaveAttribute("data-focused", "true");
     await user.keyboard("{ArrowRight}");
-    expect(within(farmerPane).getByRole("tab", { name: "Remaining" })).toHaveAttribute(
+    expect(within(farmerPane).getByRole("tab", { name: "Advance" })).toHaveAttribute(
       "data-state",
       "active",
     );
@@ -656,7 +756,7 @@ describe("BillingStaffWorkspace", () => {
       expect(buyerPane).toHaveAttribute("data-focused", "true");
       expect(document.activeElement).toBe(draftRow);
     });
-    expect(within(buyerPane).getByRole("tab", { name: "Drafts" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Draft" })).toHaveAttribute(
       "data-state",
       "active",
     );
@@ -963,13 +1063,13 @@ describe("BillingStaffWorkspace", () => {
     const workspacePane = screen.getByTestId("billing-workspace-pane");
     await user.click(buyerPane);
     expect(buyerPane).toHaveAttribute("data-focused", "true");
-    expect(within(buyerPane).getByRole("tab", { name: "Drafts" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Draft" })).toHaveAttribute(
       "data-state",
       "active",
     );
 
     await user.keyboard("{ArrowRight}");
-    expect(within(buyerPane).getByRole("tab", { name: "Remaining" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toHaveAttribute(
       "data-state",
       "active",
     );
@@ -987,7 +1087,7 @@ describe("BillingStaffWorkspace", () => {
       expect(openBillTabs[1]).toHaveAttribute("aria-selected", "true");
       expect(openBillTabs[0]).toHaveAttribute("aria-selected", "false");
     });
-    expect(within(buyerPane).getByRole("tab", { name: "Remaining" })).toHaveAttribute(
+    expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toHaveAttribute(
       "data-state",
       "active",
     );

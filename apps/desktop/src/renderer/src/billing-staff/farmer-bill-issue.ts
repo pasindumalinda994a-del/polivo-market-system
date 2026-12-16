@@ -1,9 +1,15 @@
 import type {
+  EligibleObligationsResponse,
   FarmerBillPreviewResponse,
   FarmerBillRecordDto,
   FarmerSaleLineRowDto,
+  PaymentPreviewResponse,
   PaymentStatus,
 } from "@polivo/contracts";
+
+import { commitWithRecovery } from "../payments/payment-commit";
+import { allocationsFromPreview } from "../payments/payment-format";
+import { findObligationForBill, parseEnteredAmountMinor } from "./bill-to-bill-settlement";
 
 /** Layout F modes for Phase 43G preparation, review, and issued view. */
 export type FarmerBillViewMode =
@@ -110,6 +116,199 @@ export function buildFarmerBillConfirmSummary(
     appliedAdvancesMinor: 0,
     otherSettlementsMinor: 0,
   };
+}
+
+export const AMOUNT_PAID_ABOVE_DUE_MESSAGE =
+  "Amount paid today cannot be more than the amount due. Use Pay farmer for extra money.";
+
+export const AMOUNT_PAID_INVALID_MESSAGE =
+  "Enter the amount paid today as rupees, such as 80 or 80.50.";
+
+export type AmountPaidToday =
+  | { ok: true; paidNowMinor: number; outstandingAfterMinor: number }
+  | { ok: false; message: string };
+
+/** Blank or zero pays nothing. A positive amount cannot exceed the amount due. */
+export function resolveAmountPaidToday(text: string, dueMinor: number): AmountPaidToday {
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed === "0" || trimmed === "0.0" || trimmed === "0.00") {
+    return { ok: true, paidNowMinor: 0, outstandingAfterMinor: dueMinor };
+  }
+  const paidNowMinor = parseEnteredAmountMinor(trimmed);
+  if (paidNowMinor === null) {
+    return { ok: false, message: AMOUNT_PAID_INVALID_MESSAGE };
+  }
+  if (paidNowMinor > dueMinor) {
+    return { ok: false, message: AMOUNT_PAID_ABOVE_DUE_MESSAGE };
+  }
+  return { ok: true, paidNowMinor, outstandingAfterMinor: dueMinor - paidNowMinor };
+}
+
+/** Blank or zero stays on Unpaid. A short amount is an advance. The amount due moves the bill to Paid. */
+export function farmerBillListDestination(
+  paidNowMinor: number,
+  dueMinor: number,
+): "Unpaid" | "Advance" | "Paid" {
+  if (dueMinor > 0 && paidNowMinor === dueMinor) {
+    return "Paid";
+  }
+  if (paidNowMinor > 0) {
+    return "Advance";
+  }
+  return "Unpaid";
+}
+
+/** Blank or a short payout stays on Unpaid. The remaining payable moves the issued bill to Paid. */
+export function issuedFarmerBillPayDestination(
+  paidNowMinor: number,
+  dueMinor: number,
+): "Unpaid" | "Paid" {
+  if (dueMinor > 0 && paidNowMinor === dueMinor) {
+    return "Paid";
+  }
+  return "Unpaid";
+}
+
+/**
+ * After the farmer bill exists, post a cash payout allocated only to that bill.
+ * Does not issue the bill and does not print.
+ */
+export async function postCurrentFarmerBillCashPayout(input: {
+  partyId: string;
+  billId: string;
+  amountMinor: number;
+  businessDate: string;
+  idempotencyKey: string;
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!window.polivoPayments) {
+    return { ok: false, message: "Payments bridge is unavailable." };
+  }
+  const listed = await window.polivoPayments.listObligations({
+    partyKind: "farmer",
+    partyId: input.partyId,
+    direction: "pay",
+  });
+  if (!listed.ok) {
+    return { ok: false, message: listed.message };
+  }
+  const obligations = (listed.data as EligibleObligationsResponse).obligations ?? [];
+  const obligation = findObligationForBill(obligations, input.billId);
+  if (!obligation) {
+    return {
+      ok: false,
+      message: "The new bill is not ready to pay yet. Use Pay farmer on the issued bill.",
+    };
+  }
+  if (input.amountMinor > obligation.remainingMinor) {
+    return {
+      ok: false,
+      message: "Amount paid today is more than this bill still owes. Use Pay farmer to split it.",
+    };
+  }
+  const previewResult = await window.polivoPayments.preview({
+    partyKind: "farmer",
+    partyId: input.partyId,
+    direction: "pay",
+    method: "cash",
+    amountMinor: input.amountMinor,
+    businessDate: input.businessDate,
+    allocations: [
+      {
+        obligationKind: obligation.obligationKind,
+        targetId: obligation.targetId,
+        appliedAmountMinor: input.amountMinor,
+      },
+    ],
+  });
+  if (!previewResult.ok) {
+    return { ok: false, message: previewResult.message };
+  }
+  const preview = previewResult.data as PaymentPreviewResponse;
+  if (preview.blockingErrors.length > 0) {
+    return { ok: false, message: preview.blockingErrors.join(" ") };
+  }
+  const outcome = await commitWithRecovery({
+    kind: "post",
+    idempotencyKey: input.idempotencyKey,
+    startedAt: new Date().toISOString(),
+    partyKind: preview.partyKind,
+    partyId: preview.partyId,
+    direction: preview.direction,
+    paymentId: null,
+    previewFingerprint: preview.previewFingerprint,
+    payload: {
+      partyKind: preview.partyKind,
+      partyId: preview.partyId,
+      direction: preview.direction,
+      method: preview.method,
+      amountMinor: preview.amountMinor,
+      businessDate: preview.businessDate,
+      allocations: allocationsFromPreview(preview.allocations),
+      previewFingerprint: preview.previewFingerprint,
+    },
+  });
+  if (outcome.status === "ok" || outcome.status === "recovered") {
+    return { ok: true };
+  }
+  return { ok: false, message: outcome.message };
+}
+
+/**
+ * Post cash that is not applied to a bill, so the payment stays on Advance.
+ * Does not issue a bill and does not print.
+ */
+export async function postFarmerCashAdvance(input: {
+  partyId: string;
+  amountMinor: number;
+  businessDate: string;
+  idempotencyKey: string;
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!window.polivoPayments) {
+    return { ok: false, message: "Payments bridge is unavailable." };
+  }
+  if (input.amountMinor <= 0) {
+    return { ok: false, message: "Enter an advance amount greater than zero." };
+  }
+  const previewResult = await window.polivoPayments.preview({
+    partyKind: "farmer",
+    partyId: input.partyId,
+    direction: "pay",
+    method: "cash",
+    amountMinor: input.amountMinor,
+    businessDate: input.businessDate,
+    allocations: [],
+  });
+  if (!previewResult.ok) {
+    return { ok: false, message: previewResult.message };
+  }
+  const preview = previewResult.data as PaymentPreviewResponse;
+  if (preview.blockingErrors.length > 0) {
+    return { ok: false, message: preview.blockingErrors.join(" ") };
+  }
+  const outcome = await commitWithRecovery({
+    kind: "post",
+    idempotencyKey: input.idempotencyKey,
+    startedAt: new Date().toISOString(),
+    partyKind: preview.partyKind,
+    partyId: preview.partyId,
+    direction: preview.direction,
+    paymentId: null,
+    previewFingerprint: preview.previewFingerprint,
+    payload: {
+      partyKind: preview.partyKind,
+      partyId: preview.partyId,
+      direction: preview.direction,
+      method: preview.method,
+      amountMinor: preview.amountMinor,
+      businessDate: preview.businessDate,
+      allocations: [],
+      previewFingerprint: preview.previewFingerprint,
+    },
+  });
+  if (outcome.status === "ok" || outcome.status === "recovered") {
+    return { ok: true };
+  }
+  return { ok: false, message: outcome.message };
 }
 
 export type VegetableSummaryRow = {

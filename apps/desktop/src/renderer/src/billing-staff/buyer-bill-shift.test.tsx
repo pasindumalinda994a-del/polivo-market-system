@@ -335,7 +335,7 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     expect(getDraft).toHaveBeenCalledWith(draftRecord.id);
   });
 
-  it("reopens a temporary buyer's existing draft across dates on select", async () => {
+  it("starts a blank today bill when a temporary buyer only has a previous-day draft", async () => {
     const user = userEvent.setup();
     const tempBuyer = {
       ...buyer,
@@ -365,11 +365,10 @@ describe("Buyer bill Shift and one open draft per working date", () => {
       if (!input?.traderId) {
         return { ok: true as const, data: { items: [], nextCursor: null } };
       }
-      // Temporary buyers look up without businessDate (any date).
-      if (input.businessDate === undefined) {
-        return { ok: true as const, data: { items: [tempListItem], nextCursor: null } };
+      if (input.businessDate === workingDate) {
+        return { ok: true as const, data: { items: [], nextCursor: null } };
       }
-      return { ok: true as const, data: { items: [], nextCursor: null } };
+      return { ok: true as const, data: { items: [tempListItem], nextCursor: null } };
     });
     const getDraft = vi.fn(async () => ({ ok: true as const, data: tempDraft }));
     const createDraft = vi.fn();
@@ -394,14 +393,16 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     renderBill();
     await user.type(await screen.findByLabelText("Buyer short code"), "gh.");
     await user.keyboard("{Enter}");
-    expect(await screen.findByText("Opened the working bill for this buyer.")).toBeTruthy();
-    expect(await screen.findByText("gh.")).toBeTruthy();
-    expectBillIdentityChrome("D-00019", "2026-12-07");
+    expect(await screen.findByLabelText("Farmer short code")).toBeTruthy();
+    expect(screen.queryByText("Opened the working bill for this buyer.")).toBeNull();
+    expect(screen.queryByText("D-00019")).toBeNull();
+    expectBillIdentityChrome("New", workingDate);
     expect(listDrafts).toHaveBeenCalledWith({
       traderId: tempBuyer.id,
+      businessDate: workingDate,
       limit: 20,
     });
-    expect(getDraft).toHaveBeenCalledWith(tempDraft.id);
+    expect(getDraft).not.toHaveBeenCalled();
     expect(createDraft).not.toHaveBeenCalled();
   });
 

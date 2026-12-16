@@ -69,19 +69,16 @@ export function ensurePartyAccountReadyForPosting(
 export const ensureTemporaryPartyAccountReady = ensurePartyAccountReadyForPosting;
 
 /**
- * Same conflict shape as the permanent one-open-bill rule so desktop
- * ensureDraft / commitBuyer recovery reopens the existing draft instead of
- * treating an open temporary draft as a hard reuse block.
+ * Same-day duplicate drafts use this message from findOpenSaleDraftId so the
+ * desktop can reopen that day's bill. Open drafts on other dates are not a lock.
  */
 export const OPEN_WORKING_BILL_CONFLICT_MESSAGE =
   "This buyer already has an open bill for this working date.";
 
 /**
- * Holds a temporary buyer code until its existing draft/bill is fully settled
- * (cash cleared in Received payments) before allowing reuse on another bill.
- *
- * An existing open draft is reopenable (OPEN_WORKING_BILL_CONFLICT_MESSAGE).
- * Only unsettled finalized bills keep the hard reuse lock.
+ * Holds a temporary buyer code until an unsettled finalized bill is fully
+ * received. An open draft does not block a new working date; one draft per
+ * buyer per date is enforced separately by findOpenSaleDraftId.
  */
 export function assertTemporaryBuyerReusableForNewDraft(
   tx: TxHandle,
@@ -103,11 +100,8 @@ export function assertTemporaryBuyerReusableForNewDraft(
     traderId: input.buyer.id,
     excludeSaleId: input.excludeSaleId,
   });
-  if (unsettled === null) {
+  if (unsettled === null || unsettled.kind === "open_draft") {
     return;
-  }
-  if (unsettled.kind === "open_draft") {
-    throw conflictError(OPEN_WORKING_BILL_CONFLICT_MESSAGE);
   }
   throw conflictError(
     `Temporary buyer ${input.buyer.shortCode} has an unsettled bill (${unsettled.reference}). Receive full payment to clear it before reusing this code for another bill.`,

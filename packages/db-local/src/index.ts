@@ -357,6 +357,7 @@ export {
   type BillingStaffPaidRowRecord,
   type BillingStaffRecentLineRecord,
   type BillingStaffRemainingRowRecord,
+  type BillingStaffAdvanceRowRecord,
   type LoadBillingStaffDashboardInput,
 } from "./repositories/billing-staff-dashboard.js";
 export {

@@ -243,6 +243,7 @@ describe("phase 43C party identity", () => {
       headers: headers("reuse-buyer-unpaid"),
     });
     expect(blockedBuyerReuse.statusCode).toBe(409);
+    expect(blockedBuyerReuse.json().message).toMatch(/Receive full payment/);
 
     // Partial payment keeps BX. locked.
     const partialPreview = await app.inject({
@@ -604,7 +605,7 @@ describe("phase 43C party identity", () => {
     expect(payPost.statusCode).toBe(201);
   });
 
-  it("returns reopenable open-bill conflict for a temporary buyer with an existing draft, and allows updating that draft", async () => {
+  it("keeps one open draft per working date and allows a later day to start its own", async () => {
     const local = initBoundDatabase(createTempDbPath("polivo-identity-", "temp-open-draft.sqlite"));
     const app = buildTestApp({ database: local });
     openApps.push(app);
@@ -646,7 +647,7 @@ describe("phase 43C party identity", () => {
     expect(sameDate.json().message).toMatch(/open bill for this working date/);
     expect(sameDate.json().message).not.toMatch(/Complete or abandon/);
 
-    // Other-date create is also blocked while the open draft exists (temp code hold).
+    // A later working date starts its own draft. Yesterday's draft stays open.
     const otherDate = await app.inject({
       method: "POST",
       url: "/sales/drafts",
@@ -657,10 +658,13 @@ describe("phase 43C party identity", () => {
       },
       headers: headers("temp-gh-draft-other"),
     });
-    expect(otherDate.statusCode).toBe(409);
-    expect(otherDate.json().message).toMatch(/open bill for this working date/);
+    expect(otherDate.statusCode).toBe(201);
+    expect(otherDate.json().id).not.toBe(first.json().id);
+    expect(otherDate.json().businessDate).toBe("2026-12-08");
+    expect(otherDate.json().draftReference).toMatch(/^D-/);
+    expect(otherDate.json().draftReference).not.toBe(first.json().draftReference);
 
-    // Updating the existing draft continues that bill.
+    // Updating the earlier draft continues that bill.
     const updated = await app.inject({
       method: "PUT",
       url: `/sales/drafts/${first.json().id}`,

@@ -23,7 +23,7 @@ export type DashboardPaidRow = {
   partyId: string;
   partyShortCode: string;
   billNumber: string;
-  settlementLabel: "fully_paid" | "partially_paid";
+  settlementLabel: "fully_paid";
   settledAmountMinor: number;
   businessDate: string;
   recordedAt: string | null;
@@ -35,7 +35,7 @@ export type DashboardRemainingRow = {
   partyShortCode: string;
   billNumber: string;
   remainingAmountMinor: number;
-  settlementLabel: "partially_paid";
+  settlementLabel: "unpaid" | "partially_paid";
   businessDate: string;
 };
 
@@ -66,8 +66,8 @@ function identity(bill: DashboardBillInput) {
 }
 
 /**
- * Place one authoritative bill on the paid, remaining, and unpaid cards.
- * A partial bill keeps one bill id on the paid and remaining cards.
+ * Place one authoritative bill on one card.
+ * Fully paid bills go to the completed card. Unpaid and half-paid bills go to credit.
  * A draft is not a bill and must not be passed here.
  */
 export function classifyDashboardBill(bill: DashboardBillInput): ClassifiedDashboardBill {
@@ -85,12 +85,7 @@ export function classifyDashboardBill(bill: DashboardBillInput): ClassifiedDashb
   }
   if (bill.paymentStatus === "partially_paid") {
     return {
-      paid: {
-        ...identity(bill),
-        settlementLabel: "partially_paid",
-        settledAmountMinor: bill.settledAmountMinor,
-        recordedAt: bill.recordedAt,
-      },
+      paid: null,
       remaining: {
         ...identity(bill),
         settlementLabel: "partially_paid",
@@ -101,7 +96,11 @@ export function classifyDashboardBill(bill: DashboardBillInput): ClassifiedDashb
   }
   return {
     paid: null,
-    remaining: null,
+    remaining: {
+      ...identity(bill),
+      settlementLabel: "unpaid",
+      remainingAmountMinor: bill.remainingAmountMinor,
+    },
     unpaid: {
       ...identity(bill),
       settlementLabel: "unpaid",

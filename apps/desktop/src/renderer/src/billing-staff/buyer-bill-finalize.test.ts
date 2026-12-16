@@ -11,6 +11,7 @@ import {
   postCurrentBillCashReceipt,
   postedBillOutstandingMinor,
   postedBillSettledMinor,
+  buyerBillListDestination,
   resolveAmountReceivedToday,
   settlementLabelFromPaymentStatus,
 } from "./buyer-bill-finalize";
@@ -192,6 +193,13 @@ describe("resolveAmountReceivedToday", () => {
       receivedNowMinor: total,
       outstandingAfterFinalizationMinor: 0,
     });
+  });
+
+  it("sends a blank or short payment to Credit and the full amount due to Complete", () => {
+    expect(buyerBillListDestination(0, total)).toBe("Credit");
+    expect(buyerBillListDestination(8_000, total)).toBe("Credit");
+    expect(buyerBillListDestination(total, total)).toBe("Complete");
+    expect(buyerBillListDestination(0, 0)).toBe("Credit");
   });
 
   it("rejects an amount above the bill total and text that is not rupees", () => {

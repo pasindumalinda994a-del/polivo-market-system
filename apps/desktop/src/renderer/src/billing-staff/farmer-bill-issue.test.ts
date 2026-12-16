@@ -13,7 +13,10 @@ import {
   checkFarmerBillIssuePreconditions,
   issuedBillRemainingPayableMinor,
   issuedBillSettledMinor,
+  farmerBillListDestination,
+  issuedFarmerBillPayDestination,
   netPriceAfterCommissionPerKgMinor,
+  resolveAmountPaidToday,
   selectUnbilledLineIds,
   settlementLabelFromPaymentStatus,
   summarizeSelectedLines,
@@ -136,9 +139,9 @@ describe("checkFarmerBillIssuePreconditions", () => {
         farmer: { isActive: false, registrationClassification: "permanent" },
       }),
     ).toEqual({ ok: false, message: INACTIVE_FARMER_ISSUE_BLOCKED_MESSAGE });
-    expect(
-      checkFarmerBillIssuePreconditions({ ...basePrecondition, selectedLineIds: [] }),
-    ).toEqual({ ok: false, message: EMPTY_SELECTION_ISSUE_MESSAGE });
+    expect(checkFarmerBillIssuePreconditions({ ...basePrecondition, selectedLineIds: [] })).toEqual(
+      { ok: false, message: EMPTY_SELECTION_ISSUE_MESSAGE },
+    );
   });
 });
 
@@ -212,5 +215,28 @@ describe("issued settlement labels", () => {
     } as FarmerBillRecordDto;
     expect(issuedBillRemainingPayableMinor(bill)).toBeNull();
     expect(issuedBillSettledMinor(bill)).toBeNull();
+  });
+
+  it("sends a blank amount to Unpaid, a short amount to Advance, and the full amount due to Paid", () => {
+    const due = 190_000;
+    expect(resolveAmountPaidToday("", due)).toEqual({
+      ok: true,
+      paidNowMinor: 0,
+      outstandingAfterMinor: due,
+    });
+    expect(farmerBillListDestination(0, due)).toBe("Unpaid");
+    expect(resolveAmountPaidToday("80", due).ok && farmerBillListDestination(8_000, due)).toBe(
+      "Advance",
+    );
+    expect(resolveAmountPaidToday("1900", due)).toMatchObject({ paidNowMinor: due });
+    expect(farmerBillListDestination(due, due)).toBe("Paid");
+    expect(resolveAmountPaidToday("1900.01", due).ok).toBe(false);
+  });
+
+  it("keeps a short payout on Unpaid and sends the remaining payable to Paid", () => {
+    const due = 190_000;
+    expect(issuedFarmerBillPayDestination(0, due)).toBe("Unpaid");
+    expect(issuedFarmerBillPayDestination(8_000, due)).toBe("Unpaid");
+    expect(issuedFarmerBillPayDestination(due, due)).toBe("Paid");
   });
 });

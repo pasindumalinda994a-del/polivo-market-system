@@ -112,6 +112,8 @@ export function BillToBillAllocation({
   const baseId = useId();
   const postingRef = useRef(false);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const onUnsavedChangeRef = useRef(onUnsavedChange);
+  onUnsavedChangeRef.current = onUnsavedChange;
 
   const [stage, setStage] = useState<SettlementViewStage>("entry");
   const [busy, setBusy] = useState(false);
@@ -144,13 +146,18 @@ export function BillToBillAllocation({
 
   const direction = partyKind === "trader" ? "receive" : "pay";
   const applyMode = isApplyExistingFundsMode(mode);
+  const entryUnsaved =
+    stage === "entry" && (amountText.trim() !== "" || Object.keys(amounts).length > 0);
 
   useEffect(() => {
-    onUnsavedChange(
-      stage === "entry" && (amountText.trim() !== "" || Object.keys(amounts).length > 0),
-    );
-    return () => onUnsavedChange(false);
-  }, [stage, amountText, amounts, onUnsavedChange]);
+    onUnsavedChangeRef.current(entryUnsaved);
+  }, [entryUnsaved]);
+
+  // Clear only on unmount. A cleanup tied to callback identity flips the tab
+  // unsaved flag on every keystroke and white-screens the desktop.
+  useEffect(() => {
+    return () => onUnsavedChangeRef.current(false);
+  }, []);
 
   useEffect(() => {
     void loadInitial();

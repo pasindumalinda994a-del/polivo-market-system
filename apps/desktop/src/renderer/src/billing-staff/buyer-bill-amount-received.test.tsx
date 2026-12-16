@@ -210,8 +210,9 @@ function paymentsBridge(order: string[]): {
   preview: ReturnType<typeof vi.fn>;
   post: ReturnType<typeof vi.fn>;
 } {
-  const previewPayment = vi.fn(async () => {
+  const previewPayment = vi.fn(async (input: { amountMinor?: number }) => {
     order.push("preview");
+    const amountMinor = input.amountMinor ?? 8_000;
     return {
       ok: true as const,
       data: {
@@ -219,14 +220,14 @@ function paymentsBridge(order: string[]): {
         partyId: buyer.id,
         direction: "receive",
         method: "cash",
-        amountMinor: 8_000,
+        amountMinor,
         businessDate: workingDate,
         allocations: [
           {
             obligationKind: "trader_bill",
             targetId: "obl-target",
-            appliedAmountMinor: 8_000,
-            remainingAfterMinor: 192_000,
+            appliedAmountMinor: amountMinor,
+            remainingAfterMinor: 200_000 - amountMinor,
             label: "T-444444",
             farmerBillId: null,
           },
@@ -261,19 +262,20 @@ function paymentsBridge(order: string[]): {
   };
 }
 
-describe("Amount received today on buyer bill confirm", () => {
-  it("shows the amount field and Finish + Print with 0 does not call payments", async () => {
+describe("Amount received today on the open buyer bill", () => {
+  it("finishes a blank amount onto Credit without a confirm page or a payment", async () => {
     const user = userEvent.setup();
     const order: string[] = [];
     const payments = paymentsBridge(order);
     installBridges({ order, payments });
     renderBill();
 
-    await user.click(await screen.findByRole("button", { name: "Finish + Print" }));
     expect(await screen.findByLabelText("Amount received today")).toBeTruthy();
-    expect(screen.getByText("Blank or 0 finishes the bill unpaid.")).toBeTruthy();
+    expect(screen.queryByText(/Blank or 0 finishes the bill unpaid/)).toBeNull();
+    expect(screen.queryByText("Credit", { exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirm Finish + Print" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Confirm Finish + Print" }));
+    await user.click(screen.getByRole("button", { name: "Finish + Print" }));
     await waitFor(() => {
       expect(order).toEqual(["finalize", "print"]);
     });
@@ -282,16 +284,15 @@ describe("Amount received today on buyer bill confirm", () => {
     expect(await screen.findByText("T-444444")).toBeTruthy();
   });
 
-  it("finalizes, posts cash for this bill, then prints when an amount is entered", async () => {
+  it("keeps a smaller amount on Credit, then posts that cash and prints", async () => {
     const user = userEvent.setup();
     const order: string[] = [];
     const payments = paymentsBridge(order);
     installBridges({ order, payments });
     renderBill();
 
-    await user.click(await screen.findByRole("button", { name: "Finish + Print" }));
     await user.type(await screen.findByLabelText("Amount received today"), "80");
-    await user.click(screen.getByRole("button", { name: "Confirm Finish + Print" }));
+    await user.click(screen.getByRole("button", { name: "Finish + Print" }));
 
     await waitFor(() => {
       expect(order).toEqual(["finalize", "preview", "post", "print"]);
@@ -328,6 +329,24 @@ describe("Amount received today on buyer bill confirm", () => {
     );
   });
 
+  it("shows Complete for the full amount due and posts that amount", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const payments = paymentsBridge(order);
+    installBridges({ order, payments });
+    renderBill();
+
+    await user.type(await screen.findByLabelText("Amount received today"), "2000");
+    await user.click(screen.getByRole("button", { name: "Finish + Print" }));
+
+    await waitFor(() => {
+      expect(order).toEqual(["finalize", "preview", "post", "print"]);
+    });
+    expect(payments.preview).toHaveBeenCalledWith(
+      expect.objectContaining({ amountMinor: 200_000 }),
+    );
+  });
+
   it("rejects an amount above the bill total before finalize", async () => {
     const user = userEvent.setup();
     const order: string[] = [];
@@ -335,17 +354,13 @@ describe("Amount received today on buyer bill confirm", () => {
     const { finalizeDraft } = installBridges({ order, payments });
     renderBill();
 
-    await user.click(await screen.findByRole("button", { name: "Finish + Print" }));
     await user.type(await screen.findByLabelText("Amount received today"), "2000.01");
     expect(
       await screen.findByText(
         "Amount received today cannot be more than the bill total. Use Receive payment for extra money.",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Confirm Finish + Print" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    expect(screen.getByRole("button", { name: "Finish + Print" })).toHaveProperty("disabled", true);
     expect(finalizeDraft).not.toHaveBeenCalled();
     expect(payments.preview).not.toHaveBeenCalled();
   });
@@ -357,15 +372,128 @@ describe("Amount received today on buyer bill confirm", () => {
     installBridges({ order, payments });
     renderBill(false);
 
-    await user.click(await screen.findByRole("button", { name: "Finish + Print" }));
     const amount = await screen.findByLabelText("Amount received today");
     expect(amount).toHaveProperty("disabled", true);
     expect(screen.getByText(/Missing payments\.receive_trader/)).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Confirm Finish + Print" }));
+    await user.click(screen.getByRole("button", { name: "Finish + Print" }));
     await waitFor(() => {
       expect(order).toEqual(["finalize", "print"]);
     });
     expect(payments.preview).not.toHaveBeenCalled();
+  });
+
+  it("takes a short payment on an open credit bill and leaves it on Credit", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const payments = paymentsBridge(order);
+    const onDraftMutated = vi.fn();
+    const unpaidBill = {
+      ...postedBill,
+      traderShortCode: "KS",
+      traderDisplayName: "Kasun",
+      paymentStatus: "unpaid" as const,
+    };
+    installBridges({ order, payments });
+    (
+      window as { polivoSalesBilling?: { getTraderBill: ReturnType<typeof vi.fn> } }
+    ).polivoSalesBilling = {
+      ...(window as { polivoSalesBilling: object }).polivoSalesBilling,
+      getTraderBill: vi.fn(async () => ({
+        ok: true as const,
+        data: { ...unpaidBill, paymentStatus: "partially_paid" as const },
+      })),
+    };
+    render(
+      <BuyerBillPopup
+        context={{ ...context, draftId: null, billId: postedBill.id }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties={false}
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={onDraftMutated}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const amount = await screen.findByLabelText("Amount received today");
+    expect(screen.getByRole("button", { name: "Take payment" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Receive payment" })).toBeTruthy();
+
+    await user.type(amount, "80");
+    await user.click(screen.getByRole("button", { name: "Take payment" }));
+    await waitFor(() => {
+      expect(payments.preview).toHaveBeenCalledWith(
+        expect.objectContaining({ amountMinor: 8_000 }),
+      );
+    });
+    expect(onDraftMutated).toHaveBeenCalled();
+    expect(await screen.findByText(/stays on Credit/)).toBeTruthy();
+  });
+
+  it("takes the full outstanding on an open credit bill and moves it to Complete", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const payments = paymentsBridge(order);
+    const unpaidBill = {
+      ...postedBill,
+      traderShortCode: "KS",
+      traderDisplayName: "Kasun",
+      paymentStatus: "unpaid" as const,
+    };
+    const getTraderBill = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true as const, data: unpaidBill })
+      .mockResolvedValue({
+        ok: true as const,
+        data: { ...unpaidBill, paymentStatus: "fully_paid" as const },
+      });
+    installBridges({ order, payments });
+    (
+      window as { polivoSalesBilling?: { getTraderBill: typeof getTraderBill } }
+    ).polivoSalesBilling = {
+      ...(window as { polivoSalesBilling: object }).polivoSalesBilling,
+      getTraderBill,
+    };
+    render(
+      <BuyerBillPopup
+        context={{ ...context, draftId: null, billId: postedBill.id }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties={false}
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    await user.type(await screen.findByLabelText("Amount received today"), "2000");
+    await user.click(screen.getByRole("button", { name: "Take payment" }));
+    await waitFor(() => {
+      expect(payments.preview).toHaveBeenCalledWith(
+        expect.objectContaining({ amountMinor: 200_000 }),
+      );
+    });
+    expect(await screen.findByText(/T-444444 is on Complete/)).toBeTruthy();
   });
 });

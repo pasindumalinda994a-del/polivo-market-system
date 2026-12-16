@@ -354,16 +354,21 @@ describe("billing staff dashboard projection", () => {
     expect(body.distinctBuyerBillCount).toBe(3);
     expect(body.distinctFarmerBillCount).toBe(2);
 
-    const received = body.buyerReceived.items.find((row) => row.billId === "tb-partial");
-    const remaining = body.buyerRemaining.items.find((row) => row.billId === "tb-partial");
-    expect(received?.settledAmountMinor).toBe(8_000_000);
-    expect(remaining?.remainingAmountMinor).toBe(2_000_000);
-    expect(received?.billId).toBe(remaining?.billId);
-    expect(body.buyerReceived.items.some((row) => row.billId === "tb-paid")).toBe(true);
+    const received = body.buyerReceived.items.find((row) => row.billId === "tb-paid");
+    const partialCredit = body.buyerRemaining.items.find((row) => row.billId === "tb-partial");
+    const unpaidCredit = body.buyerRemaining.items.find((row) => row.billId === "tb-unpaid");
+    expect(received?.settledAmountMinor).toBe(10_000_000);
+    expect(received?.settlementLabel).toBe("fully_paid");
+    expect(partialCredit?.remainingAmountMinor).toBe(2_000_000);
+    expect(partialCredit?.settlementLabel).toBe("partially_paid");
+    expect(unpaidCredit?.remainingAmountMinor).toBe(10_000_000);
+    expect(unpaidCredit?.settlementLabel).toBe("unpaid");
+    expect(body.buyerReceived.items.some((row) => row.billId === "tb-partial")).toBe(false);
     expect(body.buyerRemaining.items.some((row) => row.billId === "tb-paid")).toBe(false);
     expect(body.buyerOpen.items.some((row) => row.recordId === "tb-paid")).toBe(false);
+    expect(body.buyerOpen.items.some((row) => row.recordId === "tb-unpaid")).toBe(false);
     expect(body.buyerReceived.items.reduce((sum, row) => sum + row.settledAmountMinor, 0)).toBe(
-      18_000_000,
+      10_000_000,
     );
 
     const drafts = body.buyerOpen.items.filter((row) => row.recordKind === "draft");
@@ -374,15 +379,19 @@ describe("billing staff dashboard projection", () => {
       "sale-draft-b",
     );
 
-    const unpaid = body.buyerOpen.items.find((row) => row.recordId === "tb-unpaid");
-    expect(unpaid?.recordKind).toBe("unpaid_bill");
-    expect(unpaid?.billNumber).toBe("T-444446");
+    const unpaidCreditOnOpen = body.buyerOpen.items.find((row) => row.recordId === "tb-unpaid");
+    expect(unpaidCreditOnOpen).toBeUndefined();
 
-    const farmerPaid = body.farmerPaid.items.find((row) => row.billId === "fb-partial");
-    const farmerRemaining = body.farmerRemaining.items.find((row) => row.billId === "fb-partial");
-    expect(farmerPaid?.settledAmountMinor).toBe(5_000_000);
-    expect(farmerRemaining?.remainingAmountMinor).toBe(15_000_000);
-    expect(body.farmerPaid.items).toHaveLength(1);
+    const farmerPartial = body.farmerOpen.items.find((row) => row.recordId === "fb-partial");
+    expect(farmerPartial?.recordKind).toBe("unpaid_bill");
+    expect(farmerPartial?.amountMinor).toBe(15_000_000);
+    expect(body.farmerPaid.items).toHaveLength(0);
+    expect(body.farmerOpen.items.some((row) => row.recordId === "fb-unpaid")).toBe(true);
+    const advance = body.farmerAdvances.items.find((row) => row.paymentId === "pay-advance");
+    expect(advance?.partyShortCode).toBe("FA");
+    expect(advance?.referenceNumber).toBe("P-ADV");
+    expect(advance?.unappliedAmountMinor).toBe(500_000);
+    expect(body.farmerAdvances.items.some((row) => row.paymentId === "pay-farmer")).toBe(false);
 
     const unissued = body.farmerOpen.items.find((row) => row.recordId === "line-unissued");
     expect(unissued?.recordKind).toBe("unissued_entitlement");
@@ -402,12 +411,13 @@ describe("billing staff dashboard projection", () => {
 
     const searched = await app.inject({
       method: "GET",
-      url: "/billing-staff/dashboard?buyerReceivedSearch=t-444445&buyerOpenSearch=ka",
+      url: "/billing-staff/dashboard?buyerReceivedSearch=t-444445&buyerRemainingSearch=t-444445&buyerOpenSearch=ka",
       headers: AUTH_HEADERS,
     });
     expect(searched.statusCode).toBe(200);
     const searchedBody = billingStaffDashboardResponseSchema.parse(searched.json());
-    expect(searchedBody.buyerReceived.items.map((row) => row.billId)).toEqual(["tb-partial"]);
+    expect(searchedBody.buyerReceived.items).toHaveLength(0);
+    expect(searchedBody.buyerRemaining.items.map((row) => row.billId)).toEqual(["tb-partial"]);
     const openDrafts = searchedBody.buyerOpen.items.filter((row) => row.recordKind === "draft");
     expect(openDrafts).toHaveLength(2);
     expect(new Set(openDrafts.map((row) => row.recordId)).size).toBe(2);
@@ -644,12 +654,11 @@ describe("billing staff dashboard projection", () => {
     expect(yBody.distinctBuyerBillCount).toBe(1);
     expect(yBody.distinctFarmerBillCount).toBe(1);
     expect(yBody.buyerReceived.items).toHaveLength(0);
-    expect(yBody.buyerRemaining.items).toHaveLength(0);
-    expect(yBody.buyerOpen.items.map((row) => row.recordId).sort()).toEqual([
-      "sale-y-draft",
-      "tb-y-unpaid",
-    ]);
+    expect(yBody.buyerRemaining.items.map((row) => row.billId)).toEqual(["tb-y-unpaid"]);
+    expect(yBody.buyerRemaining.items[0]?.settlementLabel).toBe("unpaid");
+    expect(yBody.buyerOpen.items.map((row) => row.recordId)).toEqual(["sale-y-draft"]);
     expect(yBody.farmerPaid.items).toHaveLength(0);
+    expect(yBody.farmerAdvances.items).toHaveLength(0);
     expect(yBody.farmerRemaining.items).toHaveLength(0);
     expect(yBody.farmerOpen.items.map((row) => row.recordKind).sort()).toEqual([
       "unissued_entitlement",

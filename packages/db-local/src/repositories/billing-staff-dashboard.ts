@@ -51,7 +51,16 @@ export type BillingStaffRemainingRowRecord = {
   partyShortCode: string;
   billNumber: string;
   remainingAmountMinor: number;
-  settlementLabel: "partially_paid";
+  settlementLabel: "unpaid" | "partially_paid";
+  businessDate: string;
+};
+
+export type BillingStaffAdvanceRowRecord = {
+  paymentId: string;
+  partyId: string;
+  partyShortCode: string;
+  referenceNumber: string;
+  unappliedAmountMinor: number;
   businessDate: string;
 };
 
@@ -105,6 +114,7 @@ export type BillingStaffDashboardRecord = {
   buyerOpen: BillingStaffCardPage<BillingStaffOpenRowRecord>;
   farmerPaid: BillingStaffCardPage<BillingStaffPaidRowRecord>;
   farmerRemaining: BillingStaffCardPage<BillingStaffRemainingRowRecord>;
+  farmerAdvances: BillingStaffCardPage<BillingStaffAdvanceRowRecord>;
   farmerOpen: BillingStaffCardPage<BillingStaffOpenRowRecord>;
   recentLines: BillingStaffCardPage<BillingStaffRecentLineRecord>;
 };
@@ -309,7 +319,11 @@ function loadRemainingCard(
 ): BillingStaffCardPage<BillingStaffRemainingRowRecord> {
   const built =
     kind === "buyer"
-      ? buyerBillSql(`tb.payment_status = 'partially_paid'`, query.search, businessDate)
+      ? buyerBillSql(
+          `tb.payment_status IN ('unpaid', 'partially_paid')`,
+          query.search,
+          businessDate,
+        )
       : farmerBillSql(`fb.payment_status = 'partially_paid'`, query.search, businessDate);
   const ids = listIds(executor, built.sql, [stallId, ...built.params], limit, query.offset);
   const items: BillingStaffRemainingRowRecord[] = [];
@@ -354,40 +368,16 @@ function loadBuyerOpen(
     "COALESCE(s.trader_short_code, t.short_code)",
     "s.id",
   ]);
-  params.push(stallId);
-  let unpaidWhere = `
-    tb.stall_id = ?
-    AND tb.status = 'finalized'
-    AND tb.correction_status = 'active'
-    AND tb.payment_status = 'unpaid'
-    AND tb.total_amount_minor IS NOT NULL
-  `;
-  unpaidWhere = appendBusinessDate(unpaidWhere, params, businessDate, "tb.business_date");
-  unpaidWhere = appendSearch(unpaidWhere, params, query.search, [
-    "COALESCE(tb.trader_short_code, bt.short_code)",
-    "tb.bill_number",
-  ]);
   const rows = executor.db
     .prepare(
-      `SELECT record_kind, record_id, party_id, short_code, bill_number, draft_reference,
-              business_date, recorded_at, amount_minor
-       FROM (
-         SELECT 'draft' AS record_kind, s.id AS record_id, s.trader_id AS party_id,
-                COALESCE(s.trader_short_code, t.short_code) AS short_code,
-                NULL AS bill_number, COALESCE(s.draft_reference, s.id) AS draft_reference,
-                s.business_date AS business_date,
-                s.updated_at AS recorded_at, NULL AS amount_minor
-         FROM sales s
-         INNER JOIN traders t ON t.id = s.trader_id AND t.stall_id = s.stall_id
-         WHERE ${draftWhere}
-         UNION ALL
-         SELECT 'unpaid_bill', tb.id, tb.trader_id,
-                COALESCE(tb.trader_short_code, bt.short_code),
-                tb.bill_number, NULL, tb.business_date, tb.finalized_at, tb.total_amount_minor
-         FROM trader_bills tb
-         INNER JOIN traders bt ON bt.id = tb.trader_id AND bt.stall_id = tb.stall_id
-         WHERE ${unpaidWhere}
-       )
+      `SELECT 'draft' AS record_kind, s.id AS record_id, s.trader_id AS party_id,
+              COALESCE(s.trader_short_code, t.short_code) AS short_code,
+              NULL AS bill_number, COALESCE(s.draft_reference, s.id) AS draft_reference,
+              s.business_date AS business_date,
+              s.updated_at AS recorded_at, NULL AS amount_minor
+       FROM sales s
+       INNER JOIN traders t ON t.id = s.trader_id AND t.stall_id = s.stall_id
+       WHERE ${draftWhere}
        ORDER BY recorded_at DESC, record_id DESC
        LIMIT ? OFFSET ?`,
     )
@@ -403,7 +393,7 @@ function loadFarmerOpen(
   businessDate: string | undefined,
 ): BillingStaffCardPage<BillingStaffOpenRowRecord> {
   const params: Array<string | number> = [stallId];
-  let unpaidWhere = `fb.stall_id = ? AND fb.status = 'finalized' AND fb.payment_status = 'unpaid'`;
+  let unpaidWhere = `fb.stall_id = ? AND fb.status = 'finalized' AND fb.payment_status IN ('unpaid', 'partially_paid')`;
   unpaidWhere = appendBusinessDate(unpaidWhere, params, businessDate, "fb.business_date");
   unpaidWhere = appendSearch(unpaidWhere, params, query.search, [
     "fb.farmer_short_code",
@@ -528,7 +518,7 @@ function hydrateOpenPage(
       kind === "buyer"
         ? getTraderBillById(executor, stallId, recordId)
         : getFarmerBillById(executor, stallId, recordId);
-    if (settlement === null || bill === null || settlement.paymentStatus !== "unpaid") {
+    if (settlement === null || bill === null) {
       continue;
     }
     const partyIdFromBill = "traderId" in bill ? bill.traderId : bill.farmerId;
@@ -545,25 +535,82 @@ function hydrateOpenPage(
       remainingAmountMinor: settlement.remainingMinor,
       paymentStatus: settlement.paymentStatus,
     });
-    if (classified.unpaid === null) {
+    const openAmount =
+      classified.unpaid?.outstandingAmountMinor ??
+      (kind === "farmer" ? classified.remaining?.remainingAmountMinor : undefined);
+    const openBill = classified.unpaid ?? (kind === "farmer" ? classified.remaining : null);
+    if (openAmount === undefined || openBill === null) {
       continue;
     }
     items.push({
       recordKind: "unpaid_bill",
-      recordId: classified.unpaid.billId,
-      partyId: classified.unpaid.partyId,
-      partyShortCode: classified.unpaid.partyShortCode,
-      billNumber: classified.unpaid.billNumber,
+      recordId: openBill.billId,
+      partyId: openBill.partyId,
+      partyShortCode: openBill.partyShortCode,
+      billNumber: openBill.billNumber,
       draftReference: null,
-      amountMinor: classified.unpaid.outstandingAmountMinor,
+      amountMinor: openAmount,
       settlementLabel: "unpaid",
-      businessDate: classified.unpaid.businessDate,
+      businessDate: openBill.businessDate,
       recordedAt,
     });
   }
   return {
     items,
     nextCursor: rows.length > limit ? String(offset + limit) : null,
+  };
+}
+
+function loadFarmerAdvances(
+  executor: DbExecutor,
+  stallId: string,
+  query: BillingStaffCardQuery,
+  limit: number,
+  businessDate: string | undefined,
+): BillingStaffCardPage<BillingStaffAdvanceRowRecord> {
+  const params: Array<string | number> = [stallId];
+  let where = `
+    p.stall_id = ?
+    AND p.party_kind = 'farmer'
+    AND p.direction = 'pay'
+    AND p.status = 'posted'
+    AND p.reverses_payment_id IS NULL
+    AND p.reversed_by_payment_id IS NULL
+  `;
+  where = appendBusinessDate(where, params, businessDate, "p.business_date");
+  where = appendSearch(where, params, query.search, ["f.short_code", "p.reference_number"]);
+  const rows = executor.db
+    .prepare(
+      `SELECT payment_id, party_id, short_code, reference_number, business_date, paid_at, unapplied_minor
+       FROM (
+         SELECT p.id AS payment_id, p.farmer_id AS party_id, f.short_code AS short_code,
+                p.reference_number AS reference_number, p.business_date AS business_date,
+                p.paid_at AS paid_at,
+                p.amount_minor - COALESCE((
+                  SELECT SUM(a.applied_amount_minor)
+                  FROM payment_allocations a
+                  WHERE a.stall_id = p.stall_id AND a.payment_id = p.id AND a.status = 'active'
+                ), 0) AS unapplied_minor
+         FROM payments p
+         INNER JOIN farmers f ON f.id = p.farmer_id AND f.stall_id = p.stall_id
+         WHERE ${where}
+       )
+       WHERE unapplied_minor > 0
+       ORDER BY paid_at DESC, payment_id DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...params, limit + 1, query.offset) as Array<Record<string, unknown>>;
+  const page = rows.slice(0, limit);
+  return {
+    items: page.map((row) => ({
+      paymentId: requireString(row["payment_id"], "payment_id"),
+      partyId: requireString(row["party_id"], "party_id"),
+      partyShortCode: requireString(row["short_code"], "short_code"),
+      referenceNumber: requireString(row["reference_number"], "reference_number"),
+      unappliedAmountMinor: moneyMinorFromSqliteInteger(row["unapplied_minor"]),
+      businessDate: requireCalendarDate(row["business_date"], "business_date"),
+    })),
+    nextCursor: rows.length > limit ? String(query.offset + limit) : null,
   };
 }
 
@@ -678,7 +725,7 @@ function readDashboard(
       input.buyerReceived,
       limit,
       "buyer",
-      `tb.payment_status IN ('fully_paid', 'partially_paid')`,
+      `tb.payment_status = 'fully_paid'`,
       businessDate,
     ),
     buyerRemaining: loadRemainingCard(
@@ -696,7 +743,7 @@ function readDashboard(
       input.farmerPaid,
       limit,
       "farmer",
-      `fb.payment_status IN ('fully_paid', 'partially_paid')`,
+      `fb.payment_status = 'fully_paid'`,
       businessDate,
     ),
     farmerRemaining: loadRemainingCard(
@@ -705,6 +752,13 @@ function readDashboard(
       input.farmerRemaining,
       limit,
       "farmer",
+      businessDate,
+    ),
+    farmerAdvances: loadFarmerAdvances(
+      executor,
+      stallId,
+      input.farmerRemaining,
+      limit,
       businessDate,
     ),
     farmerOpen: loadFarmerOpen(executor, stallId, input.farmerOpen, limit, businessDate),

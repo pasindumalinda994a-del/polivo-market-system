@@ -625,14 +625,38 @@ export type UnsettledTemporaryPartyActivity = {
 };
 
 /**
- * Checks whether a temporary buyer still has an open draft or an unpaid/partially-paid
- * active finalized buyer bill. While unsettled, the temporary code is held for that bill
- * and cannot be reused for another new bill.
+ * Reports an unpaid or partially paid finalized buyer bill before any open draft.
+ * A posted bill still holds a temporary code. An open draft alone does not: a later
+ * working date may start its own draft, and the same date is enforced elsewhere.
  */
 export function findUnsettledTemporaryBuyerActivity(
   executor: DbExecutor,
   input: { stallId: string; traderId: string; excludeSaleId?: string },
 ): UnsettledTemporaryPartyActivity | null {
+  const billRow = executor.db
+    .prepare(
+      `SELECT id, bill_number, payment_status
+       FROM trader_bills
+       WHERE stall_id = ?
+         AND trader_id = ?
+         AND status = 'finalized'
+         AND correction_status = 'active'
+         AND payment_status IN ('unpaid', 'partially_paid')
+       ORDER BY finalized_at DESC, id ASC
+       LIMIT 1`,
+    )
+    .get(input.stallId, input.traderId) as
+    | { id: string; bill_number: string; payment_status: string }
+    | undefined;
+  if (billRow !== undefined) {
+    return {
+      kind: "unsettled_trader_bill",
+      recordId: billRow.id,
+      reference: billRow.bill_number,
+      paymentStatus: billRow.payment_status,
+    };
+  }
+
   const draftRow = executor.db
     .prepare(
       `SELECT id, draft_reference
@@ -655,30 +679,6 @@ export function findUnsettledTemporaryBuyerActivity(
       kind: "open_draft",
       recordId: draftRow.id,
       reference: draftRow.draft_reference ?? draftRow.id,
-    };
-  }
-
-  const billRow = executor.db
-    .prepare(
-      `SELECT id, bill_number, payment_status
-       FROM trader_bills
-       WHERE stall_id = ?
-         AND trader_id = ?
-         AND status = 'finalized'
-         AND correction_status = 'active'
-         AND payment_status IN ('unpaid', 'partially_paid')
-       ORDER BY finalized_at DESC, id ASC
-       LIMIT 1`,
-    )
-    .get(input.stallId, input.traderId) as
-    | { id: string; bill_number: string; payment_status: string }
-    | undefined;
-  if (billRow !== undefined) {
-    return {
-      kind: "unsettled_trader_bill",
-      recordId: billRow.id,
-      reference: billRow.bill_number,
-      paymentStatus: billRow.payment_status,
     };
   }
 

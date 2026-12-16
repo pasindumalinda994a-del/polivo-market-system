@@ -59,7 +59,16 @@ export const billingStaffRemainingRowSchema = z.strictObject({
   partyShortCode: shortCodeSchema,
   billNumber: billNumberSchema,
   remainingAmountMinor: nonNegativeMoneyMinorSchema,
-  settlementLabel: z.literal("partially_paid"),
+  settlementLabel: z.enum(["unpaid", "partially_paid"]),
+  businessDate: calendarDateSchema,
+});
+
+export const billingStaffAdvanceRowSchema = z.strictObject({
+  paymentId: opaqueIdSchema,
+  partyId: opaqueIdSchema,
+  partyShortCode: shortCodeSchema,
+  referenceNumber: z.string().min(1).max(64),
+  unappliedAmountMinor: nonNegativeMoneyMinorSchema,
   businessDate: calendarDateSchema,
 });
 
@@ -116,12 +125,14 @@ export const billingStaffDashboardResponseSchema = z.strictObject({
   buyerOpen: cardPage(billingStaffOpenRowSchema),
   farmerPaid: cardPage(billingStaffPaidRowSchema),
   farmerRemaining: cardPage(billingStaffRemainingRowSchema),
+  farmerAdvances: cardPage(billingStaffAdvanceRowSchema),
   farmerOpen: cardPage(billingStaffOpenRowSchema),
   recentLines: cardPage(billingStaffRecentLineSchema),
 });
 
 export type BillingStaffPaidRow = z.infer<typeof billingStaffPaidRowSchema>;
 export type BillingStaffRemainingRow = z.infer<typeof billingStaffRemainingRowSchema>;
+export type BillingStaffAdvanceRow = z.infer<typeof billingStaffAdvanceRowSchema>;
 export type BillingStaffOpenRow = z.infer<typeof billingStaffOpenRowSchema>;
 export type BillingStaffRecentLine = z.infer<typeof billingStaffRecentLineSchema>;
 export type BillingStaffDashboardResponse = z.infer<typeof billingStaffDashboardResponseSchema>;

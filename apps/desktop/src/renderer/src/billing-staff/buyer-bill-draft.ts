@@ -409,9 +409,10 @@ export type OpenWorkingDraftCandidate = {
 };
 
 /**
- * One open draft per buyer per working date (or any date when `businessDate` is null).
+ * One open draft per buyer per working date.
  * Prefer the latest draft that already has lines. If every match is empty, use the latest empty one.
- * Pass `businessDate: null` for temporary buyers that may hold only one open draft across dates.
+ * A null `businessDate` matches every listed draft. Buyer entry always passes the working date,
+ * so a previous day's draft is not treated as today's bill.
  */
 export function pickOpenWorkingDraft(
   items: readonly OpenWorkingDraftCandidate[],

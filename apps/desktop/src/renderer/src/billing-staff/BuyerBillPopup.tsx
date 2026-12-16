@@ -309,7 +309,7 @@ export function BuyerBillPopup({
   const [dropEntryConfirm, setDropEntryConfirm] = useState(false);
   /** Confirmation popup before deleting a draft line (inline button, sidebar button, or Delete key). */
   const [deleteConfirmLine, setDeleteConfirmLine] = useState<BuyerBillAcceptedLine | null>(null);
-  const [, setAdrPreview] = useState<SalePreviewResponse | null>(null);
+  const [adrPreview, setAdrPreview] = useState<SalePreviewResponse | null>(null);
   const [history, setHistory] = useState<TraderBillListItem[]>([]);
   const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
   const [recall, setRecall] = useState<BuyerBillRecallMemory>(emptyRecallMemory());
@@ -426,8 +426,11 @@ export function BuyerBillPopup({
   ]);
 
   useEffect(() => {
+    if (settlementMode !== null) {
+      return;
+    }
     onUnsavedChange(viewMode === "draft" && (dirty || entryDirty));
-  }, [dirty, entryDirty, onUnsavedChange, viewMode]);
+  }, [dirty, entryDirty, onUnsavedChange, settlementMode, viewMode]);
 
   useEffect(() => {
     if (!context.billId || !window.polivoSalesBilling) {
@@ -459,7 +462,7 @@ export function BuyerBillPopup({
     const code =
       buyer && buyer.shortCode.trim() && buyer.shortCode !== "?"
         ? buyer.shortCode
-        : postedBill?.traderShortCode ?? null;
+        : (postedBill?.traderShortCode ?? null);
     onBillTabMetaChangeRef.current?.({
       partyId: buyer?.id ?? postedBill?.traderId ?? null,
       partyShortCode: code,
@@ -518,6 +521,54 @@ export function BuyerBillPopup({
       );
     }
     setSettlementMode(null);
+    onDraftMutated();
+  }
+
+  async function takePostedPayment(): Promise<void> {
+    if (!postedBill || !canReceive || busy || !window.polivoPayments) {
+      return;
+    }
+    const due =
+      obligationRemainingMinor !== null
+        ? obligationRemainingMinor
+        : postedBillOutstandingMinor(postedBill);
+    if (due === null || due <= 0) {
+      return;
+    }
+    const amount = resolveAmountReceivedToday(amountReceivedText, due);
+    if (!amount.ok || amount.receivedNowMinor <= 0) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const receipt = await postCurrentBillCashReceipt({
+      partyId: postedBill.traderId,
+      billId: postedBill.id,
+      amountMinor: amount.receivedNowMinor,
+      businessDate: postedBill.businessDate,
+      idempotencyKey: newClientId("receipt"),
+    });
+    if (!receipt.ok) {
+      setBusy(false);
+      setError(receipt.message);
+      return;
+    }
+    let bill = postedBill;
+    if (window.polivoSalesBilling) {
+      const refreshed = await window.polivoSalesBilling.getTraderBill(postedBill.id);
+      if (refreshed.ok) {
+        bill = refreshed.data as TraderBillRecordDto;
+        setPostedBill(bill);
+        await refreshBuyerSettlementReads(bill);
+      }
+    }
+    setAmountReceivedText("");
+    setBusy(false);
+    setInfo(
+      bill.paymentStatus === "fully_paid"
+        ? `Payment recorded. ${bill.billNumber} is on Complete.`
+        : `Payment recorded. ${bill.billNumber} stays on Credit.`,
+    );
     onDraftMutated();
   }
 
@@ -784,6 +835,9 @@ export function BuyerBillPopup({
       setFarmerSeedQuery("");
       setFocusTarget("farmer");
     }
+    if (draft.lines.length > 0) {
+      await refreshAdrPreview(draft.id);
+    }
     return accepted;
   }
 
@@ -884,9 +938,7 @@ export function BuyerBillPopup({
     setBusy(false);
     if (!result.ok) {
       if (result.conflict && buyer) {
-        const lookup = await lookupWorkingDraft(buyer.id, createDate ?? null, {
-          anyDate: buyer.registrationClassification === "temporary",
-        });
+        const lookup = await lookupWorkingDraft(buyer.id, createDate ?? null);
         if (lookup.status === "opened") {
           setInfo("Opened the existing working bill.");
           setError(null);
@@ -914,7 +966,11 @@ export function BuyerBillPopup({
 
   async function persistLines(
     nextLines: BuyerBillAcceptedLine[],
-  ): Promise<{ draft: SaleDraftRecordDto; lines: BuyerBillAcceptedLine[]; reopened: boolean } | null> {
+  ): Promise<{
+    draft: SaleDraftRecordDto;
+    lines: BuyerBillAcceptedLine[];
+    reopened: boolean;
+  } | null> {
     if (!canEditDraft && !(saleId === null && canCreate)) {
       setError("Missing bills.edit_draft capability.");
       return null;
@@ -1378,29 +1434,36 @@ export function BuyerBillPopup({
       buyer,
     });
     setConfirmSummary(summary);
-    setAmountReceivedText("");
     setFinalizeIntent(intent);
     printAfterFinalizeRef.current = intent === "finish_and_print";
-    setViewMode("confirm");
-    setInfo("Confirm finalization. Leave Amount received today blank to finish unpaid.");
+    const amountReceived = resolveAmountReceivedToday(
+      canReceive ? amountReceivedText : "",
+      summary.finalTotalMinor,
+    );
+    if (!amountReceived.ok) {
+      setError(amountReceived.message);
+      return;
+    }
+    await confirmFinalize(summary);
   }
 
-  async function confirmFinalize(): Promise<void> {
+  async function confirmFinalize(summaryOverride?: FinalizeConfirmSummary): Promise<void> {
     if (!enterGuard.current.begin({ repeat: false })) {
       return;
     }
     try {
-      if (!effectiveCanFinalize || !window.polivoSalesBilling || !saleId || !confirmSummary) {
+      const summary = summaryOverride ?? confirmSummary;
+      if (!effectiveCanFinalize || !window.polivoSalesBilling || !saleId || !summary) {
         return;
       }
-      if (!confirmSummary.readyToFinalize || !confirmSummary.calculationFingerprint) {
+      if (!summary.readyToFinalize || !summary.calculationFingerprint) {
         setError("Review is not ready. Return to the draft and refresh the calculation.");
         setViewMode("draft");
         return;
       }
       const amountReceived = resolveAmountReceivedToday(
         canReceive ? amountReceivedText : "",
-        confirmSummary.finalTotalMinor,
+        summary.finalTotalMinor,
       );
       if (!amountReceived.ok) {
         setError(amountReceived.message);
@@ -1416,8 +1479,8 @@ export function BuyerBillPopup({
       finalizeKeyRef.current = key;
       finalizeInFlightRef.current = true;
       const payload = {
-        expectedRevision: confirmSummary.draftRevision,
-        expectedCalculationFingerprint: confirmSummary.calculationFingerprint,
+        expectedRevision: summary.draftRevision,
+        expectedCalculationFingerprint: summary.calculationFingerprint,
       };
       await window.polivoSalesBilling.setFinalizeRecovery({
         saleId,
@@ -1466,7 +1529,7 @@ export function BuyerBillPopup({
             partyId: buyer?.id ?? bill.traderId,
             billId: bill.id,
             amountMinor: receivedNowMinor,
-            businessDate: confirmSummary.workingDate,
+            businessDate: summary.workingDate,
             idempotencyKey: newClientId("receipt"),
           });
           if (!receipt.ok) {
@@ -1716,19 +1779,13 @@ export function BuyerBillPopup({
   async function lookupWorkingDraft(
     traderId: string,
     date: string | null,
-    options: { anyDate?: boolean } = {},
   ): Promise<WorkingDraftLookup> {
-    const anyDate = options.anyDate === true;
-    if (
-      (!anyDate && !date) ||
-      !window.polivoSalesBilling?.listDrafts ||
-      !window.polivoSalesBilling.getDraft
-    ) {
+    if (!date || !window.polivoSalesBilling?.listDrafts || !window.polivoSalesBilling.getDraft) {
       return { status: "none" };
     }
     const listed = await window.polivoSalesBilling.listDrafts({
       traderId,
-      ...(anyDate || !date ? {} : { businessDate: date }),
+      businessDate: date,
       limit: 20,
     });
     if (!listed.ok) {
@@ -1736,7 +1793,7 @@ export function BuyerBillPopup({
       return { status: "unavailable" };
     }
     const data = listed.data as { items?: OpenWorkingDraftCandidate[] };
-    const picked = pickOpenWorkingDraft(data.items ?? [], anyDate ? null : date);
+    const picked = pickOpenWorkingDraft(data.items ?? [], date);
     if (!picked) {
       return { status: "none" };
     }
@@ -1973,10 +2030,9 @@ export function BuyerBillPopup({
 
   async function commitBuyer(party: PartyRecord): Promise<void> {
     const lookupDate = workingDateScope || context.workingDate;
-    const anyDate = party.registrationClassification === "temporary";
-    if ((lookupDate || anyDate) && window.polivoSalesBilling) {
+    if (lookupDate && window.polivoSalesBilling) {
       setBusy(true);
-      const lookup = await lookupWorkingDraft(party.id, lookupDate, { anyDate });
+      const lookup = await lookupWorkingDraft(party.id, lookupDate);
       setBusy(false);
       if (lookup.status === "opened") {
         setInfo("Opened the working bill for this buyer.");
@@ -2158,6 +2214,15 @@ export function BuyerBillPopup({
   }
 
   const summary = summarizeBuyerBillLines(lines);
+  const draftDueMinor =
+    adrPreview?.readyToFinalize && typeof adrPreview.totalTraderPaysMinor === "number"
+      ? adrPreview.totalTraderPaysMinor
+      : summary.netBuyerTotalMinor;
+  const draftAmount = resolveAmountReceivedToday(
+    canReceive ? amountReceivedText : "",
+    draftDueMinor,
+  );
+  const finishAmountBlocked = canReceive && !draftAmount.ok;
   const billNumberLabel =
     viewMode === "posted" && postedBill
       ? postedBill.billNumber
@@ -2175,7 +2240,8 @@ export function BuyerBillPopup({
     viewMode === "draft" &&
     saleId !== null &&
     lines.length > 0 &&
-    !entryDirty;
+    !entryDirty &&
+    !finishAmountBlocked;
 
   if (!hostAvailable) {
     return (
@@ -2289,6 +2355,16 @@ export function BuyerBillPopup({
       : postedBill.paymentStatus === "fully_paid"
         ? "Bill is fully paid."
         : null;
+    const postedAmount =
+      outstandingMinor !== null && outstandingMinor > 0
+        ? resolveAmountReceivedToday(canReceive ? amountReceivedText : "", outstandingMinor)
+        : null;
+    const takePaymentDisabled =
+      settlementDisabledReason !== null ||
+      postedAmount === null ||
+      !postedAmount.ok ||
+      postedAmount.receivedNowMinor <= 0 ||
+      busy;
     return (
       <div className={POPUP_VIEW} aria-label="Posted buyer bill">
         <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--bg-navigation)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
@@ -2442,8 +2518,29 @@ export function BuyerBillPopup({
           </div>
         </section>
         {canPrint ? <PrintActions documentKind="buyer_bill" documentId={postedBill.id} /> : null}
+        {outstandingMinor !== null && outstandingMinor > 0 ? (
+          <AmountReceivedControl
+            id={`${baseId}-received-today`}
+            value={amountReceivedText}
+            disabled={!canReceive || busy}
+            dueMinor={outstandingMinor}
+            blockedMessage={canReceive ? null : MISSING_RECEIVE_CAPABILITY_MESSAGE}
+            onChange={(value) => {
+              setAmountReceivedText(value);
+              setError(null);
+            }}
+          />
+        ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              disabled={takePaymentDisabled}
+              title={settlementDisabledReason ?? undefined}
+              onClick={() => void takePostedPayment()}
+            >
+              Take payment
+            </Button>
             <Button
               type="button"
               disabled={settlementDisabledReason !== null}
@@ -2615,11 +2712,7 @@ export function BuyerBillPopup({
                   </p>
                 ) : amountReceived && !amountReceived.ok ? (
                   <p className="text-xs text-destructive">{amountReceived.message}</p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    Blank or 0 finishes the bill unpaid.
-                  </p>
-                )}
+                ) : null}
               </div>
               <div className="flex items-baseline justify-between border-t border-border pt-2.5">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
@@ -3515,6 +3608,17 @@ export function BuyerBillPopup({
             className="space-y-2 rounded-lg border border-border bg-bg-surface p-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
             aria-label="Buyer bill actions"
           >
+            <AmountReceivedControl
+              id={`${baseId}-received-today`}
+              value={amountReceivedText}
+              disabled={!canReceive || busy}
+              dueMinor={draftDueMinor}
+              blockedMessage={canReceive ? null : MISSING_RECEIVE_CAPABILITY_MESSAGE}
+              onChange={(value) => {
+                setAmountReceivedText(value);
+                setError(null);
+              }}
+            />
             <div className="space-y-1.5">
               <Button
                 type="button"
@@ -3695,6 +3799,45 @@ export function BuyerBillPopup({
             </Button>
           </div>
         </Alert>
+      ) : null}
+    </div>
+  );
+}
+
+function AmountReceivedControl({
+  id,
+  value,
+  disabled,
+  dueMinor,
+  blockedMessage,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  dueMinor: number;
+  blockedMessage: string | null;
+  onChange: (value: string) => void;
+}) {
+  const resolved = resolveAmountReceivedToday(disabled ? "" : value, dueMinor);
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id}>Amount received today</Label>
+      <Input
+        id={id}
+        fieldSize="entry"
+        className="text-right tabular-nums"
+        inputMode="decimal"
+        autoComplete="off"
+        disabled={disabled}
+        value={value}
+        placeholder="0"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {blockedMessage ? (
+        <p className="text-xs text-muted-foreground">{blockedMessage}</p>
+      ) : !resolved.ok ? (
+        <p className="text-xs text-destructive">{resolved.message}</p>
       ) : null}
     </div>
   );

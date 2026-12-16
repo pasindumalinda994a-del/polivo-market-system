@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  classifyDashboardBill,
-  contributesToPostedBillTotal,
-  distinctBillCount,
-} from "./billing-staff-dashboard.js";
+import { classifyDashboardBill, contributesToPostedBillTotal } from "./billing-staff-dashboard.js";
 
 const BUYER_PARTIAL = {
   billId: "bill-partial",
@@ -33,17 +29,15 @@ describe("classifyDashboardBill", () => {
     expect(classified.unpaid).toBeNull();
   });
 
-  it("keeps one bill id on the paid and remaining cards for a partial settlement", () => {
+  it("places a half-paid bill only on the credit card", () => {
     const classified = classifyDashboardBill(BUYER_PARTIAL);
-    expect(classified.paid?.settledAmountMinor).toBe(8_000_000);
-    expect(classified.paid?.settlementLabel).toBe("partially_paid");
+    expect(classified.paid).toBeNull();
     expect(classified.remaining?.remainingAmountMinor).toBe(2_000_000);
-    expect(classified.paid?.billId).toBe(classified.remaining?.billId);
+    expect(classified.remaining?.settlementLabel).toBe("partially_paid");
     expect(classified.unpaid).toBeNull();
-    expect(distinctBillCount([classified.paid!.billId, classified.remaining!.billId])).toBe(1);
   });
 
-  it("keeps an unpaid finalized bill off the paid and remaining cards", () => {
+  it("places an unpaid finalized bill on the credit card", () => {
     const classified = classifyDashboardBill({
       ...BUYER_PARTIAL,
       settledAmountMinor: 0,
@@ -51,7 +45,8 @@ describe("classifyDashboardBill", () => {
       paymentStatus: "unpaid",
     });
     expect(classified.paid).toBeNull();
-    expect(classified.remaining).toBeNull();
+    expect(classified.remaining?.remainingAmountMinor).toBe(10_000_000);
+    expect(classified.remaining?.settlementLabel).toBe("unpaid");
     expect(classified.unpaid?.outstandingAmountMinor).toBe(10_000_000);
     expect(classified.unpaid?.billNumber).toBe("T-444445");
   });

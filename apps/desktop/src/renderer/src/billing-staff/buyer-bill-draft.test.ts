@@ -287,7 +287,7 @@ describe("buyer-bill-draft", () => {
     expect(pickOpenWorkingDraft([], "2026-12-08")).toBeNull();
   });
 
-  it("picks any-date open draft when businessDate is null (temporary buyer)", () => {
+  it("matches every listed draft when businessDate is null", () => {
     const picked = pickOpenWorkingDraft(
       [
         {

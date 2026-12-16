@@ -540,6 +540,7 @@ export default function App() {
                 hostAvailable={hostAvailable}
                 signedIn={signedIn}
                 canRead={canCreateBill || canEditDraft || canFinalizeBill}
+                canEditDraft={canEditDraft}
                 canIssue={canFinalizeBill}
                 canPrint={canPrintDocuments}
                 canPay={canPayFarmer}
@@ -554,6 +555,7 @@ export default function App() {
                 onRequestClose={helpers.onRequestClose}
                 onShiftToSideList={() => helpers.onShiftToSideList("farmer")}
                 onBillTabMetaChange={helpers.onBillTabMetaChange}
+                onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
               />
             );
           }

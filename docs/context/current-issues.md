@@ -3125,3 +3125,469 @@ In-bill recent-drafts carousel remained as a second draft-browse path beside the
 
 - Desktop Vitest: `buyer-bill-shift` 10/10; renderer typecheck clean.
 - Live Electron confirmation pending operator.
+
+
+## 73. New day starts a new bill when a draft already exists (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop + stall-service restart & retest pending  
+**Environment** Billing Staff new Buyer Bill (F10) and new Farmer Bill (F9)
+
+### Symptom (owner)
+
+Today had no bill yet. Typing `gh.` and Enter on a new buyer bill opened the previous day's draft. A new day should still start a new bill when a draft already exists for that buyer. The same rule should apply to farmers.
+
+### Root cause
+
+Issue #62 reopened **any** open draft for a temporary buyer, with no working-date filter. `commitBuyer` listed drafts without `businessDate`, and `assertTemporaryBuyerReusableForNewDraft` treated every open draft as the same-day conflict, so a later day's create was pulled back onto yesterday's draft.
+
+### Fix (code, 2026-12-16)
+
+- `BuyerBillPopup.tsx`: Buyer select and create-conflict recovery look up drafts for the working date only. A previous-day draft stays closed; Enter starts a blank **New** bill for today. The same day still reopens that day's draft.
+- `party-identity.ts`: An open draft no longer blocks a temporary buyer. Same-day duplicates stay on `findOpenSaleDraftId`. An unpaid or partly paid finalized bill still blocks reuse until it is fully received.
+- `parties.ts`: Unsettled finalized bills are reported before open drafts, so a draft cannot hide an unpaid posted bill.
+- Farmer Bill already starts preparation for the selected working date and does not open yesterday's issued bill. A regression test locks that: today's source-line request only, no `getBill` for yesterday.
+
+### Operator retest (do this next)
+
+1. Restart `stall-service`, then reload `pnpm dev:desktop`.
+2. New buyer bill, type `gh.` (a buyer whose only open draft is from a previous day), Enter → top shows **New** and today's date, not yesterday's `D-` number.
+3. Add a line and save. Type `gh.` again the same day → today's draft reopens with that line.
+4. Open yesterday from Buyer Drafts on that date → yesterday's lines are still there.
+5. New farmer bill, type a farmer who has yesterday's unissued lines or an unpaid bill → preparation stays on today and does not open yesterday's issued bill.
+
+### Verification so far
+
+- Integration: `stall-service.party-identity.test.ts` — 5/5 passed (later-day create 201, same-day create 409, earlier draft still updates, unpaid finalized bill still 409 with the settlement message).
+- Desktop Vitest: `buyer-bill-shift`, `buyer-bill-draft`, `farmer-bill-popup` — 3 files / 39 passed.
+- Typecheck: `@polivo/desktop` and `@polivo/stall-service` clean. Rebuilt `@polivo/db-local`.
+- Live Electron confirmation pending operator (restart `stall-service`, then reload `pnpm dev:desktop`).
+
+## 74. Unissued farmer row opens a blank farmer bill (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff right Farmer list, Unpaid tab, unissued row
+
+### Symptom (owner)
+
+Selecting the right-pane farmer row `gh` / `Unissued · 6 lines` opened a farmer bill that did not show that farmer or those lines.
+
+### Root cause
+
+The row passed the farmer id into the new tab. Before `polivoFarmers.get` finished, the farmer bill title effect published `partyId: null`. That patch replaced the tab context, cancelled the fetch, and left preparation on an empty short-code field, so the unissued lines never loaded.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: The title effect waits until a farmer or an issued bill is loaded. A null farmer no longer clears the id that opened the tab.
+- `BillingStaffWorkspace.tsx`: Click and Enter on a farmer unissued row pass `Unissued · N lines` as the tab label. The row business date was already the working date, so the source list is that day only.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. On the right Farmer list, click `gh` / `Unissued · 6 lines`.
+3. The open tab reads `gh · Unissued · 6 lines`, the farmer chip shows `gh`, and those lines are in the preparation table.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` and `BillingStaffWorkspace` — 2 files / 46 passed (farmer id kept until load; unissued row opens with farmer, label, and date).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 75. Edit a draft line from the farmer bill (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill preparation
+
+### Symptom (owner)
+
+The farmer bill could not be edited. A source line should open an edit view in the same frame as Return and Bill-to-bill.
+
+### Root cause
+
+Preparation only selected source lines. Posted buyer sales and issued farmer bills stay immutable. A line that is still on an open buyer draft had no path from this screen into the existing draft update.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: **Edit line** opens a nested view for the focused source row. Back and Esc return to preparation and do not close the tab. Shift, Return, Pay, and Record advance keep their own guards.
+- `FarmerDraftLineEdit.tsx`: A draft line loads that buyer draft and can change vegetable, package, gross kg, price, package qty, and man rent. Save sends `updateDraft` for that line and writes every other line on the draft back unchanged. The farmer on the line stays the farmer already stored. A posted source shows a lock and does not call `updateDraft`. Issued `F-` bills are unchanged.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open an unissued farmer row that includes a draft source. **Edit line**, change gross kg, **Save line**. The table reloads, and the buyer draft for that day has the new weight.
+3. **Edit line** on a posted buyer source. The view explains the line is not changed here. History (F8) remains the correction path.
+4. On an issued farmer bill, Return and Pay farmer still open, and there is no Edit line action.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 16/16 (draft save keeps the other line, conflict does not refresh, posted source does not call `updateDraft`, Shift inside Edit line does not clear the farmer, missing `bills.edit_draft` cannot save, Return and Pay farmer still open). `BillingStaffWorkspace` 37/37.
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 76. Edit line opens over the farmer bill (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill preparation
+
+### Symptom (owner)
+
+Edit line replaced the farmer bill. It should open as a popup, with the bill still on screen.
+
+### Root cause
+
+Issue #75 mounted the edit form in place of preparation, the same takeover used by Return and Bill-to-bill.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: **Edit line** opens a dialog over preparation. Esc and Back close the dialog and leave the farmer tab open. Shift still does not clear the farmer while the dialog is open.
+- `FarmerDraftLineEdit.tsx`: The form sizes to the dialog. Draft save, the posted-source lock, and issued farmer bills are unchanged.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. On a farmer bill, **Edit line**. The form opens over the source table.
+3. Save a draft line. The dialog closes and the table reloads.
+4. **Edit line** on a posted source shows the lock only. Esc returns to the same bill.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 16/16 (preparation stays mounted behind the dialog; Escape closes the dialog; Shift does not clear the farmer; draft save, conflict, posted lock, and issued Return / Pay still hold).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 77. Edit the buyer from the farmer bill (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill, Edit line dialog
+
+### Symptom (owner)
+
+The buyer should also be editable from the farmer bill.
+
+### Root cause
+
+Edit line could change vegetable, package, weight, price, quantity, and man rent, then always sent the loaded buyer back. The buyer is stored once on the draft (`traderId`), so the dialog had no way to choose a different buyer.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerDraftLineEdit.tsx`: A draft line shows the buyer short-code chip. **Change** opens the buyer selector inside this dialog. Save sends the selected buyer. That moves the whole draft, including lines for other farmers. If that buyer already has an open draft on the same date, the dialog shows the conflict and writes nothing. Missing `parties.register_edit` leaves the chip read-only. A posted source stays locked and does not call `updateDraft`.
+- `FarmerBillPopup.tsx`: Passes `canManageParties` into the dialog. Issued farmer bills are unchanged.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. On a draft source, **Edit line**, **Change** the buyer, and save. That draft, including its other lines, belongs to the new buyer.
+3. If that buyer already has an open draft today, the dialog shows the conflict and leaves both drafts as they were.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 18/18 (choosing another buyer sends that `traderId` and keeps both lines; a same-day conflict stays on the dialog and does not refresh; a posted source still does not call `updateDraft`).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 78. Click a farmer line to update it (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill preparation
+
+### Symptom (owner)
+
+Clicking a farmer bill line should open the update popup, with the buyer bill's update behavior.
+
+### Root cause
+
+A click on a source line only moved the row highlight. The update popup opened from the rail **Edit line** button, and it did not focus the column that was clicked. Enter in a number field did not save.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: A single click on a source cell opens the Edit line popup and focuses that column. Buyer focuses the buyer short code (or **Gross kg** when party registration is missing). Vegetable focuses the vegetable field. Net kg, Gross amount, Farmer net, Source bill, Sale date, and Commission focus **Gross kg**. Price and Net price focus **Price / kg**. Bags focuses **Package qty**. The checkbox still only selects the line. The rail **Edit line** button still opens the focused row on **Gross kg**. A posted source still opens the lock. Issued farmer bills are unchanged.
+- `FarmerDraftLineEdit.tsx`: After the draft loads, the chosen field is focused and selected. Enter in **Gross kg**, **Price / kg**, **Package qty**, or **Man rent** saves the line. An invalid value stays on the dialog. Enter in the vegetable and buyer fields keeps their own behavior.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. On a draft source, click the price cell. The popup opens with **Price / kg** selected. Change it and press Enter.
+3. Click the checkbox. The line is selected for Issue Bill, and the popup stays closed.
+4. Click a posted source. The lock is shown, and the line is not saved.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 21/21 (a price click focuses **Price / kg** and Enter saves; the checkbox does not open the popup; a posted line click shows the lock and does not call `updateDraft`).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 79. Open the farmer update popup on double-click (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill preparation
+
+### Symptom (owner)
+
+The update popup should open when a farmer source line is double-clicked.
+
+### Root cause
+
+Issue #78 opened the Edit line popup on a single click, so highlighting a line and updating it were the same gesture.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: A single click on a source cell only highlights the row. A double-click opens the Edit line popup and focuses that column, with the same column mapping as #78. The checkbox still only selects the line, including on a double-click. The rail **Edit line** button, the posted-source lock, and issued farmer bills are unchanged.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. On a draft source, click a line once. The row highlights and the popup stays closed.
+3. Double-click the price cell. The popup opens with **Price / kg** selected. Change it and press Enter.
+4. Double-click a posted source. The lock is shown, and the line is not saved.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 22/22 (a single click highlights the row and leaves the popup closed; a price double-click focuses **Price / kg** and Enter saves; a posted double-click shows the lock and does not call `updateDraft`).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 80. Keep the close X on the edit popup (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill, Edit line dialog
+
+### Symptom (owner)
+
+The Back button on the update popup covered the close X. The X should stay.
+
+### Root cause
+
+The Edit line header put **Back** in the same top-right corner as the dialog close X.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerDraftLineEdit.tsx`: Removed **Back** from the draft form and the posted-source lock. The dialog X remains, with space so the title does not run under it. Esc still closes the popup. The farmer bill rail **Back** is unchanged.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Double-click a source line. The popup shows the X and no Back button.
+3. The X and Esc both return to the farmer bill.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 22/22 (the edit popup has **Close** and no **Back**; Shift inside the popup still does not clear the farmer).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 81. Match the side lists to payment state (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff buyer and farmer side lists
+
+### Symptom (owner)
+
+Buyer Draft, Remaining, and Received, and farmer Unpaid, Remaining, and Paid, did not follow how a bill is paid. An unpaid buyer bill sat with working drafts. A half-paid bill appeared on both the paid list and the remaining list. The farmer middle list showed a half-paid bill's balance instead of an advance that can still be applied.
+
+### Root cause
+
+The dashboard put unpaid finalized buyer bills on the draft card, put half-paid bills on both the paid and remaining cards, and used the farmer remaining card for a bill balance rather than an unapplied farmer payment.
+
+### Fix (code, 2026-12-16)
+
+- Buyer tabs are **Draft** / **Credit** / **Complete**. Draft is open drafts only. Credit is finalized bills that are unpaid or half-paid. Complete is fully paid bills only. A bill is on one list.
+- Farmer tabs are **Unpaid** / **Advance** / **Paid**. Unpaid keeps unissued lines, unpaid issued bills, and half-paid farmer bills. Paid is fully paid bills only. Advance lists posted farmer payments that still have money left to apply, for the same date filter. Reversed payments are left out. A click opens that farmer with no bill selected. The row is the short code and the payment reference.
+- Opening a row, Shift, arrow keys, and search stay on the same controls.
+
+### Operator retest (do this next)
+
+1. Restart `stall-service` so it loads the rebuilt `@polivo/db-local`, then reload `pnpm dev:desktop`.
+2. Draft shows working drafts. Credit shows unpaid and half-paid buyer bills. Complete shows fully paid buyer bills.
+3. Farmer Unpaid still shows a half-paid farmer bill. Paid does not. Advance shows an advance that still has money left to apply, and opening it leaves Apply advance available.
+
+### Verification so far
+
+- Domain: `billing-staff-dashboard` 4/4 (a half-paid bill is credit only; an unpaid finalized bill is credit; a fully paid bill is the paid card only).
+- Integration: `stall-service.billing-staff-dashboard.test.ts` 5/5 (the unpaid buyer bill is on Credit, the half-paid buyer bill is on Credit and not on Complete, a fully paid bill is on Complete, a half-paid farmer bill stays on Unpaid, and an unapplied farmer payment is on Advance).
+- Desktop Vitest: `BillingStaffWorkspace` 38/38.
+- Typecheck: `@polivo/domain`, `@polivo/contracts`, `@polivo/db-local`, `@polivo/desktop`, and `@polivo/stall-service` clean.
+- Rebuilt `@polivo/domain`, `@polivo/contracts`, and `@polivo/db-local`.
+- Live Electron confirmation pending operator (restart `stall-service`, then reload `pnpm dev:desktop`).
+
+## 82. Finish a buyer bill in one amount (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff buyer bill, draft finish and credit payment
+
+### Symptom (owner)
+
+Finishing a buyer draft, and then paying a credit or half-paid bill, took too many steps. The amount was on a second page. A blank amount, a short amount, and the full amount should land on Credit or Complete from the open bill.
+
+### Root cause
+
+**Finish** replaced the open bill with a confirm page and cleared the amount. A bill already on Credit had no amount field; **Receive payment** opened the full allocation screen.
+
+### Fix (code, 2026-12-16)
+
+- `BuyerBillPopup.tsx`: **Amount received today** sits on the open draft next to **Finish** and **Finish + Print**. Blank, zero, or any amount under the total says **Credit**. The full amount says **Complete**. An amount above the total stays blocked. Finish uses that amount and does not open the confirm page. A submitted finish that is still pending keeps the recovery screen.
+- The same amount sits on an open Credit bill. **Take payment** posts that cash on this bill only. A blank amount does not post. A short amount stays on Credit. The full outstanding amount moves the bill to Complete. **Receive payment**, **Apply credit**, **Return**, and **Correction** stay in place.
+- The money rule is unchanged: the receipt cannot be more than this bill still owes.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open a draft, leave the amount blank, and Finish. The bill is on Credit.
+3. Open that bill, enter part of the amount due, and Take payment. It stays on Credit.
+4. Enter the full amount due. It moves to Complete.
+
+### Verification so far
+
+- Desktop Vitest: `buyer-bill-finalize` and `buyer-bill-amount-received` 23/23 (blank finishes onto Credit with no payment; a smaller amount stays on Credit and posts that cash; the full amount says Complete and posts it; an amount above the total does not finalize; a credit bill takes a short payment and a full payment the same way).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 83. Pay a farmer bill in one amount (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill, issue and payout
+
+### Symptom (owner)
+
+The farmer bill needed the same one-amount flow as the buyer bill. Issue opened a review page that posted no payment, and paying an issued bill opened the full allocation screen.
+
+### Root cause
+
+**Issue Bill** left preparation for **Review farmer bill**. **Pay farmer** was the only way to pay an issued bill, and that screen is for split payments and extra money.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: **Amount paid today** sits on preparation beside **Issue Bill**. Blank, zero, or any amount under the entitlement says **Unpaid**. The full entitlement says **Paid**. An amount above it stays blocked. Issue uses that amount and does not open the review page. A positive amount posts a cash payout on the new bill only. A submitted issue that is still pending keeps the recovery screen.
+- An issued bill with a remaining payable uses the same amount. **Pay now** posts that cash on this bill only. A blank amount does not post. A short amount stays on **Unpaid**. The full remaining payable moves the bill to **Paid**. **Pay farmer**, **Record advance**, **Apply advance**, and **Cheque handover** stay in place.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open a farmer bill, leave the amount blank, and Issue Bill. The bill is on Unpaid.
+3. Pay part of the amount due. It stays on Unpaid.
+4. Enter the full amount due. It moves to Paid.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` and `farmer-bill-issue` 40/40 (a blank issue posts no payout and skips the review page; a short amount stays on Unpaid; the full entitlement moves to Paid; an amount above the entitlement does not issue; Pay now does the same on an issued bill).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 84. Send the issue amount to Advance or Paid (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff farmer bill, issue
+
+### Symptom (owner)
+
+Issue Bill with a short payment left the bill on Unpaid and applied the money to the bill, so it never appeared on Advance. Record advance and Pay now were extra buttons and screens for the same money.
+
+### Root cause
+
+A short amount was posted as a payout allocated to the new bill. An allocated payment has no unapplied money, so the Advance list stays empty. The full entitlement was the only amount that moved a bill to Paid.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: **Amount paid today** stays beside **Issue Bill**. Blank says **Unpaid**. A short amount says **Advance**. The full entitlement says **Paid**. An amount above the entitlement stays blocked.
+- A blank issue posts no payment, and the bill stays on **Unpaid**. A short amount posts that cash with no bill allocation, so the payment is on **Advance** and the bill stays unpaid. The full entitlement posts a cash payout on the new bill, so the bill moves to **Paid**.
+- **Record advance** and **Pay now** are removed. **Pay farmer**, **Apply advance**, and **Cheque handover** stay on an issued bill.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open a farmer bill, leave the amount blank, and Issue Bill. The bill is on Unpaid.
+3. Issue another bill with part of the entitlement. That payment is on Advance.
+4. Issue with the full entitlement. The bill is on Paid.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` and `farmer-bill-issue` 38/38 (a blank issue posts no payment; a short amount posts an unapplied advance; the full entitlement pays the new bill; an amount above the entitlement does not issue; Record advance and Pay now are gone).
+- Typecheck: `@polivo/desktop` clean.
+- ESLint: pre-existing `react-hooks/exhaustive-deps` warnings in `FarmerBillPopup.tsx` only.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 85. Pay farmer amount white screen (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff issued farmer bill, Pay farmer
+
+### Symptom (owner)
+
+Typing an amount on Pay farmer turned the desktop white. The console reported `Maximum update depth exceeded`.
+
+### Root cause
+
+Pay farmer reported the Open bills tab unsaved as soon as the amount was non-empty, and its effect cleanup immediately reported the tab saved. The issued farmer bill then reported saved again, because unsaved is only for preparation. Each flip created a new workspace callback, so both effects ran again until React aborted.
+
+### Fix (code, 2026-12-16)
+
+- `BillToBillAllocation.tsx`: The settlement screen reports unsaved only when that flag changes. It clears the flag when the screen closes, and a new callback no longer clears it on each keystroke.
+- `FarmerBillPopup.tsx`: An issued bill leaves the unsaved flag to Pay farmer while that screen is open. Closing Pay farmer still clears it.
+- `BuyerBillPopup.tsx`: A posted buyer bill does the same while Receive payment, Apply credit, or the other settlement screens are open.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open an issued farmer bill and choose **Pay farmer**.
+3. Type an amount. Pay farmer stays on screen, and the desktop does not go white.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 27/27 (typing an amount on Pay farmer keeps **Amount (Rs.)** on screen and leaves the tab unsaved when the callback changes on each render).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 86. Pay an issued farmer bill in one step (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff issued farmer bill
+
+### Symptom (owner)
+
+Paying an issued farmer bill took three screens. A credit buyer bill takes the amount on the open bill.
+
+### Root cause
+
+The issued farmer bill had no amount. **Pay farmer** replaced the bill with the settlement entry, then a confirm screen, then a result. **Take payment** on a credit buyer bill posts from the open bill and stays there.
+
+### Fix (code, 2026-12-16)
+
+- `FarmerBillPopup.tsx`: An issued bill with a remaining payable shows **Amount paid today** and **Pay now**. Blank does not post. A short amount says **Unpaid** and is cash on this bill only. The full remaining payable says **Paid** and moves the bill there. An amount above the remaining payable stays blocked. The bill stays on screen.
+- **Pay farmer**, **Apply advance**, and **Cheque handover** stay. **Pay farmer** remains the path for a split or extra money.
+- A short amount on Issue Bill is still an unapplied advance. That preparation rule is unchanged.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open an unpaid farmer bill, enter part of the remaining payable, and choose **Pay now**. The bill stays on screen and on Unpaid.
+3. Enter the full remaining payable and choose **Pay now**. The bill moves to Paid.
+4. **Pay farmer** still opens the longer settlement screen.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 31/31 (a short payout stays on the issued bill and on Unpaid; the full remaining payable moves it to Paid; a blank amount does not post; an amount above the remaining payable does not post; Pay farmer still opens). `farmer-bill-issue` 13/13 (a short issued-bill payout stays Unpaid; the remaining payable is Paid).
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 87. Hide the amount captions (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff buyer bill and farmer bill amount fields
+
+### Symptom (owner)
+
+The amount fields showed `Unpaid · Blank or 0 issues the bill unpaid. A short amount is an advance.` and `Credit · Blank or 0 finishes the bill unpaid.`
+
+### Fix (code, 2026-12-16)
+
+- Those captions are no longer shown under **Amount paid today** or **Amount received today**. An invalid amount still shows its error. A missing payment capability still shows its message.
+- Blank, short, and full amounts still post the same way.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open a buyer draft and a farmer bill. The amount field has no Unpaid or Credit caption under it.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 31/31 and `buyer-bill-amount-received` 7/7.
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
