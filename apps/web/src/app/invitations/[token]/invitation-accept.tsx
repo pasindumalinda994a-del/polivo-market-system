@@ -84,15 +84,18 @@ export function InvitationAccept({ token }: { token: string }) {
           <ErrorState title="Invitation unavailable" description={error} />
         </div>
       ) : (
-        <EmptyState
-          title="Invitation ready"
-          description="Accept to join the stall with the role and permissions recorded on the invitation."
-          action={
-            <Button type="button" onClick={accept} disabled={pending}>
-              {pending ? "Accepting…" : "Accept invitation"}
-            </Button>
-          }
-        />
+        <div className="max-w-xl rounded-lg border border-border bg-bg-surface p-5 sm:p-6">
+          <EmptyState
+            className="border-0 bg-transparent p-0"
+            title="Invitation ready"
+            description="Accept to join the stall with the role and permissions recorded on the invitation."
+            action={
+              <Button type="button" onClick={accept} disabled={pending}>
+                {pending ? "Accepting…" : "Accept invitation"}
+              </Button>
+            }
+          />
+        </div>
       )}
     </AppShell>
   );

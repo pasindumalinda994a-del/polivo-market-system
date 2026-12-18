@@ -104,8 +104,8 @@ export function ReportViewPanel({
 
 function ReportSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div>
-      <h2 className="mb-3 text-lg font-semibold">{title}</h2>
+    <div className="space-y-3">
+      <h2 className="text-lg font-semibold text-foreground">{title}</h2>
       {children}
     </div>
   );

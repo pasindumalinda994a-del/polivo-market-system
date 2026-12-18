@@ -165,6 +165,15 @@ function nullableMoney(value: unknown): number | null {
   return moneyMinorFromSqliteInteger(value);
 }
 
+/** Empty persisted strings are absent. Non-empty values stay unchanged for the contract to accept or reject. */
+function optionalNonEmptyString(value: unknown, field: string): string | null {
+  const text = optionalString(value, field);
+  if (text === null || text.length === 0) {
+    return null;
+  }
+  return text;
+}
+
 function nullableWeight(value: unknown): number | null {
   if (value === null || value === undefined) {
     return null;
@@ -372,7 +381,7 @@ function loadBuyerOpen(
     .prepare(
       `SELECT 'draft' AS record_kind, s.id AS record_id, s.trader_id AS party_id,
               COALESCE(s.trader_short_code, t.short_code) AS short_code,
-              NULL AS bill_number, COALESCE(s.draft_reference, s.id) AS draft_reference,
+              NULL AS bill_number, COALESCE(NULLIF(s.draft_reference, ''), s.id) AS draft_reference,
               s.business_date AS business_date,
               s.updated_at AS recorded_at, NULL AS amount_minor
        FROM sales s
@@ -383,6 +392,35 @@ function loadBuyerOpen(
     )
     .all(...params, limit + 1, query.offset) as OpenSqlRow[];
   return hydrateOpenPage(executor, stallId, rows, limit, query.offset, "buyer");
+}
+
+function appendFarmerWithoutLeftoverAdvance(
+  where: string,
+  params: Array<string | number>,
+  businessDate: string | undefined,
+): string {
+  let leftoverDate = "";
+  if (businessDate !== undefined) {
+    leftoverDate = " AND adv.business_date = ?";
+    params.push(businessDate);
+  }
+  return `${where} AND NOT EXISTS (
+    SELECT 1
+    FROM payments adv
+    WHERE adv.stall_id = fb.stall_id
+      AND adv.farmer_id = fb.farmer_id
+      AND adv.party_kind = 'farmer'
+      AND adv.direction = 'pay'
+      AND adv.status = 'posted'
+      AND adv.reverses_payment_id IS NULL
+      AND adv.reversed_by_payment_id IS NULL
+      ${leftoverDate}
+      AND adv.amount_minor - COALESCE((
+        SELECT SUM(a.applied_amount_minor)
+        FROM payment_allocations a
+        WHERE a.stall_id = adv.stall_id AND a.payment_id = adv.id AND a.status = 'active'
+      ), 0) > 0
+  )`;
 }
 
 function loadFarmerOpen(
@@ -399,6 +437,7 @@ function loadFarmerOpen(
     "fb.farmer_short_code",
     "fb.bill_number",
   ]);
+  unpaidWhere = appendFarmerWithoutLeftoverAdvance(unpaidWhere, params, businessDate);
   params.push(stallId);
   let unissuedWhere = `
     sl.stall_id = ?
@@ -484,7 +523,7 @@ function hydrateOpenPage(
         partyId,
         partyShortCode,
         billNumber: null,
-        draftReference: optionalString(row.draft_reference, "draft_reference") ?? recordId,
+        draftReference: optionalNonEmptyString(row.draft_reference, "draft_reference") ?? recordId,
         amountMinor: null,
         settlementLabel: "draft",
         businessDate,
@@ -664,13 +703,13 @@ function loadRecentLines(
     items: page.map((row) => ({
       saleLineId: requireString(row["sale_line_id"], "sale_line_id"),
       saleId: requireString(row["sale_id"], "sale_id"),
-      billId: optionalString(row["bill_id"], "bill_id"),
-      billNumber: optionalString(row["bill_number"], "bill_number"),
-      draftReference: optionalString(row["draft_reference"], "draft_reference"),
+      billId: optionalNonEmptyString(row["bill_id"], "bill_id"),
+      billNumber: optionalNonEmptyString(row["bill_number"], "bill_number"),
+      draftReference: optionalNonEmptyString(row["draft_reference"], "draft_reference"),
       buyerId: requireString(row["buyer_id"], "buyer_id"),
       buyerShortCode: requireString(row["buyer_short_code"], "buyer_short_code"),
-      farmerId: optionalString(row["farmer_id"], "farmer_id"),
-      farmerShortCode: optionalString(row["farmer_short_code"], "farmer_short_code"),
+      farmerId: optionalNonEmptyString(row["farmer_id"], "farmer_id"),
+      farmerShortCode: optionalNonEmptyString(row["farmer_short_code"], "farmer_short_code"),
       vegetableCode: requireString(row["vegetable_code"], "vegetable_code"),
       weightHundredths: nullableWeight(row["net_weight_hundredths"]),
       packageCount: requireInteger(row["package_count"], "package_count"),

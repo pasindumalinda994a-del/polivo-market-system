@@ -2,7 +2,7 @@ import {
   billingStaffDashboardQuerySchema,
   billingStaffDashboardResponseSchema,
 } from "@polivo/contracts";
-import { loadBillingStaffDashboard } from "@polivo/db-local";
+import { loadBillingStaffDashboard, RowMappingError } from "@polivo/db-local";
 import type { FastifyInstance } from "fastify";
 
 import {
@@ -104,38 +104,61 @@ export function registerBillingStaffDashboardRoutes(
     const observedAt = deps.now();
     const businessDate =
       query.businessDate === "today" ? observedAt.slice(0, 10) : query.businessDate;
-    const record = loadBillingStaffDashboard(deps.database, {
-      stallId: binding.stallId,
-      observedAt,
-      businessDate,
-      limit: query.limit,
-      buyerReceived: {
-        search: query.buyerReceivedSearch,
-        offset: parseOffset(query.buyerReceivedCursor),
-      },
-      buyerRemaining: {
-        search: query.buyerRemainingSearch,
-        offset: parseOffset(query.buyerRemainingCursor),
-      },
-      buyerOpen: {
-        search: query.buyerOpenSearch,
-        offset: parseOffset(query.buyerOpenCursor),
-      },
-      farmerPaid: {
-        search: query.farmerPaidSearch,
-        offset: parseOffset(query.farmerPaidCursor),
-      },
-      farmerRemaining: {
-        search: query.farmerRemainingSearch,
-        offset: parseOffset(query.farmerRemainingCursor),
-      },
-      farmerOpen: {
-        search: query.farmerOpenSearch,
-        offset: parseOffset(query.farmerOpenCursor),
-      },
-      recentOffset: parseOffset(query.recentCursor),
-    });
-    const body = billingStaffDashboardResponseSchema.parse(record);
-    return reply.status(200).header("x-request-id", requestId).send(body);
+    let record;
+    try {
+      record = loadBillingStaffDashboard(deps.database, {
+        stallId: binding.stallId,
+        observedAt,
+        businessDate,
+        limit: query.limit,
+        buyerReceived: {
+          search: query.buyerReceivedSearch,
+          offset: parseOffset(query.buyerReceivedCursor),
+        },
+        buyerRemaining: {
+          search: query.buyerRemainingSearch,
+          offset: parseOffset(query.buyerRemainingCursor),
+        },
+        buyerOpen: {
+          search: query.buyerOpenSearch,
+          offset: parseOffset(query.buyerOpenCursor),
+        },
+        farmerPaid: {
+          search: query.farmerPaidSearch,
+          offset: parseOffset(query.farmerPaidCursor),
+        },
+        farmerRemaining: {
+          search: query.farmerRemainingSearch,
+          offset: parseOffset(query.farmerRemainingCursor),
+        },
+        farmerOpen: {
+          search: query.farmerOpenSearch,
+          offset: parseOffset(query.farmerOpenCursor),
+        },
+        recentOffset: parseOffset(query.recentCursor),
+      });
+    } catch (error) {
+      if (error instanceof RowMappingError) {
+        throw new AppError({
+          code: "INTERNAL_ERROR",
+          message: error.message,
+          exposeMessage: true,
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    const parsed = billingStaffDashboardResponseSchema.safeParse(record);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const path =
+        issue === undefined || issue.path.length === 0 ? "response" : issue.path.join(".");
+      throw new AppError({
+        code: "INTERNAL_ERROR",
+        message: `Dashboard projection did not match the contract at ${path}.`,
+        exposeMessage: true,
+      });
+    }
+    return reply.status(200).header("x-request-id", requestId).send(parsed.data);
   });
 }

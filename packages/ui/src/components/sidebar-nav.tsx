@@ -11,6 +11,8 @@ export interface SidebarNavItem {
   available?: boolean;
   active?: boolean;
   icon?: ReactNode;
+  /** Optional group label shown above the first item in a run. */
+  group?: string;
 }
 
 export interface SidebarNavProps extends HTMLAttributes<HTMLElement> {
@@ -22,8 +24,10 @@ export interface SidebarNavProps extends HTMLAttributes<HTMLElement> {
 function SidebarNav({ items, compact = false, onNavigate, className, ...props }: SidebarNavProps) {
   return (
     <nav aria-label="Primary" className={cn("flex flex-col gap-1", className)} {...props}>
-      {items.map((item) => {
+      {items.map((item, index) => {
         const isAvailable = item.available !== false && Boolean(item.href);
+        const previousGroup = index > 0 ? items[index - 1]?.group : undefined;
+        const showGroup = Boolean(item.group) && item.group !== previousGroup;
         const content = (
           <>
             {item.icon ? (
@@ -53,44 +57,49 @@ function SidebarNav({ items, compact = false, onNavigate, className, ...props }:
           !isAvailable && "cursor-not-allowed opacity-70 hover:bg-transparent",
         );
 
-        if (!isAvailable) {
-          return (
-            <span
-              key={item.id}
-              className={itemClassName}
-              aria-disabled="true"
-              title={`${item.label} is not available yet`}
-            >
-              {content}
-            </span>
-          );
-        }
-
-        if (onNavigate) {
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={cn(itemClassName, "w-full text-left")}
-              aria-current={item.active ? "page" : undefined}
-              onClick={() => {
-                onNavigate(item);
-              }}
-            >
-              {content}
-            </button>
-          );
-        }
-
-        return (
+        const control = !isAvailable ? (
+          <span
+            className={itemClassName}
+            aria-disabled="true"
+            title={`${item.label} is not available yet`}
+          >
+            {content}
+          </span>
+        ) : onNavigate ? (
+          <button
+            type="button"
+            className={cn(itemClassName, "w-full text-left")}
+            aria-current={item.active ? "page" : undefined}
+            onClick={() => {
+              onNavigate(item);
+            }}
+          >
+            {content}
+          </button>
+        ) : (
           <a
-            key={item.id}
             href={item.href}
             className={itemClassName}
             aria-current={item.active ? "page" : undefined}
           >
             {content}
           </a>
+        );
+
+        return (
+          <div key={item.id} className="flex flex-col gap-1">
+            {showGroup ? (
+              <p
+                className={cn(
+                  "px-3 pt-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-text-inverse/55",
+                  compact && "md:sr-only",
+                )}
+              >
+                {item.group}
+              </p>
+            ) : null}
+            {control}
+          </div>
         );
       })}
     </nav>

@@ -89,7 +89,11 @@ export function DocumentDetailPanel(
       {state === "denied" || state === "error" ? (
         <ErrorState title="Document unavailable" description="Not found or access denied." />
       ) : null}
-      {state === "ready" ? <p className="text-lg font-medium">{detail}</p> : null}
+      {state === "ready" ? (
+        <div className="rounded-lg border border-border bg-bg-surface p-5">
+          <p className="text-lg font-medium text-foreground">{detail}</p>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -27,7 +27,7 @@ export function billDocumentKey(
   kind: BillDocumentKind,
   context: Pick<
     PopupContext,
-    "billId" | "draftId" | "saleLineId" | "partyId" | "returnLotId" | "saleType"
+    "billId" | "draftId" | "saleLineId" | "partyId" | "returnLotId" | "saleType" | "paymentId"
   >,
 ): string | null {
   if (context.billId) {
@@ -35,6 +35,9 @@ export function billDocumentKey(
   }
   if (context.draftId) {
     return `${kind}:draft:${context.draftId}`;
+  }
+  if (kind === "farmer_bill" && context.paymentId) {
+    return `${kind}:advance:${context.paymentId}`;
   }
   if (kind === "farmer_bill" && context.saleLineId) {
     return `${kind}:line:${context.saleLineId}`;
@@ -49,7 +52,13 @@ export function billTabTitle(
   kind: BillDocumentKind,
   context: Pick<
     PopupContext,
-    "billId" | "draftId" | "draftReference" | "partyId" | "partyShortCode" | "saleLineId"
+    | "billId"
+    | "draftId"
+    | "draftReference"
+    | "partyId"
+    | "partyShortCode"
+    | "saleLineId"
+    | "paymentId"
   >,
 ): string {
   const code = context.partyShortCode?.trim() || null;
@@ -60,6 +69,8 @@ export function billTabTitle(
     documentLabel = kind === "buyer_bill" ? "Buyer bill" : "Farmer bill";
   } else if (context.draftId) {
     documentLabel = "Draft";
+  } else if (kind === "farmer_bill" && context.paymentId) {
+    documentLabel = "Advance";
   } else if (kind === "farmer_bill" && context.saleLineId) {
     documentLabel = "Farmer bill";
   } else if (!code) {

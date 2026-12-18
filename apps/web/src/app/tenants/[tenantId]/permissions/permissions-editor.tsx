@@ -23,13 +23,13 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
-  type SidebarNavItem,
 } from "@polivo/ui";
-import { ClipboardList, KeyRound, LayoutDashboard, Users } from "lucide-react";
 
 import type { ConfigDeliveryStatus } from "@polivo/contracts";
 
+import type { MembershipSummary } from "@/lib/auth/membership-summary";
 import type { PermissionProfileSummary } from "@/lib/tenant/permission-profiles";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 export type StallSyncCloudVisibility = {
   lastHostContactAt: string | null;
@@ -44,6 +44,7 @@ export type StallSyncCloudVisibility = {
 export type PermissionsEditorProps = {
   tenantId: string;
   displayName: string;
+  membership: MembershipSummary;
   profiles: PermissionProfileSummary[];
   delivery?: ConfigDeliveryStatus | null;
   syncVisibility?: StallSyncCloudVisibility | null;
@@ -67,6 +68,7 @@ function deliveryCopy(status: ConfigDeliveryStatus | null | undefined): string {
 export function PermissionsEditor({
   tenantId,
   displayName,
+  membership,
   profiles,
   delivery = null,
   syncVisibility = null,
@@ -106,37 +108,7 @@ export function PermissionsEditor({
     [activeRole],
   );
 
-  const navigation: SidebarNavItem[] = [
-    {
-      id: "dashboard",
-      label: "Dashboard",
-      href: "/dashboard",
-      available: true,
-      icon: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "setup",
-      label: "Setup",
-      href: `/tenants/${encodeURIComponent(tenantId)}/setup`,
-      available: true,
-      icon: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "members",
-      label: "Members",
-      href: `/tenants/${encodeURIComponent(tenantId)}/members`,
-      available: true,
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "permissions",
-      label: "Permissions",
-      href: `/tenants/${encodeURIComponent(tenantId)}/permissions`,
-      available: true,
-      active: true,
-      icon: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
+  const navigation = buildStallWorkspaceNav({ membership, activeId: "permissions" });
 
   function toggleCapability(capability: PermissionCapability, checked: boolean) {
     setSelected((current) => {
@@ -315,7 +287,10 @@ export function PermissionsEditor({
             </div>
 
             {CAPABILITY_GROUPS.map((group) => (
-              <div key={group.id} className="space-y-2 rounded-md border border-border p-4">
+              <div
+                key={group.id}
+                className="space-y-2 rounded-lg border border-border bg-bg-surface p-4"
+              >
                 <h3 className="font-semibold">{group.label}</h3>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {group.capabilities.map((capability) => {

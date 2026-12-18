@@ -3618,3 +3618,199 @@ The buyer bill still showed **Save draft** and **Back / F10 save & close**. The 
 - Desktop Vitest: `farmer-bill-popup` 32/32, `buyer-bill-shift` 10/10, and `BillingStaffWorkspace` 34/34.
 - Typecheck: `@polivo/desktop` clean.
 - Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 89. Farmer bill screens and list moves (2026-12-18) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-18); operator Desktop retest pending  
+**Environment** Billing Staff farmer Unpaid, Advance, and Paid lists
+
+### Symptom (owner)
+
+Farmer Unpaid, Advance, and Paid did not follow the buyer split of a draft screen and a posted Credit or Complete screen. Farmer used the same preparation screen for those lists. Moving Unpaid to Advance, Advance to Paid, or Unpaid to Paid did not work, and the one-amount flow needed to stay.
+
+### Root cause
+
+An Advance row opened farmer preparation with no payment. Opening it could not apply the advance. Pay now and a full Issue Bill looked up the first sale line only, while Remaining payable is the sum of every line on the bill. A multi-line bill was refused, so it stayed on Unpaid. Tests passed because they mocked one fake `farmer_bill` obligation instead of the production `farmer_sale_line` rows.
+
+### Fix (code, 2026-12-18)
+
+- Unissued Unpaid and a new farmer bill still open preparation, with Amount paid today and Issue Bill.
+- An issued Unpaid bill, including a half-paid bill, opens the issued bill. Pay now, Pay farmer, Apply advance, and Cheque handover stay. Paid opens that bill with the amount and payment actions off.
+- An Advance row opens that payment. The screen shows the unapplied amount and the farmer's unpaid bills. One amount applies to the chosen bill. Preparation and Issue Bill are not on that screen.
+- Full Issue Bill and Pay now allocate across every remaining sale line of the bill. A short Issue Bill still posts an unapplied advance. A short Pay now stays on Unpaid. The full remaining payable moves the bill to Paid.
+- Apply advance on an issued bill uses one amount against that payment, allocated across the bill's remaining lines. A leftover stays on Advance. Applying the remaining payable moves the bill to Paid.
+- Pay farmer and Cheque handover stay on the longer settlement screen.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Restart stall-service only if the Advance list itself is stale.
+2. Open an unissued Unpaid row. Preparation and Issue Bill are on screen.
+3. Issue with a short amount. That payment is on Advance. Open it. The advance screen is shown, not preparation.
+4. Apply that advance, or Pay now the full remaining payable on an issued bill with more than one line. The bill moves to Paid.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 35/35, `farmer-bill-issue` 14/14, and `BillingStaffWorkspace` 34/34.
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 90. Farmer bill on one list after pay or advance (2026-12-18) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-18); operator Desktop retest pending  
+**Environment** Billing Staff farmer Unpaid, Advance, and Paid lists
+
+### Symptom (owner)
+
+The farmer bill was visible on both Unpaid and Advance. If the bill was paid or advanced, it should leave Unpaid.
+
+### Root cause
+
+A short Issue Bill posts cash with no allocation. The payment appeared on Advance, and Unpaid still listed every finalized farmer bill with `unpaid` or `partially_paid`. Opening Advance then showed that same unpaid bill, so the bill was on both tabs.
+
+### Fix (code, 2026-12-18)
+
+- Unpaid keeps unissued lines, and issued bills that still owe when that farmer has no leftover advance on the same date filter.
+- While leftover advance remains, those still-owing issued bills leave Unpaid. Advance still lists the leftover payment. The Advance screen is where that bill is applied or finished.
+- A blank issue with no leftover stays on Unpaid. A short Pay now allocates cash onto the bill and leaves nothing on Advance, so that still-owing bill stays on Unpaid.
+- A full Issue Bill or the full remaining payable still moves the bill to Paid and off Unpaid.
+- After a partial apply, a leftover keeps the bill available from Advance. If the leftover is used and the bill still owes, the bill returns to Unpaid.
+
+### Operator retest (do this next)
+
+1. Restart stall-service, then reload `pnpm dev:desktop`.
+2. Issue a farmer bill with a blank amount. It is on Unpaid only.
+3. Issue a farmer bill with a short amount. The payment is on Advance. That bill is gone from Unpaid. Open Advance and apply the leftover.
+4. Pay now a short amount on an issued bill that has no leftover advance. It stays on Unpaid.
+5. Pay the full remaining payable. The bill is on Paid and gone from Unpaid.
+
+### Verification so far
+
+- Integration: `stall-service.billing-staff-dashboard.test.ts` 6/6 (issued FA bills leave Unpaid while `P-ADV` remains; an unpaid bill with no leftover stays on Unpaid; yesterday's unpaid farmer bill stays on yesterday's Unpaid list).
+- Desktop Vitest: `farmer-bill-popup` 36/36, `farmer-bill-issue` 14/14, and `BillingStaffWorkspace` 34/34.
+- Typecheck: `@polivo/db-local` and `@polivo/desktop` clean.
+- Rebuilt `@polivo/db-local`.
+- Live Electron confirmation pending operator (restart stall-service, then reload `pnpm dev:desktop`).
+
+## 91. Farmer Advance and Paid match buyer Credit and Complete (2026-12-18) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-18); operator Desktop retest pending  
+**Environment** Billing Staff farmer Advance and Paid screens
+
+### Symptom (owner)
+
+Farmer Advance and Paid screens should have the table and layout of the buyer Credit and Complete bills.
+
+### Root cause
+
+Advance opened a stacked payment form with no bill lines. Paid opened the two-column issued Unpaid screen. Buyer Credit and Complete share one posted layout: header, fill table, totals strip, and bottom actions.
+
+### Fix (code, 2026-12-18)
+
+- Advance loads the selected still-owing farmer bill and shows that bill's lines table, with payment reference, farmer, date, status, available advance, remaining payable, Amount to apply, and Apply.
+- If the farmer has more than one still-owing bill, the bill picker stays and the table follows the chosen bill.
+- A fully paid farmer bill uses the posted Complete layout. Payment actions stay off. Close stays available.
+- An issued Unpaid bill keeps Amount paid today, Pay now, and the two-column settlement rail.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open a buyer Credit bill and a farmer Advance. Both show a header, a lines table, totals, and the amount action.
+3. Open a buyer Complete bill and a farmer Paid bill. Both show the posted table. Farmer payment actions stay off.
+4. Open an issued Unpaid farmer bill. Pay now is still on that screen.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 37/37 and `BillingStaffWorkspace` 34/34.
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+
+NOW: i need to improve the middle section tabs UX better balnaced and easy useage. 
+mainly middle section open 6 diferrent tabs
+Buyer 
+Draft bill
+credit bill
+Complete bill
+
+Farmer 
+Unpaid bill
+aadvnce bill
+paid bill
+
+i can open this each and all tabs using keyboard(ctrl , arrows , enter mainly used buttons go through each tbs) or using mouse . i need this keyboard usage user experience better work without any conflict.
+That is one thing 
+Other is i need when open each tab what should be active when open it as example
+new draft bill- buyer code
+working draft bill- farmer code
+credit bill - amount recieved input
+farmer unpaid bill- amount paid today input
+farmer advanced bill- amount paid today
+
+Like that think about all of this and implement better UX esy usge for this system as user cn work very sspeedly in this system.
+and another thing is when i working with buyer bill then i need to add amount and finish or finish print the bill that should be has the short cut button on keyboard to esy focusing that input. 
+Get idea about what i say implement this easy navigation and easy working input focusing prt better work without any conflict with the code and any other buttons in keyboard. basically this system focus keyboard useage but that focusing also should work better with mouse useage also. act as senior UXengineer and developer
+
+## 92. Middle bill start focus and F2 amount jump (2026-12-18) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-18); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace and the six middle bill kinds
+
+### Symptom (owner)
+
+Opening Draft, Credit, Complete, Unpaid, Advance, or Paid did not reliably land on the field needed for the next action. Ctrl back to a side list always returned to Draft / Unpaid. Amount received / paid had no keyboard jump from line entry, and Enter on the amount did not move to Finish or the matching pay action.
+
+### Fix (code, 2026-12-18)
+
+- Opening a bill, switching an Open bills tab, or Ctrl-returning to the middle focuses the start field: new buyer draft Buyer short code; working buyer draft Farmer short code; Credit Amount received today; Complete Close; new farmer bill Farmer short code; Unpaid Amount paid today; Advance Amount to apply; Paid Close.
+- **F2** focuses that amount field. Enter on the amount moves to Finish, Take payment, Issue Bill, Pay now, or Apply and does not post.
+- Ctrl+Left / Ctrl+Right keep the current Buyer or Farmer list tab and row. Bare Shift party-clear still lands on Drafts / Unpaid.
+- Open bills tabs show a Buyer or Farmer mark. Plain arrows in an amount field keep the caret. Mouse click on a field is not overwritten by delayed start focus.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. F10. Buyer short code is focused. Open a working draft. Farmer short code is focused. F2 focuses Amount received today. Enter moves to Finish and does not finish the bill.
+3. Open Credit. Amount received today is focused. Ctrl+Left returns to Buyer Credit, not Draft.
+4. Open farmer Unpaid, Advance, and Paid. Unpaid and Advance land on the amount. Paid lands on Close.
+5. Click an amount or line field with the mouse. Focus stays on that field.
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` 24 files / 231 passed, including start-focus, F2, Shift, and Ctrl Credit cases.
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 93. Stale dashboard banner hid the refresh failure (2026-12-18) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-18); operator Desktop retest pending  
+**Environment** Billing Staff three-pane workspace, `GET /billing-staff/dashboard`
+
+### Symptom (owner)
+
+The workspace showed **Stale data** and “These amounts are no longer confirmed. Refresh before relying on them.” The attached 15:02 screen kept the last lists, including an empty buyer Draft pane while `ss1 · D-00038` was open. The real refresh failure was not on the banner.
+
+### Root cause
+
+A later dashboard refresh failed after a successful load. The workspace kept the previous snapshot and set the stale flag, but the banner ignored the stored error. Desktop main also turned a contract parse failure into a generic host error.
+
+Live check on 2026-12-18 afternoon: `GET /billing-staff/dashboard?limit=20&businessDate=today` returned 200, the acceptance DB projection parsed against the dashboard contract, and the reloaded Desktop window showed current lists with no stale banner. The 15:02 screenshot still had the pre-#88 Save draft / Back buttons, and `D-00038` is not on the current acceptance DB (draft sequence next value 33). Empty optional dashboard strings could also fail nullable contract fields; a non-`D-#####` recent-line draft reference still fails the contract.
+
+### Fix (code, 2026-12-18)
+
+- Empty draft, bill, and farmer strings on the dashboard projection map to absent values. A buyer draft with a blank reference falls back to the sale id. A non-empty invalid draft reference is still rejected.
+- Stall-service returns the mapping or contract field path instead of a generic unexpected error.
+- Desktop main reports `CONTRACT_MISMATCH` with the failing field. The stale banner keeps the last lists, shows the refresh failure, and clears after the next successful refresh.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop` so the main-process dashboard parse change loads. Stall-service already reloaded during this unit.
+2. Confirm Billing Staff lists load and the Stale data banner is absent.
+3. If a refresh fails, the last lists stay, the banner shows the failure reason, and **Try again** or the next good poll clears it.
+
+### Verification so far
+
+- Desktop Vitest: `billing-staff` 24 files / 232 passed, including the later-refresh stale case; main `billing-staff-dashboard` parse 3/3.
+- Integration: `stall-service.billing-staff-dashboard.test.ts` 7/7.
+- Typecheck: `@polivo/desktop`, `@polivo/stall-service`, and `@polivo/db-local` clean. Rebuilt `@polivo/db-local`.
+- Live host `GET /billing-staff/dashboard?limit=20&businessDate=today` still returned 200 after the service reload.
+- Live Electron confirmation of the stale-banner copy pending operator (reload `pnpm dev:desktop` so the main-process parse change loads).

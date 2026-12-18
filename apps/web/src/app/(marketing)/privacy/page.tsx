@@ -15,6 +15,7 @@ export default function PrivacyPage() {
     <PublicPage
       title="Privacy"
       description="High-level product privacy practices. This page is not a substitute for an approved legal privacy policy."
+      wide
     >
       <Alert>
         <AlertTitle>Approved privacy policy pending</AlertTitle>

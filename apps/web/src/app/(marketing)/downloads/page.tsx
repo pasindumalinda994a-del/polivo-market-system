@@ -51,7 +51,7 @@ function signingLabel(status: PublicReleaseSummary["signingStatus"]): string {
 
 function ReleaseCard({ release }: { release: PublicReleaseSummary }) {
   return (
-    <article className="space-y-3 rounded-md border border-border bg-bg-surface p-5">
+    <article className="space-y-4 rounded-lg border border-border bg-bg-surface p-5 sm:p-6">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-lg font-semibold text-foreground">
           {release.productVersion} · {release.operatingSystem} {release.architecture}
@@ -61,8 +61,10 @@ function ReleaseCard({ release }: { release: PublicReleaseSummary }) {
         </Badge>
         <Badge variant="outline">{release.publicationState.replaceAll("_", " ")}</Badge>
       </div>
-      <p className="text-sm text-muted-foreground whitespace-pre-wrap">{release.releaseNotes}</p>
-      <dl className="grid gap-2 text-sm text-muted-foreground sm:grid-cols-2">
+      <p className="text-sm leading-6 text-muted-foreground whitespace-pre-wrap">
+        {release.releaseNotes}
+      </p>
+      <dl className="grid gap-3 rounded-md bg-bg-base p-4 text-sm text-muted-foreground sm:grid-cols-2">
         <div>
           <dt className="font-medium text-foreground">Published</dt>
           <dd>{release.publishedAt ?? "Not published"}</dd>
@@ -117,6 +119,7 @@ export default function DownloadsPage() {
     <PublicPage
       title="Downloads"
       description="Desktop installers are published only after packaging and verification. This page never invents a download link."
+      wide
     >
       {!hasAnyDownload ? (
         <Alert>

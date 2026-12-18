@@ -1,19 +1,22 @@
 import type {
+  AllocateExistingPaymentPreviewResponse,
+  EligibleObligationItemDto,
   EligibleObligationsResponse,
   FarmerBillPreviewResponse,
   FarmerBillRecordDto,
   FarmerSaleLineRowDto,
+  PaymentAllocationInput,
   PaymentPreviewResponse,
   PaymentStatus,
 } from "@polivo/contracts";
 
 import { commitWithRecovery } from "../payments/payment-commit";
 import { allocationsFromPreview } from "../payments/payment-format";
-import { findObligationForBill, parseEnteredAmountMinor } from "./bill-to-bill-settlement";
+import { parseEnteredAmountMinor } from "./bill-to-bill-settlement";
 
 /** Layout F modes for Phase 43G preparation, review, and issued view. */
 export type FarmerBillViewMode =
-  "preparation" | "confirm" | "pending" | "issued" | "outcome_unknown";
+  "preparation" | "confirm" | "pending" | "issued" | "advance" | "outcome_unknown";
 
 export type FarmerBillIssuePreconditionInput = {
   canIssue: boolean;
@@ -169,8 +172,97 @@ export function issuedFarmerBillPayDestination(
   return "Unpaid";
 }
 
+/** Sale-line obligations that still belong to this farmer bill. */
+export function farmerBillSaleLineObligations(
+  obligations: readonly EligibleObligationItemDto[],
+  billId: string,
+): EligibleObligationItemDto[] {
+  return obligations.filter(
+    (item) =>
+      item.obligationKind === "farmer_sale_line" &&
+      (item.farmerBillId === billId || item.documentId === billId) &&
+      item.remainingMinor > 0,
+  );
+}
+
+export function remainingPayableForFarmerBill(
+  obligations: readonly EligibleObligationItemDto[],
+  billId: string,
+): number {
+  return farmerBillSaleLineObligations(obligations, billId).reduce(
+    (sum, item) => sum + item.remainingMinor,
+    0,
+  );
+}
+
 /**
- * After the farmer bill exists, post a cash payout allocated only to that bill.
+ * Split an amount across this bill's remaining sale lines, in list order.
+ * Refuses an amount above the summed remaining payable.
+ */
+export function allocateAmountAcrossFarmerBillLines(
+  obligations: readonly EligibleObligationItemDto[],
+  billId: string,
+  amountMinor: number,
+):
+  | { ok: true; allocations: PaymentAllocationInput[]; remainingMinor: number }
+  | { ok: false; message: string } {
+  const lines = farmerBillSaleLineObligations(obligations, billId);
+  if (lines.length === 0) {
+    return {
+      ok: false,
+      message: "The new bill is not ready to pay yet. Use Pay farmer on the issued bill.",
+    };
+  }
+  const remainingMinor = lines.reduce((sum, item) => sum + item.remainingMinor, 0);
+  if (amountMinor > remainingMinor) {
+    return {
+      ok: false,
+      message: "Amount paid today is more than this bill still owes. Use Pay farmer to split it.",
+    };
+  }
+  let left = amountMinor;
+  const allocations: PaymentAllocationInput[] = [];
+  for (const line of lines) {
+    if (left <= 0) {
+      break;
+    }
+    const appliedAmountMinor = Math.min(left, line.remainingMinor);
+    if (appliedAmountMinor <= 0) {
+      continue;
+    }
+    allocations.push({
+      obligationKind: line.obligationKind,
+      targetId: line.targetId,
+      appliedAmountMinor,
+      ...(line.farmerBillId ? { farmerBillId: line.farmerBillId } : {}),
+    });
+    left -= appliedAmountMinor;
+  }
+  return { ok: true, allocations, remainingMinor };
+}
+
+async function listFarmerPayObligations(
+  partyId: string,
+): Promise<{ ok: true; obligations: EligibleObligationItemDto[] } | { ok: false; message: string }> {
+  if (!window.polivoPayments) {
+    return { ok: false, message: "Payments bridge is unavailable." };
+  }
+  const listed = await window.polivoPayments.listObligations({
+    partyKind: "farmer",
+    partyId,
+    direction: "pay",
+  });
+  if (!listed.ok) {
+    return { ok: false, message: listed.message };
+  }
+  return {
+    ok: true,
+    obligations: (listed.data as EligibleObligationsResponse).obligations ?? [],
+  };
+}
+
+/**
+ * After the farmer bill exists, post a cash payout allocated across that bill's sale lines.
  * Does not issue the bill and does not print.
  */
 export async function postCurrentFarmerBillCashPayout(input: {
@@ -183,27 +275,17 @@ export async function postCurrentFarmerBillCashPayout(input: {
   if (!window.polivoPayments) {
     return { ok: false, message: "Payments bridge is unavailable." };
   }
-  const listed = await window.polivoPayments.listObligations({
-    partyKind: "farmer",
-    partyId: input.partyId,
-    direction: "pay",
-  });
+  const listed = await listFarmerPayObligations(input.partyId);
   if (!listed.ok) {
-    return { ok: false, message: listed.message };
+    return listed;
   }
-  const obligations = (listed.data as EligibleObligationsResponse).obligations ?? [];
-  const obligation = findObligationForBill(obligations, input.billId);
-  if (!obligation) {
-    return {
-      ok: false,
-      message: "The new bill is not ready to pay yet. Use Pay farmer on the issued bill.",
-    };
-  }
-  if (input.amountMinor > obligation.remainingMinor) {
-    return {
-      ok: false,
-      message: "Amount paid today is more than this bill still owes. Use Pay farmer to split it.",
-    };
+  const split = allocateAmountAcrossFarmerBillLines(
+    listed.obligations,
+    input.billId,
+    input.amountMinor,
+  );
+  if (!split.ok) {
+    return split;
   }
   const previewResult = await window.polivoPayments.preview({
     partyKind: "farmer",
@@ -212,13 +294,7 @@ export async function postCurrentFarmerBillCashPayout(input: {
     method: "cash",
     amountMinor: input.amountMinor,
     businessDate: input.businessDate,
-    allocations: [
-      {
-        obligationKind: obligation.obligationKind,
-        targetId: obligation.targetId,
-        appliedAmountMinor: input.amountMinor,
-      },
-    ],
+    allocations: split.allocations,
   });
   if (!previewResult.ok) {
     return { ok: false, message: previewResult.message };
@@ -243,6 +319,67 @@ export async function postCurrentFarmerBillCashPayout(input: {
       method: preview.method,
       amountMinor: preview.amountMinor,
       businessDate: preview.businessDate,
+      allocations: allocationsFromPreview(preview.allocations),
+      previewFingerprint: preview.previewFingerprint,
+    },
+  });
+  if (outcome.status === "ok" || outcome.status === "recovered") {
+    return { ok: true };
+  }
+  return { ok: false, message: outcome.message };
+}
+
+/**
+ * Apply an existing farmer advance across one bill's remaining sale lines.
+ * Does not post new cash.
+ */
+export async function applyFarmerAdvanceToBill(input: {
+  paymentId: string;
+  partyId: string;
+  billId: string;
+  amountMinor: number;
+  idempotencyKey: string;
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!window.polivoPayments) {
+    return { ok: false, message: "Payments bridge is unavailable." };
+  }
+  if (input.amountMinor <= 0) {
+    return { ok: false, message: "Enter an amount to apply greater than zero." };
+  }
+  const listed = await listFarmerPayObligations(input.partyId);
+  if (!listed.ok) {
+    return listed;
+  }
+  const split = allocateAmountAcrossFarmerBillLines(
+    listed.obligations,
+    input.billId,
+    input.amountMinor,
+  );
+  if (!split.ok) {
+    return split;
+  }
+  const previewResult = await window.polivoPayments.previewAllocate({
+    paymentId: input.paymentId,
+    allocations: split.allocations,
+  });
+  if (!previewResult.ok) {
+    return { ok: false, message: previewResult.message };
+  }
+  const preview = previewResult.data as AllocateExistingPaymentPreviewResponse;
+  if (preview.blockingErrors.length > 0) {
+    return { ok: false, message: preview.blockingErrors.join(" ") };
+  }
+  const outcome = await commitWithRecovery({
+    kind: "allocate",
+    idempotencyKey: input.idempotencyKey,
+    startedAt: new Date().toISOString(),
+    partyKind: "farmer",
+    partyId: input.partyId,
+    direction: "pay",
+    paymentId: input.paymentId,
+    previewFingerprint: preview.previewFingerprint,
+    payload: {
+      paymentId: input.paymentId,
       allocations: allocationsFromPreview(preview.allocations),
       previewFingerprint: preview.previewFingerprint,
     },

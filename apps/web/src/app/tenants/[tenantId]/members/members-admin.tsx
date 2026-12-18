@@ -20,24 +20,18 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  type SidebarNavItem,
 } from "@polivo/ui";
-import {
-  ClipboardList,
-  KeyRound,
-  LayoutDashboard,
-  MonitorSmartphone,
-  Settings2,
-  Users,
-} from "lucide-react";
 
+import type { MembershipSummary } from "@/lib/auth/membership-summary";
 import type { InvitationSummary } from "@/lib/tenant/invitations";
 import type { TenantMemberSummary } from "@/lib/tenant/membership-admin";
 import type { PermissionProfileSummary } from "@/lib/tenant/permission-profiles";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 export type MembersAdminProps = {
   tenantId: string;
   displayName: string;
+  membership: MembershipSummary;
   members: TenantMemberSummary[];
   invitations: InvitationSummary[];
   profiles: PermissionProfileSummary[];
@@ -47,6 +41,7 @@ export type MembersAdminProps = {
 export function MembersAdmin({
   tenantId,
   displayName,
+  membership,
   members: initialMembers,
   invitations: initialInvitations,
   profiles,
@@ -66,51 +61,7 @@ export function MembersAdmin({
     return map;
   }, [profiles]);
 
-  const navigation: SidebarNavItem[] = [
-    {
-      id: "dashboard",
-      label: "Dashboard",
-      href: "/dashboard",
-      available: true,
-      icon: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "setup",
-      label: "Setup",
-      href: `/tenants/${encodeURIComponent(tenantId)}/setup`,
-      available: true,
-      icon: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "profile",
-      label: "Profile",
-      href: `/tenants/${encodeURIComponent(tenantId)}/profile`,
-      available: true,
-      icon: <Settings2 className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "members",
-      label: "Members",
-      href: `/tenants/${encodeURIComponent(tenantId)}/members`,
-      available: true,
-      active: true,
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "permissions",
-      label: "Permissions",
-      href: `/tenants/${encodeURIComponent(tenantId)}/permissions`,
-      available: true,
-      icon: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "devices",
-      label: "Devices",
-      href: `/tenants/${encodeURIComponent(tenantId)}/devices`,
-      available: true,
-      icon: <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
+  const navigation = buildStallWorkspaceNav({ membership, activeId: "members" });
 
   function createInvite(event: React.FormEvent) {
     event.preventDefault();
@@ -248,7 +199,7 @@ export function MembersAdmin({
         </Alert>
       ) : null}
 
-      <section className="mb-8 space-y-3">
+      <section className="mb-8 space-y-3 rounded-lg border border-border bg-bg-surface p-5">
         <h2 className="text-lg font-semibold">Invite member</h2>
         <form className="flex flex-col gap-3 sm:flex-row sm:items-end" onSubmit={createInvite}>
           <div className="space-y-2 sm:min-w-[240px]">
@@ -287,7 +238,7 @@ export function MembersAdmin({
         </p>
       </section>
 
-      <section className="mb-8 space-y-3">
+      <section className="mb-8 space-y-3 rounded-lg border border-border bg-bg-surface p-5">
         <h2 className="text-lg font-semibold">Active and inactive members</h2>
         <p className="text-sm text-muted-foreground">
           After an invite is accepted, copy the membership ID and activate the local staff login on
@@ -364,7 +315,7 @@ export function MembersAdmin({
         </Table>
       </section>
 
-      <section className="space-y-3">
+      <section className="space-y-3 rounded-lg border border-border bg-bg-surface p-5">
         <h2 className="text-lg font-semibold">Pending invitations</h2>
         {invitations.length === 0 ? (
           <p className="text-sm text-muted-foreground">No pending invitations.</p>

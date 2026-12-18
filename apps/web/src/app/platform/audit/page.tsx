@@ -48,7 +48,7 @@ export default async function PlatformAuditPage({ searchParams }: AuditPageProps
           ) : null}
         </p>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto rounded-lg border border-border bg-bg-surface">
           <table className="w-full min-w-[48rem] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-border">

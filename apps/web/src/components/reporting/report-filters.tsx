@@ -20,8 +20,8 @@ export function ReportFilters({
   showAsOf?: boolean;
 }) {
   return (
-    <div className="mb-4 grid gap-3 rounded-lg border p-4 md:grid-cols-4">
-      <div>
+    <div className="mb-4 grid gap-3 rounded-lg border border-border bg-bg-surface p-4 md:grid-cols-4">
+      <div className="space-y-2">
         <Label htmlFor="fromBusinessDate">From</Label>
         <Input
           id="fromBusinessDate"
@@ -30,7 +30,7 @@ export function ReportFilters({
           onChange={(event) => onChange({ ...values, fromBusinessDate: event.target.value })}
         />
       </div>
-      <div>
+      <div className="space-y-2">
         <Label htmlFor="toBusinessDate">To</Label>
         <Input
           id="toBusinessDate"
@@ -40,7 +40,7 @@ export function ReportFilters({
         />
       </div>
       {showAsOf ? (
-        <div>
+        <div className="space-y-2">
           <Label htmlFor="asOfBusinessDate">As of</Label>
           <Input
             id="asOfBusinessDate"

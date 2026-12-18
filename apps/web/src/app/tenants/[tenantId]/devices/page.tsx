@@ -54,6 +54,7 @@ export default async function DevicesPage({ params }: DevicesPageProps) {
     <DevicesAdmin
       tenantId={tenantId}
       displayName={access.membership.displayName}
+      membership={access.membership}
       devices={devices}
     />
   );

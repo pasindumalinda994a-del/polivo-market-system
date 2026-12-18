@@ -16,21 +16,15 @@ import {
   Label,
   PageHeader,
   Textarea,
-  type SidebarNavItem,
 } from "@polivo/ui";
-import {
-  ClipboardList,
-  KeyRound,
-  LayoutDashboard,
-  MonitorSmartphone,
-  ScrollText,
-  Settings2,
-  Users,
-} from "lucide-react";
+
+import type { MembershipSummary } from "@/lib/auth/membership-summary";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 export function StallProfileEditor(props: {
   tenantId: string;
   displayName: string;
+  membership: MembershipSummary;
   initial: {
     displayName: string;
     timezone: string;
@@ -53,58 +47,10 @@ export function StallProfileEditor(props: {
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const navigation: SidebarNavItem[] = [
-    {
-      id: "dashboard",
-      label: "Dashboard",
-      href: "/dashboard",
-      available: true,
-      icon: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "setup",
-      label: "Setup",
-      href: `/tenants/${encodeURIComponent(props.tenantId)}/setup`,
-      available: true,
-      icon: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "profile",
-      label: "Profile",
-      href: `/tenants/${encodeURIComponent(props.tenantId)}/profile`,
-      available: true,
-      active: true,
-      icon: <Settings2 className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "members",
-      label: "Members",
-      href: `/tenants/${encodeURIComponent(props.tenantId)}/members`,
-      available: true,
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "permissions",
-      label: "Permissions",
-      href: `/tenants/${encodeURIComponent(props.tenantId)}/permissions`,
-      available: true,
-      icon: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "devices",
-      label: "Devices",
-      href: `/tenants/${encodeURIComponent(props.tenantId)}/devices`,
-      available: true,
-      icon: <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "audit",
-      label: "Audit",
-      href: `/tenants/${encodeURIComponent(props.tenantId)}/audit`,
-      available: true,
-      icon: <ScrollText className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
+  const navigation = buildStallWorkspaceNav({
+    membership: props.membership,
+    activeId: "profile",
+  });
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -178,7 +124,10 @@ export function StallProfileEditor(props: {
         <AlertDescription>{props.deliverySummary}</AlertDescription>
       </Alert>
 
-      <form className="space-y-4" onSubmit={onSubmit}>
+      <form
+        className="space-y-4 rounded-lg border border-border bg-bg-surface p-5"
+        onSubmit={onSubmit}
+      >
         {error ? (
           <Alert variant="destructive">
             <AlertTitle>Save failed</AlertTitle>

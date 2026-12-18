@@ -83,5 +83,5 @@ function PartyLinks({
 }
 
 function SectionCard({ children }: { children: React.ReactNode }) {
-  return <div className="rounded-lg border p-4">{children}</div>;
+  return <div className="rounded-lg border border-border bg-bg-surface p-5">{children}</div>;
 }

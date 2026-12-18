@@ -181,10 +181,12 @@ async function defaultLoadDashboard(query: BillingStaffDashboardQuery): Promise<
   }
   const parsed = billingStaffDashboardResponseSchema.safeParse(result.data);
   if (!parsed.success) {
+    const path = parsed.error.issues[0]?.path;
+    const where = path === undefined || path.length === 0 ? "response" : path.map(String).join(".");
     return {
       ok: false,
       code: "INVALID",
-      message: "Dashboard response did not match the contract.",
+      message: `Dashboard response did not match the contract at ${where}.`,
     };
   }
   return { ok: true, data: parsed.data };
@@ -502,6 +504,7 @@ export function BillingStaffWorkspace({
       draftReference: context.draftReference ?? null,
       saleId: context.saleId ?? null,
       saleLineId: context.saleLineId ?? null,
+      paymentId: context.paymentId ?? null,
       workingDate: context.workingDate ?? dashboardRef.current?.workingDate ?? null,
       saleType: context.saleType ?? null,
       returnLotId: context.returnLotId ?? null,
@@ -589,17 +592,42 @@ export function BillingStaffWorkspace({
     }, 0);
   }
 
+  /** Ctrl section cycle keeps the list tab and row the operator was using. */
+  function focusSideSection(side: "buyer" | "farmer") {
+    setFocusedSection(side);
+    window.setTimeout(() => {
+      const rows =
+        side === "buyer"
+          ? buyerRowsForTab(dashboardRef.current, buyerListTabRef.current)
+          : farmerRowsForTab(dashboardRef.current, farmerListTabRef.current);
+      const selectedIndex =
+        side === "buyer" ? buyerSelectedIndexRef.current : farmerSelectedIndexRef.current;
+      const index = Math.min(selectedIndex, Math.max(0, rows.length - 1));
+      const controlId =
+        rows[index]?.controlId ??
+        (side === "buyer" ? buyerSelectedControlIdRef.current : farmerSelectedControlIdRef.current);
+      if (side === "buyer") {
+        setBuyerSelectedIndex(index);
+        buyerSelectedControlIdRef.current = controlId;
+      } else {
+        setFarmerSelectedIndex(index);
+        farmerSelectedControlIdRef.current = controlId;
+      }
+      focusSideListPane(side, controlId);
+    }, 0);
+  }
+
   function shiftSectionCycle(
     from: WorkspaceSection = focusedSectionRef.current,
     direction: "prev" | "next" = "next",
   ) {
     const next = resolveSectionStep(from, direction);
     if (next === "buyer") {
-      shiftToSideList("buyer");
+      focusSideSection("buyer");
       return;
     }
     if (next === "farmer") {
-      shiftToSideList("farmer");
+      focusSideSection("farmer");
       return;
     }
     focusWorkspaceChrome();
@@ -634,6 +662,7 @@ export function BillingStaffWorkspace({
         forceNew: options.forceNew,
       }),
     );
+    focusWorkspaceChrome();
   }
 
   function openOverlayDestination(
@@ -656,6 +685,7 @@ export function BillingStaffWorkspace({
         draftReference: context.draftReference ?? null,
         saleId: context.saleId ?? null,
         saleLineId: context.saleLineId ?? null,
+        paymentId: context.paymentId ?? null,
         workingDate: context.workingDate ?? dashboard?.workingDate ?? null,
         saleType: context.saleType ?? null,
         returnLotId: context.returnLotId ?? null,
@@ -814,6 +844,7 @@ export function BillingStaffWorkspace({
           event.preventDefault();
           setTabLayers(["primary"]);
           setBillWorkspace((current) => stepBillTab(current, direction));
+          focusWorkspaceChrome();
         }
         return;
       }
@@ -967,6 +998,7 @@ export function BillingStaffWorkspace({
         partyId: row.partyId,
         partyShortCode: row.partyShortCode,
         billId: null,
+        paymentId: row.paymentId,
         workingDate: row.businessDate,
       });
       return;
@@ -1254,7 +1286,7 @@ export function BillingStaffWorkspace({
         </header>
 
         {stale && dashboard ? (
-          <BillingStaffStateView state="stale" onRetry={() => void refresh()} />
+          <BillingStaffStateView state="stale" detail={loadError} onRetry={() => void refresh()} />
         ) : null}
         {loadError && !dashboard ? (
           <BillingStaffStateView state="error" onRetry={() => void refresh()} />
@@ -1421,10 +1453,16 @@ export function BillingStaffWorkspace({
                           setFocusedSection("workspace");
                           setBillWorkspace((current) => activateBillTab(current, tab.id));
                           setTabLayers(["primary"]);
+                          focusWorkspaceChrome();
                         }}
                       >
-                        {tab.title}
-                        {tab.unsaved || tabUnsavedRef.current[tab.id] ? " •" : ""}
+                        <span className="inline-flex min-w-0 items-center gap-1">
+                          <SideMark side={tab.kind === "buyer_bill" ? "buyer" : "farmer"} />
+                          <span className="truncate">
+                            {tab.title}
+                            {tab.unsaved || tabUnsavedRef.current[tab.id] ? " •" : ""}
+                          </span>
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -2218,6 +2256,7 @@ function AdvanceButton({
           partyId: row.partyId,
           partyShortCode: row.partyShortCode,
           billId: null,
+          paymentId: row.paymentId,
           workingDate: row.businessDate,
         });
       }}

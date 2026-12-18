@@ -85,6 +85,137 @@ export function resolveChromeArrowAction(input: {
   return { kind: "none" };
 }
 
+export type BillStartFocusTarget = "buyer" | "farmer" | "amount" | "close" | "none";
+
+export type BuyerBillStartFocusInput = {
+  kind: "buyer_bill";
+  view: "draft" | "posted" | "other";
+  hasBuyer: boolean;
+  outstandingMinor: number | null;
+  fullyPaid?: boolean;
+};
+
+export type FarmerBillStartFocusInput = {
+  kind: "farmer_bill";
+  view: "preparation" | "issued" | "advance" | "other";
+  hasFarmer: boolean;
+  remainingMinor: number | null;
+  fullyPaid: boolean;
+};
+
+export type BillStartFocusInput = BuyerBillStartFocusInput | FarmerBillStartFocusInput;
+
+/** Start field when a middle bill tab opens or is switched back into. */
+export function resolveBillStartFocus(input: BillStartFocusInput): BillStartFocusTarget {
+  if (input.kind === "buyer_bill") {
+    if (input.view === "draft") {
+      return input.hasBuyer ? "farmer" : "buyer";
+    }
+    if (input.view === "posted") {
+      if (input.fullyPaid || input.outstandingMinor === 0) {
+        return "close";
+      }
+      return input.outstandingMinor !== null && input.outstandingMinor > 0 ? "amount" : "close";
+    }
+    return "none";
+  }
+  if (input.view === "preparation") {
+    return input.hasFarmer ? "amount" : "farmer";
+  }
+  if (input.view === "advance") {
+    return "amount";
+  }
+  if (input.view === "issued") {
+    if (input.fullyPaid) {
+      return "close";
+    }
+    if (input.remainingMinor === null) {
+      return "none";
+    }
+    return input.remainingMinor > 0 ? "amount" : "close";
+  }
+  return "none";
+}
+
+export function isBillAmountJumpKey(event: {
+  key: string;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
+}): boolean {
+  return (
+    event.key === "F2" &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !event.repeat &&
+    !event.isComposing
+  );
+}
+
+/** Hidden Open bills stay mounted; only the visible bill may take F2 or start focus. */
+export function isBillSurfaceActive(root: HTMLElement | null): boolean {
+  if (!root) {
+    return false;
+  }
+  return root.closest("[hidden]") === null;
+}
+
+export function isBillingOverlayOpen(): boolean {
+  return document.querySelector("[role='dialog']") !== null;
+}
+
+/** Keep a mouse click on a bill control when a delayed start-focus runs. */
+export function shouldKeepExistingBillFocus(
+  root: HTMLElement | null,
+  active: Element | null,
+): boolean {
+  if (!(active instanceof HTMLElement) || !root || !root.contains(active)) {
+    return false;
+  }
+  const tag = active.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    tag === "BUTTON" ||
+    Boolean(active.isContentEditable)
+  );
+}
+
+/** Delayed start focus must not pull the operator back from a side list or chrome. */
+export function shouldSkipDelayedBillStartFocus(
+  root: HTMLElement | null,
+  active: Element | null,
+): boolean {
+  if (shouldKeepExistingBillFocus(root, active)) {
+    return true;
+  }
+  if (!(active instanceof HTMLElement) || !root) {
+    return false;
+  }
+  if (active === document.body || active === document.documentElement) {
+    return false;
+  }
+  return !root.contains(active);
+}
+
+export function focusEnabledControl(control: HTMLElement | null | undefined): boolean {
+  if (!control) {
+    return false;
+  }
+  if (control instanceof HTMLButtonElement && control.disabled) {
+    return false;
+  }
+  if (control instanceof HTMLInputElement && control.disabled) {
+    return false;
+  }
+  control.focus();
+  return document.activeElement === control;
+}
+
 /** Read `data-section` from the nearest ancestor of the focused node. */
 export function sectionFromFocusTarget(target: EventTarget | null): WorkspaceSection | null {
   if (!(target instanceof Element)) {

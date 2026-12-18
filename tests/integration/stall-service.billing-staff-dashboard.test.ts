@@ -382,11 +382,9 @@ describe("billing staff dashboard projection", () => {
     const unpaidCreditOnOpen = body.buyerOpen.items.find((row) => row.recordId === "tb-unpaid");
     expect(unpaidCreditOnOpen).toBeUndefined();
 
-    const farmerPartial = body.farmerOpen.items.find((row) => row.recordId === "fb-partial");
-    expect(farmerPartial?.recordKind).toBe("unpaid_bill");
-    expect(farmerPartial?.amountMinor).toBe(15_000_000);
+    expect(body.farmerOpen.items.some((row) => row.recordId === "fb-partial")).toBe(false);
     expect(body.farmerPaid.items).toHaveLength(0);
-    expect(body.farmerOpen.items.some((row) => row.recordId === "fb-unpaid")).toBe(true);
+    expect(body.farmerOpen.items.some((row) => row.recordId === "fb-unpaid")).toBe(false);
     const advance = body.farmerAdvances.items.find((row) => row.paymentId === "pay-advance");
     expect(advance?.partyShortCode).toBe("FA");
     expect(advance?.referenceNumber).toBe("P-ADV");
@@ -430,6 +428,150 @@ describe("billing staff dashboard projection", () => {
     });
     expect(foreign.statusCode).toBe(400);
     expect(snapshot(local)).toEqual(before);
+  });
+
+  it("keeps a still-owing farmer bill on Unpaid when that farmer has no leftover advance", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "no-advance.sqlite"));
+    seedDashboardFixture(local);
+    run(
+      local,
+      `INSERT INTO farmers (id, stall_id, short_code, display_name, is_active, created_at, updated_at)
+       VALUES ('farmer-fc', 'stall-1', 'FC', 'Farmer FC', 1, ?, ?)`,
+      [NOW, NOW],
+    );
+    run(
+      local,
+      `INSERT INTO sales (
+         id, stall_id, trader_id, trader_short_code, trader_display_name,
+         business_date, status, revision, finalized_at, created_at, updated_at
+       ) VALUES ('sale-fc-unpaid', 'stall-1', 'buyer-ka', 'KA', 'Buyer KA', ?, 'finalized', 1, ?, ?, ?)`,
+      [DAY, NOW, NOW, NOW],
+    );
+    run(
+      local,
+      `INSERT INTO sale_lines (
+         id, stall_id, sale_id, vegetable_id, line_order, unit_price_per_kg_minor,
+         packaging_weight_hundredths, line_sale_amount_minor, farmer_id, farmer_short_code,
+         farmer_display_name, vegetable_short_code, net_weight_hundredths, farmer_receives_minor
+       ) VALUES ('line-fc-unpaid', 'stall-1', 'sale-fc-unpaid', 'veg-carrot', 1, 10000, 0, 4000000, 'farmer-fc', 'FC', 'Farmer FC', 'CARROT', 1000, 4000000)`,
+    );
+    run(
+      local,
+      `INSERT INTO farmer_bills (
+         id, stall_id, farmer_id, farmer_short_code, farmer_display_name, bill_number,
+         business_date, status, revision, covered_business_date_from, covered_business_date_to,
+         total_sale_amount_minor, total_commission_minor, total_farmer_receives_minor,
+         total_amount_minor, payment_status, selection_fingerprint, finalized_at, created_at, updated_at
+       ) VALUES (
+         'fb-fc-unpaid', 'stall-1', 'farmer-fc', 'FC', 'Farmer FC', 'F-200003',
+         ?, 'finalized', 1, ?, ?,
+         4000000, 0, 4000000,
+         4000000, 'unpaid', 'selection-fc', ?, ?, ?
+       )`,
+      [DAY, DAY, DAY, NOW, NOW, NOW],
+    );
+    run(
+      local,
+      `INSERT INTO farmer_bill_lines (
+         id, stall_id, farmer_bill_id, sale_id, sale_line_id, line_order, business_date,
+         vegetable_id, vegetable_short_code, vegetable_display_name, package_count,
+         net_weight_hundredths, unit_price_per_kg_minor, sale_amount_minor,
+         commission_amount_minor, farmer_receives_minor, created_at
+       ) VALUES (
+         'fbl-fc-unpaid', 'stall-1', 'fb-fc-unpaid', 'sale-fc-unpaid', 'line-fc-unpaid', 1, ?,
+         'veg-carrot', 'CARROT', 'Carrot', 1,
+         1000, 10000, 4000000, 0, 4000000, ?
+       )`,
+      [DAY, NOW],
+    );
+
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        now: () => NOW,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "billing-staff",
+            deviceRef: "test-device",
+            capabilities: new Set(BILLING_STAFF_CAPABILITIES),
+          },
+        }),
+      }),
+    );
+    const response = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(response.statusCode).toBe(200);
+    const body = billingStaffDashboardResponseSchema.parse(response.json());
+    const unpaid = body.farmerOpen.items.find((row) => row.recordId === "fb-fc-unpaid");
+    expect(unpaid?.recordKind).toBe("unpaid_bill");
+    expect(unpaid?.partyShortCode).toBe("FC");
+    expect(unpaid?.amountMinor).toBe(4_000_000);
+    expect(body.farmerOpen.items.some((row) => row.recordId === "fb-unpaid")).toBe(false);
+    expect(body.farmerAdvances.items.some((row) => row.paymentId === "pay-advance")).toBe(true);
+  });
+
+  it("maps empty dashboard draft references without weakening the draft-reference contract", async () => {
+    const local = initBoundDatabase(createTempDbPath("polivo-dashboard-", "empty-draft.sqlite"));
+    seedDashboardFixture(local);
+    run(local, `UPDATE sales SET draft_reference = '' WHERE id = 'sale-draft-b'`, []);
+    const app = trackApp(
+      buildTestApp({
+        database: local,
+        now: () => NOW,
+        authorization: createTestAuthorizationAdapter({
+          principal: {
+            actorRef: "billing-staff",
+            deviceRef: "test-device",
+            capabilities: new Set(BILLING_STAFF_CAPABILITIES),
+          },
+        }),
+      }),
+    );
+
+    const emptyMapped = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(emptyMapped.statusCode).toBe(200);
+    const emptyBody = billingStaffDashboardResponseSchema.parse(emptyMapped.json());
+    expect(
+      emptyBody.buyerOpen.items.find((row) => row.recordId === "sale-draft-b")?.draftReference,
+    ).toBe("sale-draft-b");
+    expect(
+      emptyBody.recentLines.items.find((row) => row.saleId === "sale-unissued")?.draftReference,
+    ).toBeNull();
+
+    run(local, `UPDATE sales SET draft_reference = NULL WHERE id = 'sale-draft-b'`, []);
+    run(local, `UPDATE sales SET draft_reference = '' WHERE id = 'sale-unissued'`, []);
+    const emptyRecent = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(emptyRecent.statusCode).toBe(200);
+    const emptyRecentBody = billingStaffDashboardResponseSchema.parse(emptyRecent.json());
+    expect(
+      emptyRecentBody.recentLines.items.find((row) => row.saleId === "sale-unissued")
+        ?.draftReference,
+    ).toBeNull();
+
+    run(local, `UPDATE sales SET draft_reference = 'legacy-draft' WHERE id = 'sale-unissued'`, []);
+    const rejected = await app.inject({
+      method: "GET",
+      url: "/billing-staff/dashboard",
+      headers: AUTH_HEADERS,
+    });
+    expect(rejected.statusCode).toBe(500);
+    expect(rejected.json()).toMatchObject({
+      code: "INTERNAL_ERROR",
+    });
+    expect(String(rejected.json().message)).toMatch(
+      /^Dashboard projection did not match the contract at recentLines\.items\.\d+\.draftReference\.$/,
+    );
   });
 
   it("rejects a cashier without writing rows", async () => {

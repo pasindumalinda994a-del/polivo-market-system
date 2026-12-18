@@ -13,12 +13,10 @@ import {
   EmptyState,
   ErrorState,
   PageHeader,
-  type SidebarNavItem,
 } from "@polivo/ui";
-import { ClipboardList, KeyRound, LayoutDashboard, MonitorSmartphone, Users } from "lucide-react";
 
 import type { MembershipSummary } from "@/lib/auth/membership-summary";
-import { buildOwnerSidebarNav } from "@/lib/tenant/owner-nav";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 export type TenantShellProps =
   | { state: "allowed"; membership: MembershipSummary }
@@ -28,29 +26,20 @@ export type TenantShellProps =
 export function TenantShell(props: TenantShellProps) {
   const searchParams = useSearchParams();
   const justCreated = searchParams.get("created") === "1";
-  const isOwner = props.state === "allowed" && props.membership.accessRole === "owner";
-  const tenantId = props.state === "allowed" ? props.membership.tenantId : null;
 
-  const navigation: SidebarNavItem[] =
-    isOwner && tenantId
-      ? buildOwnerSidebarNav({
-          tenantId,
-          icons: {
-            dashboard: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-            setup: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-            members: <Users className="h-5 w-5" aria-hidden="true" />,
-            permissions: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-            devices: <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />,
-          },
+  const navigation =
+    props.state === "allowed"
+      ? buildStallWorkspaceNav({
+          membership: props.membership,
+          activeId: "overview",
         })
       : [
           {
             id: "dashboard",
-            label: "Dashboard",
+            label: "All stalls",
             href: "/dashboard",
             available: true,
             active: false,
-            icon: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
           },
         ];
 

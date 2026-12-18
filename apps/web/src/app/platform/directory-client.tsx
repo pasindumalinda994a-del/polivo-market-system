@@ -43,7 +43,10 @@ export function PlatformDirectoryClient(props: {
 
   return (
     <div className="space-y-6">
-      <form className="flex flex-wrap items-end gap-4" onSubmit={applyFilters}>
+      <form
+        className="flex flex-wrap items-end gap-4 rounded-lg border border-border bg-bg-surface p-4"
+        onSubmit={applyFilters}
+      >
         <div className="min-w-[12rem] flex-1 space-y-2">
           <Label htmlFor="platform-search">Search</Label>
           <Input
@@ -77,7 +80,7 @@ export function PlatformDirectoryClient(props: {
         included. Lifecycle status is read-only; suspend/archive actions are unavailable.
       </p>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto rounded-lg border border-border bg-bg-surface">
         <table className="w-full min-w-[56rem] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-border">

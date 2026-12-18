@@ -15,15 +15,13 @@ import {
   Button,
   PageHeader,
 } from "@polivo/ui";
-import { ClipboardList, KeyRound, LayoutDashboard, MonitorSmartphone, Users } from "lucide-react";
-
 import type { MembershipSummary } from "@/lib/auth/membership-summary";
 import {
   milestoneStatusLabel,
   type OnboardingMilestone,
   type OnboardingReadiness,
 } from "@/lib/onboarding/readiness";
-import { buildOwnerSidebarNav } from "@/lib/tenant/owner-nav";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 export type SetupOverviewProps = {
   membership: MembershipSummary;
@@ -58,17 +56,7 @@ export function SetupOverview({ membership, readiness, isOwner }: SetupOverviewP
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const navigation = buildOwnerSidebarNav({
-    tenantId: membership.tenantId,
-    activeId: "setup",
-    icons: {
-      dashboard: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-      setup: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-      members: <Users className="h-5 w-5" aria-hidden="true" />,
-      permissions: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-      devices: <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />,
-    },
-  });
+  const navigation = buildStallWorkspaceNav({ membership, activeId: "setup" });
 
   function issueSetupGrant() {
     setError(null);
@@ -102,7 +90,7 @@ export function SetupOverview({ membership, readiness, isOwner }: SetupOverviewP
   return (
     <AppShell
       brand={<BrandMark />}
-      navigation={isOwner ? navigation : []}
+      navigation={navigation}
       header={
         <AppHeader
           title={membership.displayName}
@@ -176,41 +164,47 @@ export function SetupOverview({ membership, readiness, isOwner }: SetupOverviewP
       ) : null}
 
       <ol className="mb-8 space-y-3">
-        {readiness.milestones.map((milestone) => (
+        {readiness.milestones.map((milestone, index) => (
           <li
             key={milestone.id}
-            className="rounded-md border border-border bg-bg-surface px-4 py-3"
+            className="grid gap-3 rounded-lg border border-border bg-bg-surface px-4 py-4 sm:grid-cols-[2.5rem_minmax(0,1fr)]"
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-foreground">{milestone.title}</h2>
-              <Badge variant={statusVariant(milestone.status)}>
-                {milestoneStatusLabel(milestone.status)}
-              </Badge>
+            <span className="flex h-8 w-8 items-center justify-center rounded-md bg-bg-navigation text-sm font-semibold text-text-inverse">
+              {index + 1}
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">{milestone.title}</h2>
+                <Badge variant={statusVariant(milestone.status)}>
+                  {milestoneStatusLabel(milestone.status)}
+                </Badge>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-muted-foreground">{milestone.summary}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Evidence: {milestone.evidenceSource}
+                {milestone.lastConfirmedAt ? ` · Last confirmed ${milestone.lastConfirmedAt}` : ""}
+              </p>
+              {milestone.nextActionHref && milestone.nextActionLabel ? (
+                <Link
+                  href={milestone.nextActionHref}
+                  className="mt-2 inline-block text-sm font-semibold text-primary underline-offset-4 hover:underline"
+                >
+                  {milestone.nextActionLabel}
+                </Link>
+              ) : null}
             </div>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">{milestone.summary}</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Evidence: {milestone.evidenceSource}
-              {milestone.lastConfirmedAt ? ` · Last confirmed ${milestone.lastConfirmedAt}` : ""}
-            </p>
-            {milestone.nextActionHref && milestone.nextActionLabel ? (
-              <Link
-                href={milestone.nextActionHref}
-                className="mt-2 inline-block text-sm font-semibold text-primary underline-offset-4 hover:underline"
-              >
-                {milestone.nextActionLabel}
-              </Link>
-            ) : null}
           </li>
         ))}
       </ol>
 
       {isOwner ? (
-        <section className="mb-8 space-y-3 rounded-md border border-border bg-bg-surface p-4">
+        <section className="mb-8 space-y-3 rounded-lg border border-border bg-bg-surface p-5">
           <h2 className="text-lg font-semibold text-foreground">Local owner setup grant</h2>
           <p className="text-sm leading-6 text-muted-foreground">
-            Web sign-in is not a desktop staff account. After the host is activated in Desktop, issue
-            a short-lived setup grant and paste it into Desktop <strong>Create local owner</strong>{" "}
-            on the host PC. Issuing a grant does not mark owner setup complete.
+            Web sign-in is not a desktop staff account. After the host is activated in Desktop,
+            issue a short-lived setup grant and paste it into Desktop{" "}
+            <strong>Create local owner</strong> on the host PC. Issuing a grant does not mark owner
+            setup complete.
           </p>
           <Button type="button" disabled={pending} onClick={issueSetupGrant}>
             Issue local owner setup grant
@@ -218,7 +212,7 @@ export function SetupOverview({ membership, readiness, isOwner }: SetupOverviewP
         </section>
       ) : null}
 
-      <section className="space-y-3 rounded-md border border-border bg-bg-surface p-4">
+      <section className="space-y-3 rounded-lg border border-border bg-bg-surface p-5">
         <h2 className="text-lg font-semibold text-foreground">Convenience checklist</h2>
         <p className="text-sm leading-6 text-muted-foreground">
           Personal notes only. They never establish installation, enrollment, or service readiness.

@@ -41,7 +41,7 @@ export default async function PlatformStallDetailPage({ params }: StallDetailPag
           </AlertDescription>
         </Alert>
 
-        <dl className="grid gap-3 sm:grid-cols-2">
+        <dl className="grid gap-3 rounded-lg border border-border bg-bg-surface p-5 sm:grid-cols-2">
           <div>
             <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               Tenant id

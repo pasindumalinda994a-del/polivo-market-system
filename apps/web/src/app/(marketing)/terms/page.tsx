@@ -14,6 +14,7 @@ export default function TermsPage() {
     <PublicPage
       title="Terms"
       description="Informational terms overview. This page does not invent contractual or warranty language."
+      wide
     >
       <Alert>
         <AlertTitle>Approved terms pending</AlertTitle>

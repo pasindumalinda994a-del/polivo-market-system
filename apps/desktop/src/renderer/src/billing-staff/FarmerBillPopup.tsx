@@ -29,6 +29,7 @@ import type {
   ListFarmerBillsResponse,
   ListFarmerSalesResponse,
   PaymentRecordDto,
+  UnappliedPaymentItemDto,
   UnappliedPaymentsResponse,
 } from "@polivo/contracts";
 import {
@@ -63,12 +64,9 @@ import { PrintActions } from "../printing/PrintActions";
 import { isTemporaryParty, stepIsoDate } from "./buyer-bill-draft";
 import { BillToBillAllocation } from "./BillToBillAllocation";
 import { FarmerDraftLineEdit, type DraftLineFocusTarget } from "./FarmerDraftLineEdit";
+import { MISSING_PAY_CAPABILITY_MESSAGE, type SettlementMode } from "./bill-to-bill-settlement";
 import {
-  findObligationForBill,
-  MISSING_PAY_CAPABILITY_MESSAGE,
-  type SettlementMode,
-} from "./bill-to-bill-settlement";
-import {
+  applyFarmerAdvanceToBill,
   buildFarmerBillConfirmSummary,
   buildVegetableSummary,
   checkFarmerBillIssuePreconditions,
@@ -77,6 +75,7 @@ import {
   netPriceAfterCommissionPerKgMinor,
   postCurrentFarmerBillCashPayout,
   postFarmerCashAdvance,
+  remainingPayableForFarmerBill,
   resolveAmountPaidToday,
   selectUnbilledLineIds,
   selectedRowsFromIds,
@@ -88,10 +87,20 @@ import {
 } from "./farmer-bill-issue";
 import { formatDashboardMoney } from "./format";
 import { MISSING_CORRECT_CAPABILITY_MESSAGE } from "./history-documents";
+import { isEditableKeyboardTarget } from "./billing-workspace-keyboard";
 import { PartyIdentitySelector } from "./PartyIdentitySelector";
 import type { PopupContext } from "./popup-controller";
 import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import { ReturnsPopup } from "./ReturnsPopup";
+import {
+  focusEnabledControl,
+  isBillAmountJumpKey,
+  isBillSurfaceActive,
+  isBillingOverlayOpen,
+  resolveBillStartFocus,
+  shouldKeepExistingBillFocus,
+  shouldSkipDelayedBillStartFocus,
+} from "./billing-workspace-keyboard";
 
 function SourceSelectAllCheckbox({
   rows,
@@ -231,6 +240,92 @@ function formatNetPrice(line: {
   return net === null ? "—" : formatDashboardMoney(net);
 }
 
+function FarmerPostedLinesTable({ bill }: { bill: FarmerBillRecordDto }) {
+  return (
+    <section aria-label="Issued farmer bill lines" className="flex min-h-40 flex-1 flex-col">
+      <TableContainer fill>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Buyer bill
+              </TableHead>
+              <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Vegetable
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Net kg
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Price
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Net price
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Gross
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Bags
+              </TableHead>
+              <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Sale date
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Comm
+              </TableHead>
+              <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
+                Net
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {[...bill.lines].reverse().map((line) => (
+              <TableRow key={line.saleLineId}>
+                <TableCell>
+                  <span className="inline-flex items-center rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                    {line.traderBillNumber ?? "—"}
+                  </span>
+                </TableCell>
+                <TableCell>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
+                      {line.vegetableCode}
+                    </span>
+                    <span className="font-medium text-text-primary">
+                      {line.vegetableDisplayName}
+                    </span>
+                  </span>
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatWeightHundredths(line.netWeightHundredths)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatDashboardMoney(line.unitPricePerKgMinor)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{formatNetPrice(line)}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatDashboardMoney(line.saleAmountMinor)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{line.packageCount}</TableCell>
+                <TableCell className="tabular-nums text-muted-foreground">
+                  {line.businessDate}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatDashboardMoney(line.commissionAmountMinor)}
+                </TableCell>
+                <TableCell className="text-right font-semibold tabular-nums text-text-primary">
+                  {formatDashboardMoney(line.farmerReceivesMinor)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </section>
+  );
+}
+
 function paymentStatusBadgeClass(status: string): string {
   if (status === "fully_paid") {
     return "bg-state-success-bg text-state-success";
@@ -278,7 +373,14 @@ export function FarmerBillPopup({
 }: FarmerBillPopupProps) {
   const baseId = useId();
   const billRootRef = useRef<HTMLDivElement | null>(null);
+  const startFocusSettledRef = useRef(false);
   const farmerInputRef = useRef<HTMLInputElement | null>(null);
+  const amountPaidRef = useRef<HTMLInputElement | null>(null);
+  const amountApplyRef = useRef<HTMLInputElement | null>(null);
+  const issueBillButtonRef = useRef<HTMLButtonElement | null>(null);
+  const payNowButtonRef = useRef<HTMLButtonElement | null>(null);
+  const applyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const onBillTabMetaChangeRef = useRef(onBillTabMetaChange);
   onBillTabMetaChangeRef.current = onBillTabMetaChange;
   const issuingRef = useRef(false);
@@ -290,11 +392,13 @@ export function FarmerBillPopup({
 
   const [busy, setBusy] = useState(false);
   const [reviewing, setReviewing] = useState(false);
-  const [loading, setLoading] = useState(Boolean(context.billId || context.partyId));
+  const [loading, setLoading] = useState(
+    Boolean(context.billId || context.paymentId || context.partyId),
+  );
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<FarmerBillViewMode>(
-    context.billId ? "issued" : "preparation",
+    context.paymentId ? "advance" : context.billId ? "issued" : "preparation",
   );
   const [farmer, setFarmer] = useState<FarmerRecord | null>(null);
   const [rows, setRows] = useState<FarmerSaleLineRowDto[]>([]);
@@ -319,6 +423,13 @@ export function FarmerBillPopup({
   const [farmerHistory, setFarmerHistory] = useState<FarmerBillListItemDto[]>([]);
   const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
   const [amountPaidText, setAmountPaidText] = useState("");
+  const [advancePayment, setAdvancePayment] = useState<PaymentRecordDto | null>(null);
+  const [unappliedAdvances, setUnappliedAdvances] = useState<UnappliedPaymentItemDto[]>([]);
+  const [selectedAdvancePaymentId, setSelectedAdvancePaymentId] = useState<string | null>(null);
+  const [unpaidBills, setUnpaidBills] = useState<FarmerBillListItemDto[]>([]);
+  const [selectedUnpaidBillId, setSelectedUnpaidBillId] = useState<string | null>(null);
+  const [amountApplyText, setAmountApplyText] = useState("");
+  const [billRemainingById, setBillRemainingById] = useState<Record<string, number>>({});
 
   const workingDate = context.workingDate;
   const [dateFilterMode, setDateFilterMode] = useState<DateFilterMode>(
@@ -387,20 +498,199 @@ export function FarmerBillPopup({
     context.billId,
   ]);
 
+  function farmerIssuedRemainingMinor(): number | null {
+    if (!issuedBill) {
+      return null;
+    }
+    return obligationRemainingMinor !== null
+      ? obligationRemainingMinor
+      : issuedBillRemainingPayableMinor(issuedBill);
+  }
+
+  function currentFarmerAmountInput(): HTMLInputElement | null {
+    if (viewMode === "advance") {
+      return (
+        amountApplyRef.current ??
+        billRootRef.current?.querySelector<HTMLInputElement>('input[id$="-apply-advance"]') ??
+        null
+      );
+    }
+    return (
+      amountPaidRef.current ??
+      billRootRef.current?.querySelector<HTMLInputElement>('input[id$="-paid-today"]') ??
+      null
+    );
+  }
+
+  function applyFarmerStartFocus(options: { force: boolean }): boolean {
+    const root = billRootRef.current;
+    if (root && !isBillSurfaceActive(root)) {
+      return false;
+    }
+    if (!options.force && shouldSkipDelayedBillStartFocus(root, document.activeElement)) {
+      return shouldKeepExistingBillFocus(root, document.activeElement);
+    }
+    if (context.partyId && farmer === null && viewMode === "preparation") {
+      root?.focus();
+      return false;
+    }
+    const remaining = viewMode === "issued" ? farmerIssuedRemainingMinor() : null;
+    const target = resolveBillStartFocus({
+      kind: "farmer_bill",
+      view:
+        viewMode === "preparation" || viewMode === "issued" || viewMode === "advance"
+          ? viewMode
+          : "other",
+      hasFarmer: farmer !== null,
+      remainingMinor: remaining,
+      fullyPaid: issuedBill?.paymentStatus === "fully_paid",
+    });
+    if (target === "farmer") {
+      if (focusEnabledControl(farmerInputRef.current)) {
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    if (target === "amount") {
+      if (!canPay) {
+        root?.focus();
+        return true;
+      }
+      const amount = currentFarmerAmountInput();
+      if (focusEnabledControl(amount)) {
+        amount?.select();
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    if (target === "close") {
+      if (focusEnabledControl(closeButtonRef.current)) {
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    root?.focus();
+    return target === "none" && remaining !== null;
+  }
+
+  function focusFarmerAmountPrimaryAction(): void {
+    if (viewMode === "advance") {
+      const unapplied = advancePayment?.unappliedAmountMinor ?? 0;
+      const selectedBill = unpaidBills.find((bill) => bill.id === selectedUnpaidBillId) ?? null;
+      const billDue = selectedBill ? (billRemainingById[selectedBill.id] ?? null) : null;
+      const applyDue =
+        billDue !== null ? Math.min(unapplied, billDue) : unapplied > 0 ? unapplied : 0;
+      const resolved = resolveAmountPaidToday(amountApplyText, applyDue);
+      if (!resolved.ok || resolved.paidNowMinor <= 0) {
+        amountApplyRef.current?.focus();
+        return;
+      }
+      if (!focusEnabledControl(applyButtonRef.current)) {
+        amountApplyRef.current?.focus();
+      }
+      return;
+    }
+    const due =
+      viewMode === "issued"
+        ? (farmerIssuedRemainingMinor() ?? 0)
+        : selectedSummary.totalFarmerReceivesMinor;
+    const resolved = resolveAmountPaidToday(canPay ? amountPaidText : "", due);
+    if (!resolved.ok) {
+      amountPaidRef.current?.focus();
+      return;
+    }
+    if (viewMode === "issued") {
+      if (!focusEnabledControl(payNowButtonRef.current)) {
+        amountPaidRef.current?.focus();
+      }
+      return;
+    }
+    if (!focusEnabledControl(issueBillButtonRef.current)) {
+      amountPaidRef.current?.focus();
+    }
+  }
+
   useEffect(() => {
     if (!onRegisterEntryFocus) {
       return;
     }
-    if (viewMode !== "preparation" || farmer !== null) {
-      // Short-code input is only mounted when no farmer is selected yet.
-      onRegisterEntryFocus(null);
-      return () => onRegisterEntryFocus(null);
-    }
     onRegisterEntryFocus(() => {
-      farmerInputRef.current?.focus();
+      startFocusSettledRef.current = applyFarmerStartFocus({ force: true });
     });
     return () => onRegisterEntryFocus(null);
-  }, [viewMode, farmer?.id, onRegisterEntryFocus]);
+    // Keep handler synced with the active farmer bill view.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    viewMode,
+    farmer?.id,
+    issuedBill?.id,
+    issuedBill?.paymentStatus,
+    loading,
+    onRegisterEntryFocus,
+  ]);
+
+  useEffect(() => {
+    startFocusSettledRef.current = false;
+  }, [loading, viewMode, context.billId, context.paymentId, issuedBill?.id]);
+
+  useEffect(() => {
+    if (loading || startFocusSettledRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (startFocusSettledRef.current) {
+        return;
+      }
+      startFocusSettledRef.current = applyFarmerStartFocus({ force: false });
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // Apply once the opened view is ready. Later party changes use existing line-entry focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    loading,
+    viewMode,
+    busy,
+    reviewing,
+    canPay,
+    farmer?.id,
+    context.billId,
+    context.paymentId,
+    context.partyId,
+    issuedBill?.id,
+    issuedBill?.paymentStatus,
+    obligationRemainingMinor,
+  ]);
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!isBillAmountJumpKey(event)) {
+        return;
+      }
+      if (!isBillSurfaceActive(billRootRef.current) || isBillingOverlayOpen()) {
+        return;
+      }
+      const amount =
+        viewMode === "advance"
+          ? (amountApplyRef.current ??
+            billRootRef.current?.querySelector<HTMLInputElement>('input[id$="-apply-advance"]') ??
+            null)
+          : (amountPaidRef.current ??
+            billRootRef.current?.querySelector<HTMLInputElement>('input[id$="-paid-today"]') ??
+            null);
+      if (!amount || amount.disabled) {
+        return;
+      }
+      event.preventDefault();
+      if (focusEnabledControl(amount)) {
+        amount.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewMode, loading, canPay]);
 
   const refreshFarmerSettlementReads = useCallback(async (bill: FarmerBillRecordDto) => {
     if (window.polivoPayments) {
@@ -411,16 +701,14 @@ export function FarmerBillPopup({
       });
       if (obligationsResult.ok) {
         const data = obligationsResult.data as EligibleObligationsResponse;
-        const match = findObligationForBill(data.obligations, bill.id);
-        // Farmer obligations are often sale-line scoped; sum remaining for this farmer bill.
-        const byFarmerBill = data.obligations.filter(
-          (item) => item.farmerBillId === bill.id || item.documentId === bill.id,
+        const matching = data.obligations.filter(
+          (item) =>
+            item.obligationKind === "farmer_sale_line" &&
+            (item.farmerBillId === bill.id || item.documentId === bill.id),
         );
-        const remaining =
-          byFarmerBill.length > 0
-            ? byFarmerBill.reduce((sum, item) => sum + item.remainingMinor, 0)
-            : (match?.remainingMinor ?? null);
-        setObligationRemainingMinor(remaining);
+        setObligationRemainingMinor(
+          matching.length > 0 ? remainingPayableForFarmerBill(data.obligations, bill.id) : null,
+        );
       }
     }
     if (window.polivoAccounts?.listUnappliedPayments) {
@@ -430,7 +718,10 @@ export function FarmerBillPopup({
       });
       if (advanceResult.ok) {
         const data = advanceResult.data as UnappliedPaymentsResponse;
+        const items = data.items.filter((item) => item.unappliedAmountMinor > 0);
+        setUnappliedAdvances(items);
         setAvailableAdvanceMinor(data.totalUnappliedMinor);
+        setSelectedAdvancePaymentId((current) => current ?? items[0]?.paymentId ?? null);
       }
     }
   }, []);
@@ -527,6 +818,109 @@ export function FarmerBillPopup({
     onDraftMutated();
   }
 
+  async function loadAdvanceTargets(farmerId: string) {
+    if (window.polivoFarmerBilling) {
+      const listed = await window.polivoFarmerBilling.listBills({
+        farmerId,
+        limit: 50,
+      });
+      if (listed.ok) {
+        const data = listed.data as ListFarmerBillsResponse;
+        const unpaid = data.items.filter(
+          (bill) => bill.paymentStatus === "unpaid" || bill.paymentStatus === "partially_paid",
+        );
+        setUnpaidBills(unpaid);
+        setSelectedUnpaidBillId((current) =>
+          current && unpaid.some((bill) => bill.id === current) ? current : (unpaid[0]?.id ?? null),
+        );
+      }
+    }
+    if (window.polivoPayments) {
+      const obligationsResult = await window.polivoPayments.listObligations({
+        partyKind: "farmer",
+        partyId: farmerId,
+        direction: "pay",
+      });
+      if (obligationsResult.ok) {
+        const data = obligationsResult.data as EligibleObligationsResponse;
+        const remaining: Record<string, number> = {};
+        for (const item of data.obligations) {
+          const billId = item.farmerBillId ?? item.documentId;
+          if (!billId || item.obligationKind !== "farmer_sale_line") {
+            continue;
+          }
+          remaining[billId] = (remaining[billId] ?? 0) + item.remainingMinor;
+        }
+        setBillRemainingById(remaining);
+      }
+    }
+  }
+
+  async function applyAdvanceAmount(input: {
+    paymentId: string;
+    partyId: string;
+    billId: string;
+    dueMinor: number;
+  }): Promise<void> {
+    if (!canPay || busy) {
+      return;
+    }
+    const amount = resolveAmountPaidToday(amountApplyText, input.dueMinor);
+    if (!amount.ok || amount.paidNowMinor <= 0) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const applied = await applyFarmerAdvanceToBill({
+      paymentId: input.paymentId,
+      partyId: input.partyId,
+      billId: input.billId,
+      amountMinor: amount.paidNowMinor,
+      idempotencyKey: newClientId("alloc"),
+    });
+    if (!applied.ok) {
+      setBusy(false);
+      setError(applied.message);
+      return;
+    }
+    let leftoverMinor: number | null = null;
+    if (window.polivoPayments?.get) {
+      const paymentResult = await window.polivoPayments.get(input.paymentId);
+      if (paymentResult.ok) {
+        const payment = paymentResult.data as PaymentRecordDto;
+        leftoverMinor = payment.unappliedAmountMinor;
+        if (context.paymentId) {
+          setAdvancePayment(payment);
+        }
+      }
+    }
+    if (window.polivoFarmerBilling) {
+      const refreshed = await window.polivoFarmerBilling.getBill(input.billId);
+      if (refreshed.ok) {
+        const bill = refreshed.data as FarmerBillRecordDto;
+        if (context.paymentId || issuedBill?.id === bill.id) {
+          setIssuedBill(bill);
+          await refreshFarmerSettlementReads(bill);
+        }
+        if (bill.paymentStatus === "fully_paid") {
+          setInfo(`Advance applied. ${bill.billNumber} is on Paid.`);
+        } else if (leftoverMinor !== null && leftoverMinor > 0) {
+          setInfo(`Advance applied. ${bill.billNumber} stays available from Advance.`);
+        } else if (leftoverMinor === 0) {
+          setInfo(`Advance applied. ${bill.billNumber} is back on Unpaid.`);
+        } else {
+          setInfo(`Advance applied. ${bill.billNumber} stays available from Advance.`);
+        }
+      }
+    }
+    if (context.paymentId) {
+      await loadAdvanceTargets(input.partyId);
+    }
+    setAmountApplyText("");
+    setBusy(false);
+    onDraftMutated();
+  }
+
   useEffect(() => {
     if (editingSource || settlementMode !== null) {
       return;
@@ -568,12 +962,45 @@ export function FarmerBillPopup({
       setLoading(true);
       setError(null);
 
+      if (context.paymentId) {
+        setViewMode("advance");
+        if (!window.polivoPayments?.get) {
+          setError("Payments bridge is unavailable.");
+          setLoading(false);
+          return;
+        }
+        const paymentResult = await window.polivoPayments.get(context.paymentId);
+        if (cancelled) {
+          return;
+        }
+        if (!paymentResult.ok) {
+          setError(paymentResult.message);
+          setLoading(false);
+          return;
+        }
+        const payment = paymentResult.data as PaymentRecordDto;
+        setAdvancePayment(payment);
+        if (window.polivoFarmers) {
+          const farmerResult = await window.polivoFarmers.get(payment.partyId);
+          if (!cancelled && farmerResult.ok) {
+            setFarmer(farmerResult.data);
+          }
+        }
+        await loadAdvanceTargets(payment.partyId);
+        if (!cancelled) {
+          setLoading(false);
+        }
+        return;
+      }
+
       if (context.billId) {
         const result = await window.polivoFarmerBilling.getBill(context.billId);
         if (cancelled) {
           return;
         }
         if (!result.ok) {
+          setViewMode("issued");
+          setIssuedBill(null);
           setError(result.message);
           setLoading(false);
           return;
@@ -614,11 +1041,30 @@ export function FarmerBillPopup({
     canRead,
     context.billId,
     context.partyId,
+    context.paymentId,
     hostAvailable,
     refreshFarmerSettlementReads,
     signedIn,
     staffKey,
   ]);
+
+  useEffect(() => {
+    if (viewMode !== "advance" || !selectedUnpaidBillId || !window.polivoFarmerBilling) {
+      return;
+    }
+    let cancelled = false;
+    void window.polivoFarmerBilling.getBill(selectedUnpaidBillId).then(async (result) => {
+      if (cancelled || !result.ok) {
+        return;
+      }
+      const bill = result.data as FarmerBillRecordDto;
+      setIssuedBill(bill);
+      await refreshFarmerSettlementReads(bill);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, selectedUnpaidBillId, refreshFarmerSettlementReads]);
 
   useEffect(() => {
     if (!farmer || !signedIn || !hostAvailable || !canRead || viewMode !== "preparation") {
@@ -1204,6 +1650,9 @@ export function FarmerBillPopup({
     if (viewMode !== "preparation" || rows.length === 0) {
       return;
     }
+    if (isEditableKeyboardTarget(event.target)) {
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setFocusIndex((index) => Math.min(rows.length - 1, index + 1));
@@ -1252,7 +1701,233 @@ export function FarmerBillPopup({
   }
 
   if (loading) {
-    return <LoadingState label="Loading farmer bill…" />;
+    return (
+      <LoadingState
+        label={context.paymentId ? "Loading farmer advance…" : "Loading farmer bill…"}
+      />
+    );
+  }
+
+  if (viewMode === "advance") {
+    const unapplied = advancePayment?.unappliedAmountMinor ?? 0;
+    const selectedBill = unpaidBills.find((bill) => bill.id === selectedUnpaidBillId) ?? null;
+    const billDue = selectedBill ? (billRemainingById[selectedBill.id] ?? null) : null;
+    const applyDue =
+      billDue !== null ? Math.min(unapplied, billDue) : unapplied > 0 ? unapplied : 0;
+    const applyAmount = resolveAmountPaidToday(amountApplyText, applyDue);
+    const applyDisabled =
+      !canPay ||
+      busy ||
+      unapplied <= 0 ||
+      selectedBill === null ||
+      billDue === null ||
+      billDue <= 0 ||
+      !applyAmount.ok ||
+      applyAmount.paidNowMinor <= 0;
+
+    const advanceBill =
+      issuedBill && selectedBill && issuedBill.id === selectedBill.id ? issuedBill : null;
+    const remainingPayable = billDue;
+    const settledMinor =
+      advanceBill && remainingPayable !== null
+        ? advanceBill.totalFarmerReceivesMinor - remainingPayable
+        : advanceBill
+          ? issuedBillSettledMinor(advanceBill)
+          : null;
+
+    return (
+      <div
+        ref={billRootRef}
+        tabIndex={-1}
+        data-billing-bill-root="true"
+        className={POPUP_VIEW}
+        aria-label="Farmer advance"
+      >
+        {error || info ? (
+          <div className="space-y-1">
+            {error ? <BillNotice tone="error">{error}</BillNotice> : null}
+            {info ? <BillNotice tone="info">{info}</BillNotice> : null}
+          </div>
+        ) : null}
+        <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Bill No
+            </p>
+            <p className="font-mono text-sm font-semibold text-text-primary">
+              {selectedBill?.billNumber ?? "—"}
+            </p>
+            <p className="font-mono text-xs text-muted-foreground">
+              {advancePayment?.referenceNumber ?? context.paymentId}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Date
+            </p>
+            <p className="type-value tabular-nums">
+              {advanceBill?.businessDate ?? advancePayment?.businessDate ?? context.workingDate}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Farmer
+            </p>
+            <p className="type-value truncate">
+              <span className="font-mono text-xs font-semibold">
+                {farmer?.shortCode ?? advanceBill?.farmerShortCode ?? "—"}
+              </span>
+              {farmer &&
+              farmer.displayName.trim().toLowerCase() !== farmer.shortCode.trim().toLowerCase()
+                ? ` — ${farmer.displayName}`
+                : null}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+              Status
+            </p>
+            <p className="type-value font-semibold">
+              {advanceBill
+                ? settlementLabelFromPaymentStatus(advanceBill.paymentStatus)
+                : selectedBill
+                  ? settlementLabelFromPaymentStatus(selectedBill.paymentStatus)
+                  : "—"}
+            </p>
+          </div>
+        </header>
+        {unpaidBills.length > 1 ? (
+          <div className="flex flex-wrap gap-3 rounded-lg border border-border bg-bg-surface px-3.5 py-2">
+            {unpaidBills.map((bill) => (
+              <label key={bill.id} className="flex items-center gap-2 text-sm">
+                <input
+                  type="radio"
+                  name={`${baseId}-advance-bill`}
+                  checked={selectedUnpaidBillId === bill.id}
+                  onChange={() => setSelectedUnpaidBillId(bill.id)}
+                />
+                <span className="font-mono">{bill.billNumber}</span>
+                <span className="text-muted-foreground">
+                  {formatDashboardMoney(billRemainingById[bill.id] ?? 0)}
+                </span>
+              </label>
+            ))}
+          </div>
+        ) : null}
+        {advanceBill ? (
+          <FarmerPostedLinesTable bill={advanceBill} />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {unpaidBills.length === 0
+              ? "This farmer has no unpaid bill to apply."
+              : "Loading farmer bill…"}
+          </p>
+        )}
+        <section
+          className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-bg-surface px-3.5 py-2.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+          aria-label="Posted totals"
+        >
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Settled
+              </p>
+              <p className="type-figure">
+                {settledMinor === null ? "—" : formatDashboardMoney(settledMinor)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Available advance
+              </p>
+              <p className="type-figure">{formatDashboardMoney(unapplied)}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-6">
+            <div className="text-right">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Remaining payable
+              </p>
+              <p className="text-lg font-bold tabular-nums text-text-primary">
+                {remainingPayable === null ? "—" : formatDashboardMoney(remainingPayable)}
+              </p>
+            </div>
+            <div className="border-l border-border pl-6 text-right">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Bill total
+              </p>
+              <p className="text-xl font-bold tabular-nums text-text-primary">
+                {advanceBill ? formatDashboardMoney(advanceBill.totalFarmerReceivesMinor) : "—"}
+              </p>
+            </div>
+          </div>
+        </section>
+        {unpaidBills.length > 0 ? (
+          <div className="space-y-1">
+            <Label htmlFor={`${baseId}-apply-advance`}>Amount to apply</Label>
+            <Input
+              ref={amountApplyRef}
+              id={`${baseId}-apply-advance`}
+              fieldSize="entry"
+              className="text-right tabular-nums"
+              inputMode="decimal"
+              autoComplete="off"
+              value={amountApplyText}
+              disabled={!canPay || busy || unapplied <= 0}
+              title="F2"
+              onChange={(event) => {
+                setAmountApplyText(event.target.value);
+                setError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.repeat) {
+                  return;
+                }
+                event.preventDefault();
+                focusFarmerAmountPrimaryAction();
+              }}
+            />
+            {!applyAmount.ok ? (
+              <p className="text-xs text-destructive">{applyAmount.message}</p>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+          <Button
+            ref={applyButtonRef}
+            type="button"
+            disabled={applyDisabled}
+            onClick={() => {
+              if (!advancePayment || !selectedBill || billDue === null) {
+                return;
+              }
+              void applyAdvanceAmount({
+                paymentId: advancePayment.paymentId,
+                partyId: advancePayment.partyId,
+                billId: selectedBill.id,
+                dueMinor: applyDue,
+              });
+            }}
+          >
+            Apply
+          </Button>
+          <Button ref={closeButtonRef} type="button" variant="outline" onClick={onRequestClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === "issued" && !issuedBill) {
+    return (
+      <div className={POPUP_VIEW} aria-label="Issued farmer bill">
+        <Alert variant="destructive">
+          <AlertTitle>Could not load farmer bill</AlertTitle>
+          <AlertDescription>{error ?? "The issued farmer bill could not be loaded."}</AlertDescription>
+        </Alert>
+      </div>
+    );
   }
 
   if (viewMode === "confirm" && confirmSummary && preview) {
@@ -1502,6 +2177,11 @@ export function FarmerBillPopup({
       remaining !== null && remaining > 0
         ? resolveAmountPaidToday(canPay ? amountPaidText : "", remaining)
         : null;
+    const applyDue =
+      remaining !== null && remaining > 0
+        ? Math.min(availableAdvanceMinor, remaining)
+        : 0;
+    const applyAmount = resolveAmountPaidToday(canPay ? amountApplyText : "", applyDue);
     const payNowDisabled =
       settlementDisabledReason !== null ||
       postedAmount === null ||
@@ -1510,8 +2190,148 @@ export function FarmerBillPopup({
       busy;
     const totalBags = vegetableSummary.reduce((sum, row) => sum + row.totalPackageCount, 0);
 
+    if (issuedBill.paymentStatus === "fully_paid") {
+      return (
+        <div
+          ref={billRootRef}
+          tabIndex={-1}
+          data-billing-bill-root="true"
+          className={POPUP_VIEW}
+          aria-label="Issued farmer bill"
+        >
+          <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Bill No
+              </p>
+              <p className="font-mono text-sm font-semibold text-text-primary">
+                {issuedBill.billNumber}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Date
+              </p>
+              <p className="type-value tabular-nums">{issuedBill.businessDate}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Farmer
+              </p>
+              <p className="type-value truncate">
+                <span className="font-mono text-xs font-semibold">{issuedBill.farmerShortCode}</span>
+                {issuedBill.farmerDisplayName.trim().toLowerCase() !==
+                issuedBill.farmerShortCode.trim().toLowerCase()
+                  ? ` — ${issuedBill.farmerDisplayName}`
+                  : null}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                Status
+              </p>
+              <p className="type-value font-semibold">
+                {settlementLabelFromPaymentStatus(issuedBill.paymentStatus)}
+              </p>
+            </div>
+          </header>
+          {error ? <BillNotice tone="error">{error}</BillNotice> : null}
+          {info ? <BillNotice tone="info">{info}</BillNotice> : null}
+          <FarmerPostedLinesTable bill={issuedBill} />
+          <section
+            className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-bg-surface px-3.5 py-2.5 text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
+            aria-label="Posted totals"
+          >
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Settled
+                </p>
+                <p className="type-figure">
+                  {settled === null ? "—" : formatDashboardMoney(settled)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Available advance
+                </p>
+                <p className="type-figure">{formatDashboardMoney(availableAdvanceMinor)}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-6">
+              <div className="text-right">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Remaining payable
+                </p>
+                <p className="text-lg font-bold tabular-nums text-text-primary">
+                  {remaining === null ? "—" : formatDashboardMoney(remaining)}
+                </p>
+              </div>
+              <div className="border-l border-border pl-6 text-right">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+                  Bill total
+                </p>
+                <p className="text-xl font-bold tabular-nums text-text-primary">
+                  {formatDashboardMoney(issuedBill.totalFarmerReceivesMinor)}
+                </p>
+              </div>
+            </div>
+          </section>
+          {canPrint ? <PrintActions documentKind="farmer_bill" documentId={issuedBill.id} /> : null}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled title={settlementDisabledReason ?? undefined}>
+                Pay now
+              </Button>
+              <Button type="button" disabled title={settlementDisabledReason ?? undefined}>
+                Pay farmer
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled
+                title={settlementDisabledReason ?? undefined}
+              >
+                Apply advance
+              </Button>
+              <Button type="button" variant="outline" disabled>
+                Cheque handover
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!canCorrect}
+                title={canCorrect ? undefined : MISSING_CORRECT_CAPABILITY_MESSAGE}
+                onClick={() =>
+                  setError(
+                    canCorrect
+                      ? "Farmer-line correction uses the buyer sale path. Open History (F8), select the linked T bill, then Correct."
+                      : MISSING_CORRECT_CAPABILITY_MESSAGE,
+                  )
+                }
+              >
+                Correction
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setReturnsOpen(true)}>
+                Return
+              </Button>
+            </div>
+            <Button ref={closeButtonRef} type="button" variant="outline" onClick={onRequestClose}>
+              Close
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className={POPUP_VIEW} aria-label="Issued farmer bill">
+      <div
+        ref={billRootRef}
+        tabIndex={-1}
+        data-billing-bill-root="true"
+        className={POPUP_VIEW}
+        aria-label="Issued farmer bill"
+      >
         <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
@@ -1580,94 +2400,7 @@ export function FarmerBillPopup({
 
         <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_14.5rem]`}>
           <div className={`${POPUP_COLUMN} gap-2`}>
-            <section
-              aria-label="Issued farmer bill lines"
-              className="flex min-h-40 flex-1 flex-col"
-            >
-              <TableContainer fill>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Buyer bill
-                      </TableHead>
-                      <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Vegetable
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Net kg
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Price
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Net price
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Gross
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Bags
-                      </TableHead>
-                      <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Sale date
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Comm
-                      </TableHead>
-                      <TableHead className="text-right text-[11px] font-semibold uppercase tracking-[0.05em]">
-                        Net
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {[...issuedBill.lines].reverse().map((line) => (
-                      <TableRow key={line.saleLineId}>
-                        <TableCell>
-                          <span className="inline-flex items-center rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
-                            {line.traderBillNumber ?? "—"}
-                          </span>
-                        </TableCell>
-                        <TableCell>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="rounded-sm bg-state-neutral-bg px-1.5 py-0.5 font-mono text-xs font-medium text-text-primary">
-                              {line.vegetableCode}
-                            </span>
-                            <span className="font-medium text-text-primary">
-                              {line.vegetableDisplayName}
-                            </span>
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatWeightHundredths(line.netWeightHundredths)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatDashboardMoney(line.unitPricePerKgMinor)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatNetPrice(line)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatDashboardMoney(line.saleAmountMinor)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.packageCount}
-                        </TableCell>
-                        <TableCell className="tabular-nums text-muted-foreground">
-                          {line.businessDate}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatDashboardMoney(line.commissionAmountMinor)}
-                        </TableCell>
-                        <TableCell className="text-right font-semibold tabular-nums text-text-primary">
-                          {formatDashboardMoney(line.farmerReceivesMinor)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </section>
+            <FarmerPostedLinesTable bill={issuedBill} />
 
             <section
               className="grid grid-cols-[minmax(0,1fr)_auto] items-stretch overflow-hidden rounded-lg border border-border bg-bg-surface text-sm shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]"
@@ -1731,6 +2464,7 @@ export function FarmerBillPopup({
               {remaining !== null && remaining > 0 ? (
                 <AmountPaidControl
                   id={`${baseId}-paid-today`}
+                  inputRef={amountPaidRef}
                   value={amountPaidText}
                   disabled={!canPay || busy}
                   dueMinor={remaining}
@@ -1739,11 +2473,13 @@ export function FarmerBillPopup({
                     setAmountPaidText(value);
                     setError(null);
                   }}
+                  onEnter={focusFarmerAmountPrimaryAction}
                 />
               ) : null}
               <div className="space-y-1.5">
                 {remaining !== null && remaining > 0 ? (
                   <Button
+                    ref={payNowButtonRef}
                     type="button"
                     className="w-full"
                     disabled={payNowDisabled}
@@ -1762,6 +2498,35 @@ export function FarmerBillPopup({
                 >
                   Pay farmer
                 </Button>
+                {availableAdvanceMinor > 0 && remaining !== null && remaining > 0 ? (
+                  <div className="space-y-1">
+                    {unappliedAdvances.length > 1 ? (
+                      <select
+                        className="h-8 w-full rounded-sm border border-input bg-bg-surface px-2 text-xs"
+                        aria-label="Advance payment"
+                        value={selectedAdvancePaymentId ?? ""}
+                        onChange={(event) => setSelectedAdvancePaymentId(event.target.value)}
+                      >
+                        {unappliedAdvances.map((item) => (
+                          <option key={item.paymentId} value={item.paymentId}>
+                            {item.referenceNumber ?? item.paymentId} ·{" "}
+                            {formatDashboardMoney(item.unappliedAmountMinor)}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                    <Label htmlFor={`${baseId}-apply-advance`}>Amount to apply</Label>
+                    <Input
+                      id={`${baseId}-apply-advance`}
+                      value={amountApplyText}
+                      disabled={!canPay || busy}
+                      onChange={(event) => {
+                        setAmountApplyText(event.target.value);
+                        setError(null);
+                      }}
+                    />
+                  </div>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
@@ -1769,9 +2534,24 @@ export function FarmerBillPopup({
                   disabled={
                     !canPay ||
                     availableAdvanceMinor <= 0 ||
-                    issuedBill.paymentStatus === "fully_paid"
+                    !selectedAdvancePaymentId ||
+                    remaining === null ||
+                    remaining <= 0 ||
+                    busy ||
+                    !applyAmount.ok ||
+                    applyAmount.paidNowMinor <= 0
                   }
-                  onClick={() => setSettlementMode("farmer_advance_apply")}
+                  onClick={() => {
+                    if (!selectedAdvancePaymentId || remaining === null) {
+                      return;
+                    }
+                    void applyAdvanceAmount({
+                      paymentId: selectedAdvancePaymentId,
+                      partyId: issuedBill.farmerId,
+                      billId: issuedBill.id,
+                      dueMinor: applyDue,
+                    });
+                  }}
                 >
                   Apply advance
                 </Button>
@@ -1779,7 +2559,7 @@ export function FarmerBillPopup({
                   type="button"
                   variant="outline"
                   className="w-full"
-                  disabled={!canPay || !canCheque || issuedBill.paymentStatus === "fully_paid"}
+                  disabled={!canPay || !canCheque}
                   onClick={() => setSettlementMode("farmer_cheque")}
                 >
                   Cheque handover
@@ -1905,6 +2685,7 @@ export function FarmerBillPopup({
   return (
     <div
       ref={billRootRef}
+      tabIndex={-1}
       data-billing-bill-root="true"
       className={`${POPUP_VIEW} relative`}
       onKeyDown={onTableKeyDown}
@@ -2651,6 +3432,7 @@ export function FarmerBillPopup({
           >
             <AmountPaidControl
               id={`${baseId}-paid-today`}
+              inputRef={amountPaidRef}
               value={amountPaidText}
               disabled={!canPay || busy || reviewing}
               dueMinor={selectedSummary.totalFarmerReceivesMinor}
@@ -2659,9 +3441,11 @@ export function FarmerBillPopup({
                 setAmountPaidText(value);
                 setError(null);
               }}
+              onEnter={focusFarmerAmountPrimaryAction}
             />
             <div className="space-y-1.5">
               <Button
+                ref={issueBillButtonRef}
                 type="button"
                 className="w-full"
                 disabled={
@@ -2838,24 +3622,29 @@ export function FarmerBillPopup({
 
 function AmountPaidControl({
   id,
+  inputRef,
   value,
   disabled,
   dueMinor,
   blockedMessage,
   onChange,
+  onEnter,
 }: {
   id: string;
+  inputRef: { current: HTMLInputElement | null };
   value: string;
   disabled: boolean;
   dueMinor: number;
   blockedMessage: string | null;
   onChange: (value: string) => void;
+  onEnter: () => void;
 }) {
   const resolved = resolveAmountPaidToday(disabled ? "" : value, dueMinor);
   return (
     <div className="space-y-1">
       <Label htmlFor={id}>Amount paid today</Label>
       <Input
+        ref={inputRef}
         id={id}
         fieldSize="entry"
         className="text-right tabular-nums"
@@ -2864,7 +3653,15 @@ function AmountPaidControl({
         disabled={disabled}
         value={value}
         placeholder="0"
+        title="F2"
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.repeat) {
+            return;
+          }
+          event.preventDefault();
+          onEnter();
+        }}
       />
       {blockedMessage ? (
         <p className="text-xs text-muted-foreground">{blockedMessage}</p>

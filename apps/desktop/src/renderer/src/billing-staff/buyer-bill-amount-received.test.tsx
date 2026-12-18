@@ -143,9 +143,17 @@ function installBridges(options: { order: string[]; payments: Record<string, unk
   });
   (window as { polivoBuyers?: unknown }).polivoBuyers = {
     get: vi.fn(async () => ({ ok: true as const, data: buyer })),
+    suggest: vi.fn(async () => ({ ok: true as const, data: { items: [buyer] } })),
+    resolve: vi.fn(async () => ({ ok: true as const, data: buyer })),
+    create: vi.fn(),
+    createTemporary: vi.fn(),
   };
   (window as { polivoFarmers?: unknown }).polivoFarmers = {
     get: vi.fn(async () => ({ ok: true as const, data: farmer })),
+    suggest: vi.fn(async () => ({ ok: true as const, data: { items: [farmer] } })),
+    resolve: vi.fn(async () => ({ ok: true as const, data: farmer })),
+    create: vi.fn(),
+    createTemporary: vi.fn(),
   };
   (window as { polivoVegetables?: unknown }).polivoVegetables = {
     get: vi.fn(async () => ({ ok: true as const, data: vegetable })),
@@ -495,5 +503,218 @@ describe("Amount received today on the open buyer bill", () => {
       );
     });
     expect(await screen.findByText(/T-444444 is on Complete/)).toBeTruthy();
+  });
+});
+
+describe("Buyer bill start focus and F2 amount jump", () => {
+  it("focuses Buyer short code on a new draft", async () => {
+    const order: string[] = [];
+    installBridges({ order, payments: paymentsBridge(order) });
+    render(
+      <BuyerBillPopup
+        context={{ ...context, draftId: null, draftReference: null }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const buyerInput = await screen.findByLabelText("Buyer short code");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(buyerInput);
+    });
+  });
+
+  it("focuses Farmer short code on a working draft, then F2 jumps to the amount", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    installBridges({ order, payments: paymentsBridge(order) });
+    render(
+      <BuyerBillPopup
+        context={context}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const farmerInput = await screen.findByLabelText("Farmer short code");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(farmerInput);
+    });
+
+    await user.keyboard("{F2}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText("Amount received today"));
+    });
+  });
+
+  it("moves Enter on the draft amount to Finish without finalizing", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const { finalizeDraft } = installBridges({ order, payments: paymentsBridge(order) });
+    renderBill();
+
+    const amount = await screen.findByLabelText("Amount received today");
+    await user.click(amount);
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Finish" }));
+    });
+    expect(finalizeDraft).not.toHaveBeenCalled();
+  });
+
+  it("focuses Amount received today on an open credit bill", async () => {
+    const order: string[] = [];
+    const unpaidBill = {
+      ...postedBill,
+      traderShortCode: "KS",
+      traderDisplayName: "Kasun",
+      paymentStatus: "unpaid" as const,
+    };
+    installBridges({ order, payments: paymentsBridge(order) });
+    (
+      window as { polivoSalesBilling?: { getTraderBill: ReturnType<typeof vi.fn> } }
+    ).polivoSalesBilling = {
+      ...(window as { polivoSalesBilling: object }).polivoSalesBilling,
+      getTraderBill: vi.fn(async () => ({ ok: true as const, data: unpaidBill })),
+    };
+    render(
+      <BuyerBillPopup
+        context={{ ...context, draftId: null, billId: postedBill.id }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties={false}
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const amount = await screen.findByLabelText("Amount received today");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(amount);
+    });
+  });
+
+  it("focuses Close on a complete buyer bill", async () => {
+    const order: string[] = [];
+    const paidBill = {
+      ...postedBill,
+      traderShortCode: "KS",
+      traderDisplayName: "Kasun",
+      paymentStatus: "fully_paid" as const,
+    };
+    const payments = paymentsBridge(order);
+    payments.listObligations = vi.fn(async () => ({
+      ok: true as const,
+      data: { obligations: [] },
+    }));
+    installBridges({ order, payments });
+    (
+      window as { polivoSalesBilling?: { getTraderBill: ReturnType<typeof vi.fn> } }
+    ).polivoSalesBilling = {
+      ...(window as { polivoSalesBilling: object }).polivoSalesBilling,
+      getTraderBill: vi.fn(async () => ({ ok: true as const, data: paidBill })),
+    };
+    render(
+      <BuyerBillPopup
+        context={{ ...context, draftId: null, billId: postedBill.id }}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties={false}
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const close = await screen.findByRole("button", { name: "Close" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(close);
+    });
+  });
+
+  it("keeps a mouse-clicked buyer amount focused after delayed start focus", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    installBridges({ order, payments: paymentsBridge(order) });
+    render(
+      <BuyerBillPopup
+        context={context}
+        hostAvailable
+        signedIn
+        canCreate
+        canEditDraft
+        canFinalize
+        canPrint
+        canReceive
+        canCorrect={false}
+        canCancel={false}
+        canManageParties
+        staffKey="staff-1"
+        onUnsavedChange={() => undefined}
+        onRegisterSaveClose={() => undefined}
+        onRegisterEscapeEntry={() => undefined}
+        onDraftMutated={() => undefined}
+        onRequestClose={() => undefined}
+      />,
+    );
+
+    const farmerInput = await screen.findByLabelText("Farmer short code");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(farmerInput);
+    });
+    const amount = screen.getByLabelText("Amount received today");
+    await user.click(amount);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(amount);
+    });
   });
 });

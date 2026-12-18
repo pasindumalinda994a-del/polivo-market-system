@@ -41,6 +41,8 @@ export type PopupContext = {
   draftReference: string | null;
   saleId: string | null;
   saleLineId: string | null;
+  /** Unapplied farmer payment opened from the Advance list. */
+  paymentId?: string | null;
   workingDate: string | null;
   /** Phase 43K returned-stock resale draft context (Layout B). */
   saleType?: "normal" | "returned_stock_resale" | null;

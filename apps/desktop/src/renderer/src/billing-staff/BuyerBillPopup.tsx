@@ -95,6 +95,15 @@ import { PartyIdentitySelector } from "./PartyIdentitySelector";
 import type { PopupContext } from "./popup-controller";
 import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import { RESALE_FINALIZE_BLOCKED_UI_MESSAGE, formatReturnKg, formatReturnMoney } from "./returns";
+import {
+  focusEnabledControl,
+  isBillAmountJumpKey,
+  isBillSurfaceActive,
+  isBillingOverlayOpen,
+  resolveBillStartFocus,
+  shouldKeepExistingBillFocus,
+  shouldSkipDelayedBillStartFocus,
+} from "./billing-workspace-keyboard";
 
 type PartyRecord = FarmerRecord | BuyerRecord;
 
@@ -268,6 +277,7 @@ export function BuyerBillPopup({
   const onBillTabMetaChangeRef = useRef(onBillTabMetaChange);
   onBillTabMetaChangeRef.current = onBillTabMetaChange;
   const billRootRef = useRef<HTMLDivElement | null>(null);
+  const startFocusSettledRef = useRef(false);
   const enterGuard = useRef(new EnterSubmitGuard());
   const finalizeInFlightRef = useRef(false);
   const finalizeKeyRef = useRef<string | null>(null);
@@ -344,6 +354,10 @@ export function BuyerBillPopup({
   const priceRef = useRef<HTMLInputElement | null>(null);
   const quantityRef = useRef<HTMLInputElement | null>(null);
   const manRentRef = useRef<HTMLInputElement | null>(null);
+  const amountReceivedRef = useRef<HTMLInputElement | null>(null);
+  const finishButtonRef = useRef<HTMLButtonElement | null>(null);
+  const takePaymentButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const dropEntryButtonRef = useRef<HTMLButtonElement | null>(null);
   const confirmDeleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const requestGen = useRef(0);
@@ -1174,27 +1188,158 @@ export function BuyerBillPopup({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, loading, entryDirty, dropEntryConfirm, viewMode]);
 
+  function buyerPostedOutstandingMinor(): number | null {
+    if (!postedBill) {
+      return null;
+    }
+    return obligationRemainingMinor !== null
+      ? obligationRemainingMinor
+      : postedBillOutstandingMinor(postedBill);
+  }
+
+  function applyBuyerStartFocus(options: { force: boolean }): boolean {
+    const root = billRootRef.current;
+    if (root && !isBillSurfaceActive(root)) {
+      return false;
+    }
+    if (!options.force && shouldSkipDelayedBillStartFocus(root, document.activeElement)) {
+      return shouldKeepExistingBillFocus(root, document.activeElement);
+    }
+    if ((context.draftId || context.billId) && buyer === null && viewMode === "draft") {
+      root?.focus();
+      return false;
+    }
+    const target = resolveBillStartFocus({
+      kind: "buyer_bill",
+      view: viewMode === "draft" || viewMode === "posted" ? viewMode : "other",
+      hasBuyer: buyer !== null,
+      outstandingMinor: viewMode === "posted" ? buyerPostedOutstandingMinor() : null,
+      fullyPaid: postedBill?.paymentStatus === "fully_paid",
+    });
+    if (target === "buyer") {
+      setFocusTarget("buyer");
+      if (focusEnabledControl(buyerInputRef.current)) {
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    if (target === "farmer") {
+      setFocusTarget("farmer");
+      if (focusEnabledControl(farmerInputRef.current)) {
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    if (target === "amount") {
+      if (!canReceive) {
+        root?.focus();
+        return true;
+      }
+      if (focusEnabledControl(amountReceivedRef.current)) {
+        amountReceivedRef.current?.select();
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    if (target === "close") {
+      if (focusEnabledControl(closeButtonRef.current)) {
+        return true;
+      }
+      root?.focus();
+      return false;
+    }
+    root?.focus();
+    return target === "none";
+  }
+
+  function focusBuyerAmountPrimaryAction(): void {
+    const due =
+      viewMode === "posted"
+        ? (buyerPostedOutstandingMinor() ?? 0)
+        : adrPreview?.readyToFinalize && typeof adrPreview.totalTraderPaysMinor === "number"
+          ? adrPreview.totalTraderPaysMinor
+          : summarizeBuyerBillLines(lines).netBuyerTotalMinor;
+    const resolved = resolveAmountReceivedToday(canReceive ? amountReceivedText : "", due);
+    if (!resolved.ok) {
+      amountReceivedRef.current?.focus();
+      return;
+    }
+    if (viewMode === "posted") {
+      if (!focusEnabledControl(takePaymentButtonRef.current)) {
+        amountReceivedRef.current?.focus();
+      }
+      return;
+    }
+    if (!focusEnabledControl(finishButtonRef.current)) {
+      amountReceivedRef.current?.focus();
+    }
+  }
+
   useEffect(() => {
     if (!onRegisterEntryFocus) {
       return;
     }
-    if (viewMode !== "draft") {
-      onRegisterEntryFocus(null);
-      return () => onRegisterEntryFocus(null);
-    }
     onRegisterEntryFocus(() => {
-      if (buyer) {
-        setFocusTarget("farmer");
-        farmerInputRef.current?.focus();
-      } else {
-        setFocusTarget("buyer");
-        buyerInputRef.current?.focus();
-      }
+      startFocusSettledRef.current = applyBuyerStartFocus({ force: true });
     });
     return () => onRegisterEntryFocus(null);
-    // Keep handler synced with draft party state.
+    // Keep handler synced with the active bill view.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, buyer?.id, onRegisterEntryFocus]);
+  }, [viewMode, buyer?.id, postedBill?.id, postedBill?.paymentStatus, loading, onRegisterEntryFocus]);
+
+  useEffect(() => {
+    startFocusSettledRef.current = false;
+  }, [loading, viewMode, context.draftId, context.billId, postedBill?.id]);
+
+  useEffect(() => {
+    if (loading || startFocusSettledRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (startFocusSettledRef.current) {
+        return;
+      }
+      startFocusSettledRef.current = applyBuyerStartFocus({ force: false });
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // Apply once the opened view is ready. Later party changes use existing line-entry focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    loading,
+    viewMode,
+    busy,
+    canReceive,
+    buyer?.id,
+    context.draftId,
+    context.billId,
+    postedBill?.id,
+    postedBill?.paymentStatus,
+    obligationRemainingMinor,
+  ]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isBillAmountJumpKey(event)) {
+        return;
+      }
+      if (!isBillSurfaceActive(billRootRef.current) || isBillingOverlayOpen()) {
+        return;
+      }
+      const amount = amountReceivedRef.current;
+      if (!amount || amount.disabled) {
+        return;
+      }
+      event.preventDefault();
+      if (focusEnabledControl(amount)) {
+        amount.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewMode, loading, canReceive]);
 
   async function acceptLine(): Promise<void> {
     if (!enterGuard.current.begin({ repeat: false })) {
@@ -2366,7 +2511,13 @@ export function BuyerBillPopup({
       postedAmount.receivedNowMinor <= 0 ||
       busy;
     return (
-      <div className={POPUP_VIEW} aria-label="Posted buyer bill">
+      <div
+        ref={billRootRef}
+        tabIndex={-1}
+        data-billing-bill-root="true"
+        className={POPUP_VIEW}
+        aria-label="Posted buyer bill"
+      >
         <header className="grid grid-cols-2 gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--bg-navigation)] bg-bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)] md:grid-cols-4">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
@@ -2521,6 +2672,7 @@ export function BuyerBillPopup({
         {outstandingMinor !== null && outstandingMinor > 0 ? (
           <AmountReceivedControl
             id={`${baseId}-received-today`}
+            inputRef={amountReceivedRef}
             value={amountReceivedText}
             disabled={!canReceive || busy}
             dueMinor={outstandingMinor}
@@ -2529,11 +2681,13 @@ export function BuyerBillPopup({
               setAmountReceivedText(value);
               setError(null);
             }}
+            onEnter={focusBuyerAmountPrimaryAction}
           />
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
           <div className="flex flex-wrap gap-2">
             <Button
+              ref={takePaymentButtonRef}
               type="button"
               disabled={takePaymentDisabled}
               title={settlementDisabledReason ?? undefined}
@@ -2571,7 +2725,7 @@ export function BuyerBillPopup({
               Return
             </Button>
           </div>
-          <Button type="button" variant="outline" onClick={onRequestClose}>
+          <Button ref={closeButtonRef} type="button" variant="outline" onClick={onRequestClose}>
             Close
           </Button>
         </div>
@@ -2763,6 +2917,7 @@ export function BuyerBillPopup({
   return (
     <div
       ref={billRootRef}
+      tabIndex={-1}
       data-billing-bill-root="true"
       className={`${POPUP_VIEW} relative`}
       aria-label="Buyer bill draft"
@@ -3610,6 +3765,7 @@ export function BuyerBillPopup({
           >
             <AmountReceivedControl
               id={`${baseId}-received-today`}
+              inputRef={amountReceivedRef}
               value={amountReceivedText}
               disabled={!canReceive || busy}
               dueMinor={draftDueMinor}
@@ -3618,9 +3774,11 @@ export function BuyerBillPopup({
                 setAmountReceivedText(value);
                 setError(null);
               }}
+              onEnter={focusBuyerAmountPrimaryAction}
             />
             <div className="space-y-1.5">
               <Button
+                ref={finishButtonRef}
                 type="button"
                 className="w-full"
                 disabled={!finishEnabled}
@@ -3785,24 +3943,29 @@ export function BuyerBillPopup({
 
 function AmountReceivedControl({
   id,
+  inputRef,
   value,
   disabled,
   dueMinor,
   blockedMessage,
   onChange,
+  onEnter,
 }: {
   id: string;
+  inputRef: { current: HTMLInputElement | null };
   value: string;
   disabled: boolean;
   dueMinor: number;
   blockedMessage: string | null;
   onChange: (value: string) => void;
+  onEnter: () => void;
 }) {
   const resolved = resolveAmountReceivedToday(disabled ? "" : value, dueMinor);
   return (
     <div className="space-y-1">
       <Label htmlFor={id}>Amount received today</Label>
       <Input
+        ref={inputRef}
         id={id}
         fieldSize="entry"
         className="text-right tabular-nums"
@@ -3811,7 +3974,15 @@ function AmountReceivedControl({
         disabled={disabled}
         value={value}
         placeholder="0"
+        title="F2"
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.repeat) {
+            return;
+          }
+          event.preventDefault();
+          onEnter();
+        }}
       />
       {blockedMessage ? (
         <p className="text-xs text-muted-foreground">{blockedMessage}</p>

@@ -94,7 +94,7 @@ export function StatementPanel({
 function StatementTable({ data }: { data: AccountStatementResponse }) {
   return (
     <div>
-      <p className="mb-2 text-sm text-muted-foreground">
+      <p className="mb-3 rounded-lg border border-border bg-bg-surface px-4 py-3 text-sm text-muted-foreground">
         {data.header.partyDisplayName} · closing {data.summary.closingDirectionLabel}{" "}
         {(Math.abs(data.summary.closingBalanceMinor) / 100).toFixed(2)} LKR
       </p>

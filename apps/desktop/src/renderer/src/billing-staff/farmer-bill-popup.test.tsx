@@ -181,9 +181,18 @@ afterEach(() => {
   delete (window as unknown as Record<string, unknown>).polivoBuyers;
 });
 
+async function enabledAmountField(label: "Amount paid today" | "Amount to apply") {
+  const amount = await screen.findByLabelText(label);
+  await waitFor(() => {
+    expect(amount).toBeEnabled();
+  });
+  return amount;
+}
+
 function renderPopup(overrides?: {
   billId?: string | null;
   partyId?: string | null;
+  paymentId?: string | null;
   canPay?: boolean;
   canEditDraft?: boolean;
   workingDate?: string;
@@ -199,6 +208,7 @@ function renderPopup(overrides?: {
         invokingControlId: "billing-staff-nav-farmer_bill",
         partyId: overrides && "partyId" in overrides ? (overrides.partyId ?? null) : "farmer-1",
         billId: overrides?.billId ?? null,
+        paymentId: overrides?.paymentId ?? null,
         draftId: null,
         draftReference: null,
         saleId: null,
@@ -241,8 +251,8 @@ function farmerPayments(order: string[]) {
         businessDate: "2026-12-09",
         allocations: [
           {
-            obligationKind: "farmer_bill",
-            targetId: "obl-target",
+            obligationKind: "farmer_sale_line",
+            targetId: "line-1",
             appliedAmountMinor: amountMinor,
             remainingAfterMinor: Math.max(0, 190_000 - amountMinor),
             label: "F-111111",
@@ -261,8 +271,8 @@ function farmerPayments(order: string[]) {
         obligations: [
           {
             documentId: "fb-1",
-            targetId: "obl-target",
-            obligationKind: "farmer_bill",
+            targetId: "line-1",
+            obligationKind: "farmer_sale_line",
             remainingMinor: 190_000,
             farmerBillId: "fb-1",
           },
@@ -274,8 +284,53 @@ function farmerPayments(order: string[]) {
       order.push("post");
       return { ok: true as const, data: { payment: { id: "pay-1" } } };
     }),
+    get: vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        paymentId: "pay-advance",
+        referenceNumber: "P-ADV",
+        partyKind: "farmer",
+        partyId: "farmer-1",
+        direction: "pay",
+        method: "cash",
+        amountMinor: 190_000,
+        unappliedAmountMinor: 190_000,
+        allocatedTotalMinor: 0,
+        businessDate: "2026-12-09",
+        status: "posted",
+      },
+    })),
+    previewAllocate: vi.fn(async (input: { allocations?: { appliedAmountMinor: number }[] }) => {
+      order.push("previewAllocate");
+      const allocated =
+        input.allocations?.reduce((sum, item) => sum + item.appliedAmountMinor, 0) ?? 0;
+      return {
+        ok: true as const,
+        data: {
+          paymentId: "pay-advance",
+          referenceNumber: "P-ADV",
+          availableAmountMinor: 190_000,
+          allocations: (input.allocations ?? []).map((item) => ({
+            ...item,
+            remainingAfterMinor: 0,
+            label: "F-111111",
+            farmerBillId: "fb-1",
+          })),
+          allocatedTotalMinor: allocated,
+          remainingUnappliedMinor: Math.max(0, 190_000 - allocated),
+          accountBalanceUnchanged: true,
+          previewFingerprint: "cd".repeat(32),
+          blockingErrors: [],
+        },
+      };
+    }),
+    allocate: vi.fn(async () => {
+      order.push("allocate");
+      return { ok: true as const, data: { payment: { paymentId: "pay-advance" } } };
+    }),
     setRecovery: vi.fn(async () => ({ ok: true as const, data: {} })),
     clearRecovery: vi.fn(async () => ({ ok: true as const, data: null })),
+    lookupOperation: vi.fn(),
   };
 }
 
@@ -1426,7 +1481,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
     renderPopup({ canPay: true });
 
-    await user.type(await screen.findByLabelText("Amount paid today"), "80");
+    await user.type(await enabledAmountField("Amount paid today"), "80");
     await user.click(screen.getByRole("button", { name: "Issue Bill" }));
     await waitFor(() => {
       expect(order).toEqual(["preview", "post"]);
@@ -1468,7 +1523,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
     renderPopup({ canPay: true });
 
-    await user.type(await screen.findByLabelText("Amount paid today"), "1900");
+    await user.type(await enabledAmountField("Amount paid today"), "1900");
     await user.click(screen.getByRole("button", { name: "Issue Bill" }));
     await waitFor(() => {
       expect(payments.preview).toHaveBeenCalledWith(
@@ -1486,7 +1541,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     const { preview } = stubBridges(salesPage(FINALIZED_LINE));
     renderPopup({ canPay: true });
 
-    await user.type(await screen.findByLabelText("Amount paid today"), "1900.01");
+    await user.type(await enabledAmountField("Amount paid today"), "1900.01");
     expect(await screen.findByText(/cannot be more than the amount due/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Issue Bill" })).toBeDisabled();
     expect(preview).not.toHaveBeenCalled();
@@ -1505,7 +1560,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     const onDraftMutated = vi.fn();
     renderPopup({ billId: "fb-1", canPay: true, onDraftMutated });
 
-    const amount = await screen.findByLabelText("Amount paid today");
+    const amount = await enabledAmountField("Amount paid today");
     expect(screen.getByRole("button", { name: "Pay now" })).toBeDisabled();
     await user.type(amount, "80");
     await user.click(screen.getByRole("button", { name: "Pay now" }));
@@ -1540,7 +1595,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
     renderPopup({ billId: "fb-1", canPay: true });
 
-    await user.type(await screen.findByLabelText("Amount paid today"), "1900");
+    await user.type(await enabledAmountField("Amount paid today"), "1900");
     await user.click(screen.getByRole("button", { name: "Pay now" }));
 
     await waitFor(() => {
@@ -1568,6 +1623,295 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     expect(payments.preview).not.toHaveBeenCalled();
   });
 
+  it("pays a two-line issued bill across both sale lines", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const { getBill } = stubBridges(salesPage(FINALIZED_LINE));
+    getBill
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          ...ISSUED_BILL,
+          totalFarmerReceivesMinor: 190_000,
+          lines: [
+            ISSUED_BILL.lines[0]!,
+            { ...ISSUED_BILL.lines[0]!, saleLineId: "line-2", farmerReceivesMinor: 90_000 },
+          ],
+        },
+      })
+      .mockResolvedValue({ ok: true, data: { ...ISSUED_BILL, paymentStatus: "fully_paid" } });
+    const payments = farmerPayments(order);
+    payments.listObligations.mockResolvedValue({
+      ok: true,
+      data: {
+        obligations: [
+          {
+            documentId: "fb-1",
+            targetId: "line-1",
+            obligationKind: "farmer_sale_line",
+            remainingMinor: 100_000,
+            farmerBillId: "fb-1",
+          },
+          {
+            documentId: "fb-1",
+            targetId: "line-2",
+            obligationKind: "farmer_sale_line",
+            remainingMinor: 90_000,
+            farmerBillId: "fb-1",
+          },
+        ],
+      },
+    });
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
+    renderPopup({ billId: "fb-1", canPay: true });
+
+    await user.type(await enabledAmountField("Amount paid today"), "1900");
+    await user.click(screen.getByRole("button", { name: "Pay now" }));
+
+    await waitFor(() => {
+      expect(payments.preview).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amountMinor: 190_000,
+          allocations: [
+            expect.objectContaining({ targetId: "line-1", appliedAmountMinor: 100_000 }),
+            expect.objectContaining({ targetId: "line-2", appliedAmountMinor: 90_000 }),
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText(/is on Paid/)).toBeTruthy();
+  });
+
+  it("opens an advance payment on its own screen and applies it to the unpaid bill", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const { getBill, listBills } = stubBridges(salesPage(FINALIZED_LINE));
+    listBills.mockResolvedValue({
+      ok: true,
+      data: {
+        items: [
+          {
+            id: "fb-1",
+            farmerId: "farmer-1",
+            farmerDisplayName: "Farmer A",
+            billNumber: "F-111111",
+            businessDate: "2026-12-09",
+            coveredBusinessDateFrom: "2026-12-09",
+            coveredBusinessDateTo: "2026-12-09",
+            totalSaleAmountMinor: 200_000,
+            totalCommissionMinor: 10_000,
+            totalFarmerReceivesMinor: 190_000,
+            paymentStatus: "unpaid",
+            finalizedAt: "2026-12-09T09:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    getBill
+      .mockResolvedValueOnce({ ok: true, data: ISSUED_BILL })
+      .mockResolvedValue({
+        ok: true,
+        data: { ...ISSUED_BILL, paymentStatus: "fully_paid" },
+      });
+    const payments = farmerPayments(order);
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
+    renderPopup({ paymentId: "pay-advance", billId: null, canPay: true });
+
+    expect(await screen.findByLabelText("Farmer advance")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Issue Bill" })).not.toBeInTheDocument();
+    expect(screen.getByText("P-ADV")).toBeInTheDocument();
+    expect(screen.getByText("F-111111")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "Issued farmer bill lines" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Posted totals")).toBeInTheDocument();
+
+    await user.type(await enabledAmountField("Amount to apply"), "1900");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    await waitFor(() => {
+      expect(payments.previewAllocate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          paymentId: "pay-advance",
+          allocations: [
+            expect.objectContaining({ targetId: "line-1", appliedAmountMinor: 190_000 }),
+          ],
+        }),
+      );
+    });
+    expect(await screen.findByText("Advance applied. F-111111 is on Paid.")).toBeTruthy();
+  });
+
+  it("leaves a leftover advance after a partial apply", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const { getBill, listBills } = stubBridges(salesPage(FINALIZED_LINE));
+    listBills.mockResolvedValue({
+      ok: true,
+      data: {
+        items: [
+          {
+            id: "fb-1",
+            farmerId: "farmer-1",
+            farmerDisplayName: "Farmer A",
+            billNumber: "F-111111",
+            businessDate: "2026-12-09",
+            coveredBusinessDateFrom: "2026-12-09",
+            coveredBusinessDateTo: "2026-12-09",
+            totalSaleAmountMinor: 200_000,
+            totalCommissionMinor: 10_000,
+            totalFarmerReceivesMinor: 190_000,
+            paymentStatus: "unpaid",
+            finalizedAt: "2026-12-09T09:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    getBill.mockResolvedValue({
+      ok: true,
+      data: { ...ISSUED_BILL, paymentStatus: "partially_paid" },
+    });
+    const payments = farmerPayments(order);
+    payments.get
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          paymentId: "pay-advance",
+          referenceNumber: "P-ADV",
+          partyKind: "farmer",
+          partyId: "farmer-1",
+          direction: "pay",
+          method: "cash",
+          amountMinor: 80_000,
+          unappliedAmountMinor: 80_000,
+          allocatedTotalMinor: 0,
+          businessDate: "2026-12-09",
+          status: "posted",
+        },
+      })
+      .mockResolvedValue({
+        ok: true,
+        data: {
+          paymentId: "pay-advance",
+          referenceNumber: "P-ADV",
+          partyKind: "farmer",
+          partyId: "farmer-1",
+          direction: "pay",
+          method: "cash",
+          amountMinor: 80_000,
+          unappliedAmountMinor: 40_000,
+          allocatedTotalMinor: 40_000,
+          businessDate: "2026-12-09",
+          status: "posted",
+        },
+      });
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
+    renderPopup({ paymentId: "pay-advance", billId: null, canPay: true });
+
+    await screen.findByLabelText("Farmer advance");
+    await user.type(await enabledAmountField("Amount to apply"), "400");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(
+      await screen.findByText("Advance applied. F-111111 stays available from Advance."),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Farmer advance")).toBeInTheDocument();
+  });
+
+  it("returns a still-owing bill to Unpaid after the leftover advance is used", async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    const { getBill, listBills } = stubBridges(salesPage(FINALIZED_LINE));
+    listBills.mockResolvedValue({
+      ok: true,
+      data: {
+        items: [
+          {
+            id: "fb-1",
+            farmerId: "farmer-1",
+            farmerDisplayName: "Farmer A",
+            billNumber: "F-111111",
+            businessDate: "2026-12-09",
+            coveredBusinessDateFrom: "2026-12-09",
+            coveredBusinessDateTo: "2026-12-09",
+            totalSaleAmountMinor: 200_000,
+            totalCommissionMinor: 10_000,
+            totalFarmerReceivesMinor: 190_000,
+            paymentStatus: "unpaid",
+            finalizedAt: "2026-12-09T09:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    getBill.mockResolvedValue({
+      ok: true,
+      data: { ...ISSUED_BILL, paymentStatus: "partially_paid" },
+    });
+    const payments = farmerPayments(order);
+    payments.get
+      .mockResolvedValueOnce({
+        ok: true,
+        data: {
+          paymentId: "pay-advance",
+          referenceNumber: "P-ADV",
+          partyKind: "farmer",
+          partyId: "farmer-1",
+          direction: "pay",
+          method: "cash",
+          amountMinor: 80_000,
+          unappliedAmountMinor: 80_000,
+          allocatedTotalMinor: 0,
+          businessDate: "2026-12-09",
+          status: "posted",
+        },
+      })
+      .mockResolvedValue({
+        ok: true,
+        data: {
+          paymentId: "pay-advance",
+          referenceNumber: "P-ADV",
+          partyKind: "farmer",
+          partyId: "farmer-1",
+          direction: "pay",
+          method: "cash",
+          amountMinor: 80_000,
+          unappliedAmountMinor: 0,
+          allocatedTotalMinor: 80_000,
+          businessDate: "2026-12-09",
+          status: "posted",
+        },
+      });
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
+    renderPopup({ paymentId: "pay-advance", billId: null, canPay: true });
+
+    await screen.findByLabelText("Farmer advance");
+    await user.type(await enabledAmountField("Amount to apply"), "800");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText("Advance applied. F-111111 is back on Unpaid.")).toBeTruthy();
+  });
+
+  it("opens a fully paid farmer bill on the posted Paid layout", async () => {
+    const { getBill } = stubBridges(salesPage(FINALIZED_LINE));
+    getBill.mockResolvedValue({
+      ok: true,
+      data: { ...ISSUED_BILL, paymentStatus: "fully_paid" },
+    });
+    renderPopup({ billId: "fb-1", canPay: true });
+
+    expect(await screen.findByLabelText("Issued farmer bill")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "Issued farmer bill lines" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Posted totals")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Amount paid today")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pay now" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pay farmer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Apply advance" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
+  });
+
   it("does not pay more than the issued bill still owes", async () => {
     const user = userEvent.setup();
     const order: string[] = [];
@@ -1576,9 +1920,122 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     (window as unknown as { polivoPayments?: unknown }).polivoPayments = payments;
     renderPopup({ billId: "fb-1", canPay: true });
 
-    await user.type(await screen.findByLabelText("Amount paid today"), "1900.01");
+    await user.type(await enabledAmountField("Amount paid today"), "1900.01");
     expect(await screen.findByText(/cannot be more than the amount due/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Pay now" })).toBeDisabled();
     expect(payments.preview).not.toHaveBeenCalled();
+  });
+
+  it("focuses Farmer short code on a new farmer bill with no farmer", async () => {
+    stubBridges(salesPage(FINALIZED_LINE));
+    renderPopup({ partyId: null, canPay: true });
+    const farmerInput = await screen.findByLabelText("Farmer short code");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(farmerInput);
+    });
+  });
+
+  it("focuses Amount paid today on unissued and issued unpaid bills", async () => {
+    stubBridges(salesPage(FINALIZED_LINE));
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = farmerPayments([]);
+    const { unmount } = renderPopup({ canPay: true });
+
+    const prepAmount = await screen.findByLabelText("Amount paid today");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(prepAmount);
+    });
+    unmount();
+
+    renderPopup({ billId: "fb-1", partyId: null, canPay: true });
+    const issuedAmount = await screen.findByLabelText("Amount paid today");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(issuedAmount);
+    });
+  });
+
+  it("focuses Amount to apply on a farmer advance and Close on a paid bill", async () => {
+    const { getBill, listBills } = stubBridges(salesPage(FINALIZED_LINE));
+    listBills.mockResolvedValue({
+      ok: true,
+      data: {
+        items: [
+          {
+            id: "fb-1",
+            farmerId: "farmer-1",
+            farmerDisplayName: "Farmer A",
+            billNumber: "F-111111",
+            businessDate: "2026-12-09",
+            coveredBusinessDateFrom: "2026-12-09",
+            coveredBusinessDateTo: "2026-12-09",
+            totalSaleAmountMinor: 200_000,
+            totalCommissionMinor: 10_000,
+            totalFarmerReceivesMinor: 190_000,
+            paymentStatus: "unpaid",
+            finalizedAt: "2026-12-09T09:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    getBill.mockResolvedValue({ ok: true, data: ISSUED_BILL });
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = farmerPayments([]);
+    const { unmount } = renderPopup({ paymentId: "pay-advance", billId: null, canPay: true });
+
+    const applyAmount = await screen.findByLabelText("Amount to apply");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(applyAmount);
+    });
+    unmount();
+
+    getBill.mockResolvedValue({
+      ok: true,
+      data: { ...ISSUED_BILL, paymentStatus: "fully_paid" },
+    });
+    renderPopup({ billId: "fb-1", canPay: true });
+    const close = await screen.findByRole("button", { name: "Close" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(close);
+    });
+  });
+
+  it("jumps to Amount paid today with F2 and moves Enter to Issue Bill without issuing", async () => {
+    const user = userEvent.setup();
+    stubBridges(salesPage(FINALIZED_LINE));
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = farmerPayments([]);
+    renderPopup({ canPay: true });
+
+    const amount = await screen.findByLabelText("Amount paid today");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(amount);
+    });
+    await user.keyboard("{F2}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(amount);
+    });
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Issue Bill" }));
+    });
+    expect(
+      (window as unknown as { polivoFarmerBilling: { issue: ReturnType<typeof vi.fn> } })
+        .polivoFarmerBilling.issue,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("keeps a mouse-clicked farmer field focused after delayed start focus", async () => {
+    const user = userEvent.setup();
+    stubBridges(salesPage(FINALIZED_LINE));
+    (window as unknown as { polivoPayments?: unknown }).polivoPayments = farmerPayments([]);
+    renderPopup({ canPay: true });
+
+    const amount = await screen.findByLabelText("Amount paid today");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(amount);
+    });
+    const lineCheck = screen.getAllByRole("checkbox")[0]!;
+    await user.click(lineCheck);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(lineCheck);
+    });
   });
 });

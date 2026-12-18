@@ -144,7 +144,12 @@ export function OnboardingForm() {
         </Alert>
       ) : null}
 
-      <form id={formId} className="max-w-xl space-y-4" onSubmit={onSubmit} noValidate>
+      <form
+        id={formId}
+        className="max-w-xl space-y-4 rounded-lg border border-border bg-bg-surface p-5 sm:p-6"
+        onSubmit={onSubmit}
+        noValidate
+      >
         <div className="space-y-2">
           <Label htmlFor={`${formId}-name`}>Stall display name (required)</Label>
           <Input

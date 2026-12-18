@@ -49,6 +49,7 @@ export default async function PermissionsPage({ params }: PermissionsPageProps) 
     <PermissionsEditor
       tenantId={tenantId}
       displayName={access.membership.displayName}
+      membership={access.membership}
       profiles={profiles}
       delivery={delivery}
       syncVisibility={syncVisibility}

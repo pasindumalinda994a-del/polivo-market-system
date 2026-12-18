@@ -47,6 +47,7 @@ export default async function MembersPage({ params }: MembersPageProps) {
     <MembersAdmin
       tenantId={tenantId}
       displayName={access.membership.displayName}
+      membership={access.membership}
       members={members}
       invitations={invitations}
       profiles={profiles}

@@ -1,19 +1,11 @@
 import Link from "next/link";
 import { UserButton } from "@clerk/nextjs";
-import { AppHeader, AppShell, BrandMark, PageHeader, type SidebarNavItem } from "@polivo/ui";
-import {
-  ClipboardList,
-  KeyRound,
-  LayoutDashboard,
-  MonitorSmartphone,
-  ScrollText,
-  Settings2,
-  Users,
-} from "lucide-react";
+import { AppHeader, AppShell, BrandMark, PageHeader } from "@polivo/ui";
 
 import { resolveTenantAccess } from "@/lib/auth/memberships";
 import { requirePageUser } from "@/lib/auth/require-user";
 import { listAdminAuditEvents } from "@/lib/platform/admin";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 import { TenantShell } from "../tenant-shell";
 
@@ -38,59 +30,10 @@ export default async function StallAuditPage({ params }: AuditPageProps) {
   }
 
   const events = await listAdminAuditEvents({ tenantId, limit: 75 });
-
-  const navigation: SidebarNavItem[] = [
-    {
-      id: "dashboard",
-      label: "Dashboard",
-      href: "/dashboard",
-      available: true,
-      icon: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "setup",
-      label: "Setup",
-      href: `/tenants/${encodeURIComponent(tenantId)}/setup`,
-      available: true,
-      icon: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "profile",
-      label: "Profile",
-      href: `/tenants/${encodeURIComponent(tenantId)}/profile`,
-      available: true,
-      icon: <Settings2 className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "members",
-      label: "Members",
-      href: `/tenants/${encodeURIComponent(tenantId)}/members`,
-      available: true,
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "permissions",
-      label: "Permissions",
-      href: `/tenants/${encodeURIComponent(tenantId)}/permissions`,
-      available: true,
-      icon: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "devices",
-      label: "Devices",
-      href: `/tenants/${encodeURIComponent(tenantId)}/devices`,
-      available: true,
-      icon: <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "audit",
-      label: "Audit",
-      href: `/tenants/${encodeURIComponent(tenantId)}/audit`,
-      available: true,
-      active: true,
-      icon: <ScrollText className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
+  const navigation = buildStallWorkspaceNav({
+    membership: access.membership,
+    activeId: "audit",
+  });
 
   return (
     <AppShell
@@ -114,7 +57,7 @@ export default async function StallAuditPage({ params }: AuditPageProps) {
         title="Administrative audit"
         description="Append-only history for membership, profile, device, and permission changes in this stall."
       />
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto rounded-lg border border-border bg-bg-surface">
         <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-border">

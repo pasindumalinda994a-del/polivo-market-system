@@ -3,3 +3,41 @@
 
 @source "../../../../packages/ui/src/**/*.{ts,tsx}";
 @source "../**/*.{ts,tsx}";
+
+@keyframes polivo-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.polivo-enter {
+  animation: polivo-enter 420ms ease-out both;
+}
+
+.polivo-card-hover {
+  transition:
+    transform 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.polivo-card-hover:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent-primary) 35%, var(--border-default));
+  box-shadow: var(--shadow-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .polivo-enter,
+  .polivo-card-hover,
+  .polivo-card-hover:hover {
+    animation: none;
+    transform: none;
+    transition: none;
+  }
+}

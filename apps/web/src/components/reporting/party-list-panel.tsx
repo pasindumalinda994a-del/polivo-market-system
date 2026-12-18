@@ -50,16 +50,18 @@ export function PartyListPanel({
           description="Synchronized party records will appear here."
         />
       ) : (
-        <ul className="divide-y rounded-lg border">
+        <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-bg-surface">
           {rows.map((row) => (
-            <li key={row.partyId} className="px-4 py-3">
-              <Link
-                className="font-medium text-primary underline-offset-4 hover:underline"
-                href={`${base}${encodeURIComponent(row.partyId)}`}
-              >
-                {row.displayName}
-              </Link>
-              <p className="text-xs text-muted-foreground">{row.shortCode}</p>
+            <li key={row.partyId} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div>
+                <Link
+                  className="font-medium text-primary underline-offset-4 hover:underline"
+                  href={`${base}${encodeURIComponent(row.partyId)}`}
+                >
+                  {row.displayName}
+                </Link>
+                <p className="font-mono text-xs text-muted-foreground">{row.shortCode}</p>
+              </div>
             </li>
           ))}
         </ul>

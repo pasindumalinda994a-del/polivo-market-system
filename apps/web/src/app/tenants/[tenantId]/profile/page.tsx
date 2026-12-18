@@ -41,6 +41,7 @@ export default async function StallProfilePage({ params }: ProfilePageProps) {
     <StallProfileEditor
       tenantId={tenantId}
       displayName={access.membership.displayName}
+      membership={access.membership}
       deliverySummary={deliverySummary}
       initial={{
         displayName: profile.displayName,

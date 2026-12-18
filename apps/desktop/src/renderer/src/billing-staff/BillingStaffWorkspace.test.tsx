@@ -391,7 +391,7 @@ describe("BillingStaffWorkspace", () => {
     expect(screen.queryByRole("region", { name: "Recent bills" })).not.toBeInTheDocument();
   });
 
-  it("opens an unapplied farmer advance without selecting a bill", async () => {
+  it("opens an unapplied farmer advance with that payment", async () => {
     const user = userEvent.setup();
     const data = dashboardFixture();
     data.farmerAdvances = {
@@ -422,7 +422,7 @@ describe("BillingStaffWorkspace", () => {
         renderExistingPanel={(_popupType, context) => (
           <p>
             {context.partyId}|{context.partyShortCode}|{String(context.billId)}|
-            {context.workingDate}
+            {String(context.paymentId)}|{context.workingDate}
           </p>
         )}
       />,
@@ -435,7 +435,7 @@ describe("BillingStaffWorkspace", () => {
     expect(advanceRow?.textContent).toBe("FA P-ADV");
     expect(advanceRow?.textContent).not.toMatch(/Rs\./);
     await user.click(advanceRow!);
-    expect(await screen.findByText("farmer-fa|FA|null|2026-12-02")).toBeInTheDocument();
+    expect(await screen.findByText("farmer-fa|FA|null|pay-advance|2026-12-02")).toBeInTheDocument();
   });
 
   it("keeps F-keys in the top main menu and report shortcuts at the bottom", async () => {
@@ -951,6 +951,42 @@ describe("BillingStaffWorkspace", () => {
     expect(screen.queryByText("Nothing to show")).not.toBeInTheDocument();
   });
 
+  it("keeps the last dashboard rows and shows the refresh failure when a later refresh fails", async () => {
+    const user = userEvent.setup();
+    let failRefresh = false;
+    renderWorkspace(async () => {
+      if (failRefresh) {
+        return {
+          ok: false,
+          code: "SERVICE_UNAVAILABLE",
+          message:
+            "Dashboard projection did not match the contract at recentLines.items.0.draftReference.",
+        };
+      }
+      return { ok: true, data: dashboardFixture() };
+    });
+
+    expect((await screen.findAllByText("T-444445")).length).toBeGreaterThan(0);
+    failRefresh = true;
+    await user.click(screen.getByRole("button", { name: "All" }));
+
+    expect(await screen.findByText("Stale data")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /These amounts are no longer confirmed\. Refresh before relying on them\. Dashboard projection did not match the contract at recentLines\.items\.0\.draftReference\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("T-444445").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Could not load records")).not.toBeInTheDocument();
+
+    failRefresh = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Stale data")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("T-444445").length).toBeGreaterThan(0);
+  });
+
   it("opens F10 as a workspace tab and still allows overlay F-keys", async () => {
     const view = renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
     await screen.findAllByText("T-444445");
@@ -1288,6 +1324,142 @@ describe("BillingStaffWorkspace", () => {
     await waitFor(() => {
       expect(workspacePane).toHaveAttribute("data-focused", "true");
       expect(document.activeElement).toBe(screen.getByLabelText("Farmer short code"));
+    });
+  });
+
+  it("keeps the Buyer Credit list tab when Ctrl returns to the buyer pane", async () => {
+    const user = userEvent.setup();
+    renderWorkspace(async () => ({ ok: true, data: dashboardFixture() }));
+    await screen.findAllByText("T-444445");
+
+    const buyerPane = screen.getByLabelText("Buyer bills");
+    await user.click(within(buyerPane).getByRole("tab", { name: "Credit" }));
+    expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toHaveAttribute(
+      "data-state",
+      "active",
+    );
+
+    await user.keyboard("{Control>}{ArrowRight}{/Control}");
+    await waitFor(() => {
+      expect(screen.getByTestId("billing-workspace-pane")).toHaveAttribute("data-focused", "true");
+    });
+    await user.keyboard("{Control>}{ArrowLeft}{/Control}");
+    await waitFor(() => {
+      expect(buyerPane).toHaveAttribute("data-focused", "true");
+      expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toHaveAttribute(
+        "data-state",
+        "active",
+      );
+    });
+  });
+
+  it("focuses Buyer short code on F10 and jumps to the amount with F2", async () => {
+    const user = userEvent.setup();
+    const buyer = {
+      id: "buyer-ka",
+      stallId: "stall-1",
+      shortCode: "KA",
+      displayName: "Kamal",
+      phone: null,
+      address: null,
+      notes: null,
+      isActive: true,
+      revision: 1,
+      registrationClassification: "permanent" as const,
+      createdAt: "2026-12-02T08:00:00.000Z",
+      updatedAt: "2026-12-02T08:00:00.000Z",
+    };
+    const data = dashboardFixture();
+    (window as { polivoBuyers?: unknown }).polivoBuyers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [buyer] } })),
+      resolve: vi.fn(async () => ({ ok: true as const, data: buyer })),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+      get: vi.fn(async () => ({ ok: true as const, data: buyer })),
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [buyer], nextCursor: null } })),
+    };
+    (window as { polivoFarmers?: unknown }).polivoFarmers = {
+      suggest: vi.fn(async () => ({ ok: true as const, data: { items: [] } })),
+      resolve: vi.fn(),
+      create: vi.fn(),
+      createTemporary: vi.fn(),
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+    };
+    (window as { polivoVegetables?: unknown }).polivoVegetables = {
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      get: vi.fn(),
+    };
+    (window as { polivoPackageTypes?: unknown }).polivoPackageTypes = {
+      list: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+    };
+    (window as { polivoPackageRules?: unknown }).polivoPackageRules = {
+      listForVegetable: vi.fn(async () => ({ ok: true as const, data: { items: [] } })),
+    };
+    (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = {
+      listDrafts: vi.fn(async () => ({ ok: true as const, data: { items: [], nextCursor: null } })),
+      getDraft: vi.fn(),
+      createDraft: vi.fn(),
+      updateDraft: vi.fn(),
+      previewDraft: vi.fn(async () => ({
+        ok: false as const,
+        code: "SKIP",
+        message: "preview skipped",
+      })),
+      listTraderBills: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+    };
+
+    render(
+      <BillingStaffWorkspace
+        stallName="Test stall"
+        staffDisplayName="Ada Billing"
+        accessRole="billing_staff"
+        capabilities={["bills.create", "bills.edit_draft", "payments.receive_trader"]}
+        connectionState="signed_in"
+        canViewSync={false}
+        onSwitchStaff={() => undefined}
+        onSignOut={() => undefined}
+        loadDashboard={async () => ({ ok: true, data })}
+        loadReadiness={async () => ({ ok: true, status: "ready", reasonCode: "READY" })}
+        renderExistingPanel={(_popupType, context, helpers) => (
+          <BuyerBillPopup
+            context={context}
+            hostAvailable
+            signedIn
+            canCreate
+            canEditDraft
+            canFinalize
+            canPrint
+            canReceive
+            canCorrect={false}
+            canCancel={false}
+            canManageParties
+            staffKey="staff-1"
+            packageRulesEpoch={helpers.packageRulesEpoch}
+            onUnsavedChange={helpers.onUnsavedChange}
+            onRegisterSaveClose={helpers.onRegisterSaveClose}
+            onRegisterEscapeEntry={helpers.onRegisterEscapeEntry}
+            onRegisterEntryFocus={helpers.onRegisterEntryFocus}
+            onDraftMutated={helpers.onDraftMutated}
+            onRequestClose={helpers.onRequestClose}
+            onShiftToSideList={() => helpers.onShiftToSideList("buyer")}
+            onBillTabMetaChange={helpers.onBillTabMetaChange}
+          />
+        )}
+      />,
+    );
+
+    await screen.findAllByText("T-444445");
+    await user.click(document.getElementById("billing-staff-nav-buyer_bill") as HTMLElement);
+    const buyerInput = await screen.findByLabelText("Buyer short code");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(buyerInput);
+    });
+    await user.keyboard("{F2}");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText("Amount received today"));
     });
   });
 

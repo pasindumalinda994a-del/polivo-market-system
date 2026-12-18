@@ -20,16 +20,16 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  type SidebarNavItem,
 } from "@polivo/ui";
 import type { TenantDeviceSummary } from "@polivo/contracts";
-import { ClipboardList, KeyRound, LayoutDashboard, MonitorSmartphone, Users } from "lucide-react";
 
-import { buildOwnerSidebarNav } from "@/lib/tenant/owner-nav";
+import type { MembershipSummary } from "@/lib/auth/membership-summary";
+import { buildStallWorkspaceNav } from "@/lib/tenant/stall-nav";
 
 export type DevicesAdminProps = {
   tenantId: string;
   displayName: string;
+  membership: MembershipSummary;
   devices: TenantDeviceSummary[];
 };
 
@@ -53,6 +53,7 @@ function stateLabel(state: TenantDeviceSummary["enrollmentState"]): string {
 export function DevicesAdmin({
   tenantId,
   displayName,
+  membership,
   devices: initialDevices,
 }: DevicesAdminProps) {
   const [pending, startTransition] = useTransition();
@@ -83,17 +84,7 @@ export function DevicesAdmin({
     [devices],
   );
 
-  const navigation: SidebarNavItem[] = buildOwnerSidebarNav({
-    tenantId,
-    activeId: "devices",
-    icons: {
-      dashboard: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
-      setup: <ClipboardList className="h-5 w-5" aria-hidden="true" />,
-      members: <Users className="h-5 w-5" aria-hidden="true" />,
-      permissions: <KeyRound className="h-5 w-5" aria-hidden="true" />,
-      devices: <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />,
-    },
-  });
+  const navigation = buildStallWorkspaceNav({ membership, activeId: "devices" });
 
   async function refreshDevices() {
     const response = await fetch(`/api/tenants/${encodeURIComponent(tenantId)}/devices`);
@@ -302,7 +293,10 @@ export function DevicesAdmin({
       ) : null}
 
       <div className="mb-8 grid gap-6 lg:grid-cols-2">
-        <form className="space-y-3" onSubmit={authorizeHost}>
+        <form
+          className="space-y-3 rounded-lg border border-border bg-bg-surface p-5"
+          onSubmit={authorizeHost}
+        >
           <h2 className="text-lg font-semibold">Authorize host</h2>
           <p className="text-sm text-muted-foreground">
             Creates a single-use grant for the first host. An existing host requires a separate
@@ -338,7 +332,10 @@ export function DevicesAdmin({
           </Button>
         </form>
 
-        <form className="space-y-3" onSubmit={authorizeTerminal}>
+        <form
+          className="space-y-3 rounded-lg border border-border bg-bg-surface p-5"
+          onSubmit={authorizeTerminal}
+        >
           <h2 className="text-lg font-semibold">Authorize terminal</h2>
           <p className="text-sm text-muted-foreground">
             Requires an activated host. The terminal pairs to that host over the local service.

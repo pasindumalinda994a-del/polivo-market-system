@@ -17,6 +17,39 @@ import {
 export type BillingStaffApiResult<T> =
   { ok: true; data: T; stale?: boolean } | { ok: false; code: string; message: string };
 
+function firstIssuePath(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>): string {
+  const path = issues[0]?.path;
+  if (path === undefined || path.length === 0) {
+    return "response";
+  }
+  return path.map(String).join(".");
+}
+
+export function parseDashboardHostBody(
+  bodyText: string,
+): BillingStaffApiResult<BillingStaffDashboardResponse> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bodyText);
+  } catch {
+    return {
+      ok: false,
+      code: "CONTRACT_MISMATCH",
+      message:
+        "Desktop app received an unreadable dashboard response from the stall service. Restart the desktop app.",
+    };
+  }
+  const parsed = billingStaffDashboardResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: "CONTRACT_MISMATCH",
+      message: `Dashboard response did not match the desktop contract at ${firstIssuePath(parsed.error.issues)}. Restart Desktop and stall-service so both use the latest build.`,
+    };
+  }
+  return { ok: true, data: parsed.data };
+}
+
 function queryRecord(input: BillingStaffDashboardQuery): Record<string, string | undefined> {
   const entries: Record<string, string | undefined> = {
     limit: String(input.limit),
@@ -77,10 +110,7 @@ export async function getBillingStaffDashboard(
         ),
       };
     }
-    return {
-      ok: true,
-      data: billingStaffDashboardResponseSchema.parse(JSON.parse(response.bodyText)),
-    };
+    return parseDashboardHostBody(response.bodyText);
   } catch (error) {
     return {
       ok: false,

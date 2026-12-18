@@ -15,6 +15,7 @@ import {
   issuedBillSettledMinor,
   farmerBillListDestination,
   issuedFarmerBillPayDestination,
+  allocateAmountAcrossFarmerBillLines,
   netPriceAfterCommissionPerKgMinor,
   resolveAmountPaidToday,
   selectUnbilledLineIds,
@@ -238,5 +239,59 @@ describe("issued settlement labels", () => {
     expect(issuedFarmerBillPayDestination(0, due)).toBe("Unpaid");
     expect(issuedFarmerBillPayDestination(8_000, due)).toBe("Unpaid");
     expect(issuedFarmerBillPayDestination(due, due)).toBe("Paid");
+  });
+
+  it("splits a bill payout across every remaining sale line", () => {
+    const obligations = [
+      {
+        obligationKind: "farmer_sale_line" as const,
+        targetId: "line-1",
+        label: "Sale line on bill F-111111",
+        businessDate: "2026-12-09",
+        effectiveAmountMinor: 100_000,
+        activeAllocatedMinor: 0,
+        remainingMinor: 100_000,
+        documentKind: "farmer_bill" as const,
+        documentId: "fb-1",
+        documentNumber: "F-111111",
+        farmerBillId: "fb-1",
+      },
+      {
+        obligationKind: "farmer_sale_line" as const,
+        targetId: "line-2",
+        label: "Sale line on bill F-111111",
+        businessDate: "2026-12-09",
+        effectiveAmountMinor: 90_000,
+        activeAllocatedMinor: 0,
+        remainingMinor: 90_000,
+        documentKind: "farmer_bill" as const,
+        documentId: "fb-1",
+        documentNumber: "F-111111",
+        farmerBillId: "fb-1",
+      },
+    ];
+    expect(allocateAmountAcrossFarmerBillLines(obligations, "fb-1", 190_000)).toEqual({
+      ok: true,
+      remainingMinor: 190_000,
+      allocations: [
+        {
+          obligationKind: "farmer_sale_line",
+          targetId: "line-1",
+          appliedAmountMinor: 100_000,
+          farmerBillId: "fb-1",
+        },
+        {
+          obligationKind: "farmer_sale_line",
+          targetId: "line-2",
+          appliedAmountMinor: 90_000,
+          farmerBillId: "fb-1",
+        },
+      ],
+    });
+    expect(allocateAmountAcrossFarmerBillLines(obligations, "fb-1", 80_000)).toMatchObject({
+      ok: true,
+      allocations: [{ targetId: "line-1", appliedAmountMinor: 80_000 }],
+    });
+    expect(allocateAmountAcrossFarmerBillLines(obligations, "fb-1", 190_001).ok).toBe(false);
   });
 });

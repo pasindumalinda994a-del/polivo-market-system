@@ -21,7 +21,7 @@ export function SyncDiagnosticsPanel({ tenantId }: { tenantId: string }) {
   }
   const { freshness } = state.data;
   return (
-    <dl className="grid gap-3 rounded-lg border p-4 text-sm">
+    <dl className="grid gap-3 rounded-lg border border-border bg-bg-surface p-5 text-sm sm:grid-cols-2">
       <div>
         <dt className="font-medium">Freshness label</dt>
         <dd className="text-muted-foreground">{state.data.label}</dd>

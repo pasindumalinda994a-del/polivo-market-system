@@ -3,9 +3,6 @@
 import Link from "next/link";
 import { UserButton } from "@clerk/nextjs";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   AppHeader,
   AppShell,
   BrandMark,
@@ -15,7 +12,7 @@ import {
   PageHeader,
   type SidebarNavItem,
 } from "@polivo/ui";
-import { BarChart3, LayoutDashboard, Settings, Users } from "lucide-react";
+import { LayoutDashboard, Settings } from "lucide-react";
 
 import type { MembershipSummary } from "@/lib/auth/membership-summary";
 
@@ -42,32 +39,13 @@ export function DashboardShell({
       icon: <LayoutDashboard className="h-5 w-5" aria-hidden="true" />,
     },
     {
-      id: "reports",
-      label: "Reports",
-      href: memberships[0] ? `/tenants/${encodeURIComponent(memberships[0].tenantId)}` : undefined,
-      available: memberships.length > 0,
-      icon: <BarChart3 className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
       id: "platform",
       label: "Platform admin",
       href: "/platform",
       available: isPlatformAdmin,
       icon: <Settings className="h-5 w-5" aria-hidden="true" />,
     },
-    {
-      id: "farmers",
-      label: "Farmers",
-      available: false,
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-    {
-      id: "buyers",
-      label: "Buyers",
-      available: false,
-      icon: <Users className="h-5 w-5" aria-hidden="true" />,
-    },
-  ];
+  ].filter((item) => item.available !== false);
 
   return (
     <AppShell
@@ -125,44 +103,41 @@ export function DashboardShell({
 
       {membershipState === "active" ? (
         <div className="space-y-4">
-          <Alert>
-            <AlertTitle>Connected stalls</AlertTitle>
-            <AlertDescription>
-              Select a stall to open. When you belong to more than one stall, Polivo does not pick
-              one automatically. Switching stalls uses a separate route and re-checks membership.
-            </AlertDescription>
-          </Alert>
-          <ul className="divide-y divide-border rounded-md border border-border bg-card">
+          <p className="max-w-3xl text-sm leading-6 text-muted-foreground">
+            Select a stall to open. When you belong to more than one stall, Polivo does not pick one
+            automatically. Switching stalls uses a separate route and re-checks membership.
+          </p>
+          <ul className="grid gap-3">
             {memberships.map((membership) => (
               <li
                 key={membership.membershipId}
-                className="flex items-center justify-between gap-4 px-4 py-3"
+                className="flex flex-col gap-4 rounded-lg border border-border bg-bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div>
-                  <p className="font-medium text-foreground">{membership.displayName}</p>
+                <div className="space-y-1">
+                  <p className="text-base font-semibold text-foreground">
+                    {membership.displayName}
+                  </p>
                   <p className="text-sm text-muted-foreground">
                     Role: {membership.accessRole.replaceAll("_", " ")} · {membership.timezone}
                   </p>
                 </div>
-                <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
+                <div className="flex flex-wrap items-center gap-2">
                   {membership.accessRole === "owner" ? (
-                    <Link
-                      className="text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      href={`/tenants/${encodeURIComponent(membership.tenantId)}/setup`}
-                    >
-                      Continue setup
-                    </Link>
+                    <Button asChild variant="outline" size="sm">
+                      <Link href={`/tenants/${encodeURIComponent(membership.tenantId)}/setup`}>
+                        Continue setup
+                      </Link>
+                    </Button>
                   ) : (
-                    <span className="text-sm text-muted-foreground">
+                    <p className="max-w-xs text-sm text-muted-foreground">
                       Staff sign-in is on Desktop after the owner activates your local login
-                    </span>
+                    </p>
                   )}
-                  <Link
-                    className="text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    href={`/tenants/${encodeURIComponent(membership.tenantId)}`}
-                  >
-                    Open stall
-                  </Link>
+                  <Button asChild size="sm">
+                    <Link href={`/tenants/${encodeURIComponent(membership.tenantId)}`}>
+                      Open stall
+                    </Link>
+                  </Button>
                 </div>
               </li>
             ))}

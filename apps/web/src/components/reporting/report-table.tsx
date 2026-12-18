@@ -4,12 +4,14 @@ import type { ReportResponse } from "@polivo/contracts";
 import {
   EmptyState,
   ErrorState,
+  LoadingState,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
+  TableContainer,
 } from "@polivo/ui";
 
 export function ReportTable({
@@ -22,7 +24,7 @@ export function ReportTable({
     | { status: "ready"; data: ReportResponse };
 }) {
   if (state.status === "loading") {
-    return <p className="text-sm text-muted-foreground">Loading report…</p>;
+    return <LoadingState label="Loading report…" />;
   }
   if (state.status === "denied") {
     return <ErrorState title="Access denied" description="You cannot view this report." />;
@@ -39,25 +41,27 @@ export function ReportTable({
     );
   }
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Date</TableHead>
-          <TableHead>Label</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Source</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {state.data.rows.map((row) => (
-          <TableRow key={row.rowId}>
-            <TableCell>{row.businessDate ?? "—"}</TableCell>
-            <TableCell>{row.label}</TableCell>
-            <TableCell>{row.statusLabel ?? "—"}</TableCell>
-            <TableCell>{row.sourceRef ?? "—"}</TableCell>
+    <TableContainer>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Date</TableHead>
+            <TableHead>Label</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Source</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {state.data.rows.map((row) => (
+            <TableRow key={row.rowId}>
+              <TableCell>{row.businessDate ?? "—"}</TableCell>
+              <TableCell>{row.label}</TableCell>
+              <TableCell>{row.statusLabel ?? "—"}</TableCell>
+              <TableCell>{row.sourceRef ?? "—"}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
   );
 }
