@@ -2075,83 +2075,24 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     return { createDraft, updateDraft, getDraft };
   }
 
-  it("closes a blank Buyer Bill tab immediately via Back / save & close", async () => {
+  it("closes a blank Buyer Bill tab on Esc without saving", async () => {
     const user = userEvent.setup();
     const { createDraft, updateDraft } = setupCloseWorkspace();
     await screen.findAllByText("T-444445");
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
     expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Back \/ F10 save & close/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
+    await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
     expect(screen.queryByText("Select a buyer before saving.")).toBeNull();
     expect(createDraft).not.toHaveBeenCalled();
     expect(updateDraft).not.toHaveBeenCalled();
-  });
-
-  it("still shows validation when Save draft is explicitly clicked without a buyer", async () => {
-    const user = userEvent.setup();
-    const { createDraft } = setupCloseWorkspace();
-    await screen.findAllByText("T-444445");
-
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
-    expect(await screen.findByLabelText("Buyer short code")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(await screen.findByText("Select a buyer before saving.")).toBeTruthy();
-    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
-    expect(createDraft).not.toHaveBeenCalled();
-  });
-
-  it("opens Unfinished line when saving/closing with a typed line, focuses Drop line and close, and closes on Enter", async () => {
-    const user = userEvent.setup();
-    setupCloseWorkspace();
-    await screen.findAllByText("T-444445");
-
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
-    await screen.findByLabelText("Buyer short code");
-
-    await user.type(screen.getByLabelText("Gross kg"), "12");
-    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
-
-    expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
-    expect(
-      screen.queryByText("Finish or clear the in-progress line before saving the draft."),
-    ).toBeNull();
-    const dropButton = screen.getByRole("button", { name: "Drop line and close" });
-    await waitFor(() => {
-      expect(document.activeElement).toBe(dropButton);
-    });
-
-    await user.keyboard("{Enter}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
-      expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
-    });
-    expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
-  });
-
-  it("Keep editing dismisses the Unfinished line popup and keeps the typed line", async () => {
-    const user = userEvent.setup();
-    setupCloseWorkspace();
-    await screen.findAllByText("T-444445");
-
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
-    await screen.findByLabelText("Buyer short code");
-
-    await user.type(screen.getByLabelText("Gross kg"), "12");
-    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
-    expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Keep editing" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
-    });
-    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
-    expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("12");
   });
 
   it("Esc clears only the unfinished line first, then a second Esc closes the Buyer bill tab", async () => {
@@ -2176,39 +2117,6 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
       expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });
     expect(screen.queryByText(/Unsaved billing input/i)).toBeNull();
-  });
-
-  it("Esc while Unfinished line popup is open stops propagation and closes only the nested popup", async () => {
-    const user = userEvent.setup();
-    setupCloseWorkspace();
-    await screen.findAllByText("T-444445");
-
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }));
-    await screen.findByLabelText("Buyer short code");
-
-    await user.type(screen.getByLabelText("Gross kg"), "12");
-    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
-    expect(await screen.findByRole("dialog", { name: "Unfinished line" })).toBeTruthy();
-
-    const windowEscSpy = vi.fn();
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        windowEscSpy(event);
-      }
-    };
-    window.addEventListener("keydown", onWindowKeyDown);
-    try {
-      await user.keyboard("{Escape}");
-    } finally {
-      window.removeEventListener("keydown", onWindowKeyDown);
-    }
-
-    expect(windowEscSpy).not.toHaveBeenCalled();
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Unfinished line" })).toBeNull();
-    });
-    expect(screen.getByLabelText("Buyer bill draft")).toBeTruthy();
-    expect((screen.getByLabelText("Gross kg") as HTMLInputElement).value).toBe("12");
   });
 
   it("blocks letters and invalid decimals in Gross kg, Price / kg, and Package qty and blocks Enter advance when invalid", async () => {
@@ -2268,7 +2176,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     expect(manRentInput).toHaveFocus();
   });
 
-  it("closes an unchanged reopened draft via Back without calling updateDraft", async () => {
+  it("closes an unchanged reopened draft on Esc without calling updateDraft", async () => {
     const user = userEvent.setup();
     const base = dashboardFixture();
     const dashboardWithDraft: BillingStaffDashboardResponse = {
@@ -2311,7 +2219,7 @@ describe("BillingStaffWorkspace F10 close behaviour", () => {
     await user.click(screen.getByRole("button", { name: /D-00007/ }));
     expect(await screen.findByText(/Kamal/)).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /Back \/ F10 save & close/i }));
+    await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByLabelText("Buyer bill draft")).toBeNull();
     });

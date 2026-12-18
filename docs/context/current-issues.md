@@ -3591,3 +3591,30 @@ The amount fields showed `Unpaid · Blank or 0 issues the bill unpaid. A short a
 - Desktop Vitest: `farmer-bill-popup` 31/31 and `buyer-bill-amount-received` 7/7.
 - Typecheck: `@polivo/desktop` clean.
 - Live Electron confirmation pending operator (reload `pnpm dev:desktop`).
+
+## 88. Remove unused bill buttons (2026-12-16) — fixed (awaiting operator retest)
+
+**Status** Fixed in code (2026-12-16); operator Desktop retest pending  
+**Environment** Billing Staff buyer bill and farmer bill
+
+### Symptom (owner)
+
+The buyer bill still showed **Save draft** and **Back / F10 save & close**. The farmer bill still showed **Select all unbilled**, **Remove Selection**, and **Review Source**. The farmer source table header had no checkbox for select all and clear.
+
+### Fix (code, 2026-12-16)
+
+- `BuyerBillPopup.tsx`: Those two buttons are gone. **Finish**, **Finish + Print**, and **Edit line** stay. Accepting a line still saves the draft. Esc and the tab close still leave the bill.
+- `FarmerBillPopup.tsx`: **Select all unbilled**, **Remove Selection**, and **Review Source** are gone, including the Review Source dialog. **Edit line**, **Issue Bill**, **Print**, and **Back** stay.
+- The farmer source table header has a checkbox. When every unbilled line is selected, it is checked and a click clears the selection. Otherwise a click selects every unbilled line. A partial selection shows the mixed state. It stays disabled when preparation is blocked or there is no unbilled line. A billed line stays unselected. A row checkbox still selects only that line.
+
+### Operator retest (do this next)
+
+1. Reload `pnpm dev:desktop`. Stall-service does not need a restart.
+2. Open a buyer bill. **Save draft** and **Back / F10 save & close** are gone. **Finish** and **Edit line** remain.
+3. Open a farmer bill. The three selection buttons and Review Source are gone. The source table header checkbox selects every unbilled line, and a second click clears them.
+
+### Verification so far
+
+- Desktop Vitest: `farmer-bill-popup` 32/32, `buyer-bill-shift` 10/10, and `BillingStaffWorkspace` 34/34.
+- Typecheck: `@polivo/desktop` clean.
+- Live Electron confirmation pending operator (reload `pnpm dev:desktop`).

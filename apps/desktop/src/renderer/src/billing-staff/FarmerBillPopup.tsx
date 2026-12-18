@@ -93,6 +93,52 @@ import type { PopupContext } from "./popup-controller";
 import { POPUP_COLUMN, POPUP_COLUMNS, POPUP_VIEW } from "./popup-layout";
 import { ReturnsPopup } from "./ReturnsPopup";
 
+function SourceSelectAllCheckbox({
+  rows,
+  selectedIds,
+  disabled,
+  onSelectAll,
+  onClear,
+}: {
+  rows: readonly FarmerSaleLineRowDto[];
+  selectedIds: ReadonlySet<string>;
+  disabled: boolean;
+  onSelectAll: () => void;
+  onClear: () => void;
+}) {
+  const unbilledCount = rows.filter((row) => row.inclusionStatus === "unbilled").length;
+  const selectedUnbilledCount = rows.filter(
+    (row) => row.inclusionStatus === "unbilled" && selectedIds.has(row.saleLineId),
+  ).length;
+  const allSelected = unbilledCount > 0 && selectedUnbilledCount === unbilledCount;
+  const someSelected = selectedUnbilledCount > 0 && !allSelected;
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = someSelected;
+    }
+  }, [someSelected]);
+
+  return (
+    <input
+      ref={inputRef}
+      type="checkbox"
+      aria-label="Select all source lines"
+      checked={allSelected}
+      disabled={disabled || unbilledCount === 0}
+      onClick={(event) => event.stopPropagation()}
+      onChange={() => {
+        if (allSelected) {
+          onClear();
+        } else {
+          onSelectAll();
+        }
+      }}
+    />
+  );
+}
+
 export type FarmerBillPopupProps = {
   context: PopupContext;
   hostAvailable: boolean;
@@ -261,7 +307,6 @@ export function FarmerBillPopup({
   const [obligationRemainingMinor, setObligationRemainingMinor] = useState<number | null>(null);
   const [availableAdvanceMinor, setAvailableAdvanceMinor] = useState(0);
   const [verifiedWithFarmer, setVerifiedWithFarmer] = useState(false);
-  const [reviewSourceOpen, setReviewSourceOpen] = useState(false);
   const [editingSource, setEditingSource] = useState<FarmerSaleLineRowDto | null>(null);
   const [editingFocus, setEditingFocus] = useState<DraftLineFocusTarget>("gross");
   const [focusIndex, setFocusIndex] = useState(0);
@@ -719,7 +764,6 @@ export function FarmerBillPopup({
       busy ||
       loading ||
       billsFinderOpen ||
-      reviewSourceOpen ||
       returnsOpen ||
       settlementMode !== null ||
       editingSource !== null
@@ -782,7 +826,6 @@ export function FarmerBillPopup({
     busy,
     loading,
     billsFinderOpen,
-    reviewSourceOpen,
     returnsOpen,
     settlementMode,
     editingSource,
@@ -1934,67 +1977,6 @@ export function FarmerBillPopup({
         ) : null}
       </Dialog>
 
-      <Dialog open={reviewSourceOpen} onOpenChange={setReviewSourceOpen}>
-        <DialogContent
-          className="w-[34rem] max-w-[92vw]"
-          aria-label="Selected source references"
-          onEscapeKeyDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setReviewSourceOpen(false);
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>Selected source references</DialogTitle>
-            <DialogDescription>
-              {selectedRows.length} {selectedRows.length === 1 ? "line" : "lines"} selected ·{" "}
-              {formatWeightHundredths(selectedSummary.totalNetWeightHundredths)} · Entitlement{" "}
-              {formatDashboardMoney(selectedSummary.totalFarmerReceivesMinor)}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-72 overflow-y-auto rounded-md border border-border bg-bg-base/40">
-            {selectedRows.length === 0 ? (
-              <p className="px-3 py-6 text-center text-xs text-muted-foreground">
-                No lines selected.
-              </p>
-            ) : (
-              <ul className="divide-y divide-border text-xs">
-                {selectedRows.map((row) => {
-                  const billLabel =
-                    row.traderBillNumber ??
-                    (row.draftReference
-                      ? `${row.draftReference} (Draft)`
-                      : row.sourceStatus === "draft"
-                        ? "Draft"
-                        : "—");
-                  return (
-                    <li
-                      key={row.saleLineId}
-                      className="flex items-center justify-between gap-2 px-3 py-2 tabular-nums"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
-                          {billLabel}
-                        </span>
-                        <span className="shrink-0 rounded-sm bg-state-neutral-bg px-1 py-0.5 font-mono text-[11px] font-medium text-text-primary">
-                          {row.vegetableCode}
-                        </span>
-                        <span className="truncate text-muted-foreground">
-                          {row.traderDisplayName} · {row.businessDate}
-                        </span>
-                      </div>
-                      <span className="shrink-0 font-semibold text-text-primary">
-                        {formatDashboardMoney(row.farmerReceivesMinor)}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
       <Dialog
         open={billsFinderOpen}
         onOpenChange={(open) => {
@@ -2395,7 +2377,13 @@ export function FarmerBillPopup({
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-10 text-[11px] font-semibold uppercase tracking-[0.05em]">
-                      <span className="sr-only">Select</span>
+                      <SourceSelectAllCheckbox
+                        rows={rows}
+                        selectedIds={selectedIds}
+                        disabled={mutationsBlocked}
+                        onSelectAll={selectAllUnbilled}
+                        onClear={clearSelection}
+                      />
                     </TableHead>
                     <TableHead className="text-[11px] font-semibold uppercase tracking-[0.05em]">
                       Buyer
@@ -2716,33 +2704,6 @@ export function FarmerBillPopup({
                 }}
               >
                 Edit line
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={mutationsBlocked || rows.length === 0}
-                onClick={selectAllUnbilled}
-              >
-                Select all unbilled
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={mutationsBlocked || selectedIds.size === 0}
-                onClick={clearSelection}
-              >
-                Remove Selection
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={selectedIds.size === 0}
-                onClick={() => setReviewSourceOpen(true)}
-              >
-                Review Source
               </Button>
             </div>
 

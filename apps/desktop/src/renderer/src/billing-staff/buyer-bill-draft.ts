@@ -476,7 +476,7 @@ export type BuyerBillCloseAction =
 export type BuyerBillEscapeAction = "noop" | "clear_entry" | "dismiss_confirm";
 
 /**
- * Decide what F10 / "Back / F10 save & close" should do for a draft Buyer Bill popup.
+ * Decide what save-and-close does for a draft Buyer Bill.
  *
  * - Ignore while a request or initial load is in flight.
  * - An unfinished in-progress line never blocks closing: ask the operator to drop it first

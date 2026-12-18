@@ -152,7 +152,14 @@ function installBridges(sales: Record<string, unknown>): void {
       data: { items: [packageType], nextCursor: null },
     })),
   };
-  (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = sales;
+  (window as { polivoSalesBilling?: unknown }).polivoSalesBilling = {
+    previewDraft: vi.fn(async () => ({
+      ok: false as const,
+      code: "SKIP",
+      message: "preview skipped",
+    })),
+    ...sales,
+  };
 }
 
 function renderBill(overrides?: { onShiftToSideList?: () => void }): void {
@@ -292,32 +299,15 @@ describe("Buyer bill Shift and one open draft per working date", () => {
     });
   });
 
-  it("loads the existing draft on create conflict and does not overwrite its lines", async () => {
-    const user = userEvent.setup();
-    let lookups = 0;
-    const listDrafts = vi.fn(async (input?: { traderId?: string }) => {
-      if (!input?.traderId) {
-        return { ok: true as const, data: { items: [], nextCursor: null } };
-      }
-      lookups += 1;
-      return {
-        ok: true as const,
-        data: { items: lookups === 1 ? [] : [listItem], nextCursor: null },
-      };
-    });
-    const getDraft = vi.fn(async () => ({ ok: true as const, data: draftRecord }));
-    const createDraft = vi.fn(async () => ({
-      ok: false as const,
-      code: "CONFLICT",
-      message: "This buyer already has an open bill for this working date.",
-      conflict: true,
-    }));
-    const updateDraft = vi.fn();
+  it("does not show Save draft or Back / F10 save & close", async () => {
     installBridges({
-      listDrafts,
-      getDraft,
-      createDraft,
-      updateDraft,
+      listDrafts: vi.fn(async () => ({
+        ok: true as const,
+        data: { items: [], nextCursor: null },
+      })),
+      getDraft: vi.fn(),
+      createDraft: vi.fn(),
+      updateDraft: vi.fn(),
       listTraderBills: vi.fn(async () => ({
         ok: true as const,
         data: { items: [], nextCursor: null },
@@ -327,12 +317,10 @@ describe("Buyer bill Shift and one open draft per working date", () => {
 
     await selectBuyer();
     expect(await screen.findByLabelText("Farmer short code")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(await screen.findByText("Opened the existing working bill.")).toBeTruthy();
-    expect(screen.getAllByText("Tomato")).toHaveLength(2);
-    expect(createDraft).toHaveBeenCalledTimes(1);
-    expect(updateDraft).not.toHaveBeenCalled();
-    expect(getDraft).toHaveBeenCalledWith(draftRecord.id);
+    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Back \/ F10 save & close/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Finish" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Finish + Print" })).toBeTruthy();
   });
 
   it("starts a blank today bill when a temporary buyer only has a previous-day draft", async () => {

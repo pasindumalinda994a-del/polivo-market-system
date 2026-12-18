@@ -562,7 +562,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     expect(screen.getByRole("button", { name: "Issue Bill" })).toBeEnabled();
   });
 
-  it("supports zero-shift source date controls (Previous day, All, Today) and Review Source dialog", async () => {
+  it("supports zero-shift source date controls (Previous day, All, Today)", async () => {
     const { listSales } = stubBridges({
       summary: {
         farmerId: "farmer-1",
@@ -609,8 +609,78 @@ describe("FarmerBillPopup auto working farmer bill", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Review Source" }));
-    expect(await screen.findByText("Selected source references")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review Source" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select all unbilled" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove Selection" })).toBeNull();
+  });
+
+  it("selects and clears every unbilled source line from the table header", async () => {
+    const secondLine: FarmerSaleLineRowDto = {
+      ...FINALIZED_LINE,
+      saleLineId: "line-2",
+      traderBillNumber: "T-444445",
+    };
+    const billedLine: FarmerSaleLineRowDto = {
+      ...FINALIZED_LINE,
+      saleLineId: "line-billed",
+      traderBillNumber: "T-444446",
+      inclusionStatus: "billed",
+      farmerBillId: "fb-1",
+      farmerBillNumber: "F-000001",
+    };
+    stubBridges({
+      summary: {
+        farmerId: "farmer-1",
+        matchingLineCount: 3,
+        unbilledLineCount: 2,
+        billedLineCount: 1,
+        totalNetWeightHundredths: 6000,
+        totalSaleAmountMinor: 600_000,
+        totalCommissionMinor: 30_000,
+        totalFarmerReceivesMinor: 570_000,
+      },
+      items: [FINALIZED_LINE, secondLine, billedLine],
+      pendingDraftLines: [],
+      nextCursor: null,
+    });
+
+    renderPopup();
+
+    const header = (await screen.findByLabelText("Select all source lines")) as HTMLInputElement;
+    const first = (await screen.findByLabelText("Select source line-1")) as HTMLInputElement;
+    const second = screen.getByLabelText("Select source line-2") as HTMLInputElement;
+    const billed = screen.getByLabelText("Select source line-billed") as HTMLInputElement;
+    expect(header.checked).toBe(true);
+    expect(header.indeterminate).toBe(false);
+    expect(first.checked).toBe(true);
+    expect(second.checked).toBe(true);
+    expect(billed.checked).toBe(false);
+    expect(billed).toBeDisabled();
+
+    fireEvent.click(second);
+    await waitFor(() => {
+      expect(header.indeterminate).toBe(true);
+    });
+    expect(header.checked).toBe(false);
+    expect(second.checked).toBe(false);
+    expect(first.checked).toBe(true);
+
+    fireEvent.click(header);
+    await waitFor(() => {
+      expect(header.checked).toBe(true);
+    });
+    expect(header.indeterminate).toBe(false);
+    expect(first.checked).toBe(true);
+    expect(second.checked).toBe(true);
+    expect(billed.checked).toBe(false);
+
+    fireEvent.click(header);
+    await waitFor(() => {
+      expect(header.checked).toBe(false);
+    });
+    expect(first.checked).toBe(false);
+    expect(second.checked).toBe(false);
+    expect(billed.checked).toBe(false);
   });
 
   it("renders the 2-column Confirm Issue view and Issued Farmer Bill view with verification gate", async () => {

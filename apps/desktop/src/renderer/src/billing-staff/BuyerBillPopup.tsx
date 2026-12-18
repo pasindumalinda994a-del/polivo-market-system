@@ -3642,27 +3642,6 @@ export function BuyerBillPopup({
             <div className="space-y-1.5 border-t border-border pt-2">
               <Button
                 type="button"
-                variant="outline"
-                className="w-full"
-                disabled={mutationsBlocked || busy}
-                onClick={() => void saveDraft()}
-              >
-                Save draft
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={busy || loading || (mutationsBlocked && closeAction === "save_and_close")}
-                onClick={() => void saveAndClose()}
-              >
-                Back / F10 save & close
-              </Button>
-            </div>
-
-            <div className="space-y-1.5 border-t border-border pt-2">
-              <Button
-                type="button"
                 variant="ghost"
                 className="w-full justify-start"
                 disabled={!selectedLineId || mutationsBlocked || busy}
