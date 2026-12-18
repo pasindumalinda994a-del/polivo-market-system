@@ -1,3 +1,5 @@
+Resolved (2026-12-18): Billing side-list tabs and laptop pane width — active Buyer/Farmer tabs use amber/blue/green status fills matching the list below; laptop panes are `13.5rem` below `1920px` and `20rem` at `1920px+`.
+Resolved (2026-12-18): Billing laptop side panes narrowed — Buyer/Farmer panes use `13rem` below `1920px` and `20rem` at `1920px+`; compact side titles/rows/search stay on the narrower range.
 Resolved (2026-12-14): Billing three-pane laptop density — Buyer/Farmer side panes use `15rem` below `2xl` (1536px) and `20rem` at `2xl+`; side titles/rows/search tighten on laptop; list tab strip uses short labels (`Drafts` / `Remaining` / `Received`, etc.) while card headers keep full names.
 Resolved (2026-12-14): Buyer Bill Open drafts carousel and in-bill Bills finder removed; top identity shows bill number + read-only date (`New` when blank); draft browse stays on the left Buyer Drafts list.
 Resolved (2026-12-14): Buyer Bill top bar keeps a read-only bill date only (no draft-ref / date picker / Today / Bills); buyer-chip Shift button removed; bare keyboard Shift still clears the party.

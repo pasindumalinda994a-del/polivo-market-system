@@ -343,12 +343,22 @@ describe("BillingStaffWorkspace", () => {
 
     const buyerPane = screen.getByLabelText("Buyer bills");
     const farmerPane = screen.getByLabelText("Farmer bills");
-    expect(within(buyerPane).getByRole("tab", { name: "Draft" })).toBeInTheDocument();
+    expect(buyerPane.className).toContain("w-[13.5rem]");
+    expect(buyerPane.className).toContain("min-[1920px]:w-[20rem]");
+    expect(farmerPane.className).toContain("w-[13.5rem]");
+    expect(farmerPane.className).toContain("min-[1920px]:w-[20rem]");
+    const draftTab = within(buyerPane).getByRole("tab", { name: "Draft" });
+    const unpaidTab = within(farmerPane).getByRole("tab", { name: "Unpaid" });
+    expect(draftTab).toBeInTheDocument();
     expect(within(buyerPane).getByRole("tab", { name: "Credit" })).toBeInTheDocument();
     expect(within(buyerPane).getByRole("tab", { name: "Complete" })).toBeInTheDocument();
-    expect(within(farmerPane).getByRole("tab", { name: "Unpaid" })).toBeInTheDocument();
+    expect(unpaidTab).toBeInTheDocument();
     expect(within(farmerPane).getByRole("tab", { name: "Advance" })).toBeInTheDocument();
     expect(within(farmerPane).getByRole("tab", { name: "Paid" })).toBeInTheDocument();
+    expect(draftTab).toHaveAttribute("data-state", "active");
+    expect(unpaidTab).toHaveAttribute("data-state", "active");
+    expect(draftTab.className).toContain("data-[state=active]:bg-state-warning-bg");
+    expect(unpaidTab.className).toContain("data-[state=active]:bg-state-warning-bg");
 
     const draftsHeading = within(buyerPane).getByRole("heading", { name: "Working bills" });
     expect(draftsHeading.closest("section")).toHaveAttribute("data-side", "buyer");

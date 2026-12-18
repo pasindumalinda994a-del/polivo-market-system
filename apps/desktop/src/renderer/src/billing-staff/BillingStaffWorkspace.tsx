@@ -68,8 +68,8 @@ import { PartyLayerContext, type PartyExtraLayer } from "./party-layer-context";
 import { mapCloudSyncStatus, mapLocalBillingAvailability } from "./status-presentation";
 
 const REFRESH_MS = 10_000;
-/** Buyer/farmer list panes: compact on laptop, full width on large monitors (2xl+). */
-const SIDE_PANE_WIDTH = "w-[15rem] shrink-0 2xl:w-[20rem]";
+/** Buyer/farmer list panes: compact on laptop, full width on large monitors (1920px+). */
+const SIDE_PANE_WIDTH = "w-[13.5rem] shrink-0 min-[1920px]:w-[20rem]";
 const BILLING_THEME_STORAGE_KEY = "polivo.billing.theme";
 
 type BillingTheme = "light" | "dark";
@@ -1315,7 +1315,7 @@ export function BillingStaffWorkspace({
             aria-label="Buyer bills"
           >
             <div className="flex shrink-0 items-baseline justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-text-primary 2xl:text-[1.125rem] 2xl:leading-7">
+              <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-text-primary min-[1920px]:text-[1.125rem] min-[1920px]:leading-7">
                 <SideMark side="buyer" />
                 Buyers
               </h2>
@@ -1328,12 +1328,12 @@ export function BillingStaffWorkspace({
               onValueChange={(value) => setBuyerListTab(value as BuyerListTab)}
               className="flex min-h-0 flex-1 flex-col gap-2"
             >
-              <TabsList className="grid h-auto w-full shrink-0 grid-cols-3 gap-1 rounded-md bg-bg-surface/80 p-1">
+              <TabsList className={SIDE_TAB_LIST_CLASS}>
                 {BUYER_LIST_TABS.map((tab) => (
                   <TabsTrigger
                     key={tab.id}
                     value={tab.id}
-                    className="h-auto min-h-8 whitespace-normal px-0.5 py-1 text-[11px] font-semibold leading-tight data-[state=active]:shadow-sm"
+                    className={`${SIDE_TAB_TRIGGER_CLASS} ${TONE_TAB_ACTIVE[tab.tone]}`}
                   >
                     {tab.shortLabel}
                   </TabsTrigger>
@@ -1672,7 +1672,7 @@ export function BillingStaffWorkspace({
             aria-label="Farmer bills"
           >
             <div className="flex shrink-0 items-baseline justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-text-primary 2xl:text-[1.125rem] 2xl:leading-7">
+              <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-text-primary min-[1920px]:text-[1.125rem] min-[1920px]:leading-7">
                 <SideMark side="farmer" />
                 Farmers
               </h2>
@@ -1685,12 +1685,12 @@ export function BillingStaffWorkspace({
               onValueChange={(value) => setFarmerListTab(value as FarmerListTab)}
               className="flex min-h-0 flex-1 flex-col gap-2"
             >
-              <TabsList className="grid h-auto w-full shrink-0 grid-cols-3 gap-1 rounded-md bg-bg-surface/80 p-1">
+              <TabsList className={SIDE_TAB_LIST_CLASS}>
                 {FARMER_LIST_TABS.map((tab) => (
                   <TabsTrigger
                     key={tab.id}
                     value={tab.id}
-                    className="h-auto min-h-8 whitespace-normal px-0.5 py-1 text-[11px] font-semibold leading-tight data-[state=active]:shadow-sm"
+                    className={`${SIDE_TAB_TRIGGER_CLASS} ${TONE_TAB_ACTIVE[tab.tone]}`}
                   >
                     {tab.shortLabel}
                   </TabsTrigger>
@@ -1942,7 +1942,7 @@ export function BillingStaffWorkspace({
 }
 
 const ROW_BUTTON_CLASS =
-  "group w-full rounded-lg border border-border bg-bg-surface px-2 py-1.5 text-left text-xs shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition-[color,background-color,border-color,box-shadow,transform] duration-150 hover:-translate-y-px hover:border-accent-primary/40 hover:bg-bg-selected hover:shadow-[0_2px_6px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 2xl:px-2.5 2xl:py-2 2xl:text-sm";
+  "group w-full rounded-lg border border-border bg-bg-surface px-2 py-1.5 text-left text-xs shadow-[0_1px_1px_rgba(15,23,42,0.03)] transition-[color,background-color,border-color,box-shadow,transform] duration-150 hover:-translate-y-px hover:border-accent-primary/40 hover:bg-bg-selected hover:shadow-[0_2px_6px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 min-[1920px]:px-2.5 min-[1920px]:py-2 min-[1920px]:text-sm";
 
 const ROW_SELECTED_CLASS =
   "border-accent-primary/50 bg-bg-selected shadow-[0_2px_6px_rgba(15,23,42,0.06)]";
@@ -1952,9 +1952,9 @@ type DashboardTone = "open" | "remaining" | "settled";
 
 const SIDE_WELL: Record<DashboardSide, string> = {
   buyer:
-    "flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-[color-mix(in_srgb,var(--bg-navigation)_7%,var(--bg-base))] p-2 2xl:p-2.5",
+    "flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-[color-mix(in_srgb,var(--bg-navigation)_7%,var(--bg-base))] p-2 min-[1920px]:p-2.5",
   farmer:
-    "flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-[color-mix(in_srgb,var(--brand-leaf)_8%,var(--bg-base))] p-2 2xl:p-2.5",
+    "flex min-h-0 flex-col gap-2 rounded-lg border border-border bg-[color-mix(in_srgb,var(--brand-leaf)_8%,var(--bg-base))] p-2 min-[1920px]:p-2.5",
 };
 
 const SIDE_EDGE: Record<DashboardSide, string> = {
@@ -1966,6 +1966,18 @@ const TONE_BAND: Record<DashboardTone, string> = {
   open: "bg-state-warning-bg [&_h3]:text-state-warning",
   remaining: "bg-state-info-bg [&_h3]:text-state-info",
   settled: "bg-state-success-bg [&_h3]:text-state-success",
+};
+
+const SIDE_TAB_LIST_CLASS =
+  "grid h-auto w-full shrink-0 grid-cols-3 gap-1 rounded-md bg-bg-surface/70 p-1";
+
+const SIDE_TAB_TRIGGER_CLASS =
+  "h-auto min-h-8 whitespace-normal px-0.5 py-1 text-[11px] font-semibold leading-tight text-text-muted shadow-none data-[state=active]:shadow-sm";
+
+const TONE_TAB_ACTIVE: Record<DashboardTone, string> = {
+  open: "data-[state=active]:bg-state-warning-bg data-[state=active]:text-state-warning",
+  remaining: "data-[state=active]:bg-state-info-bg data-[state=active]:text-state-info",
+  settled: "data-[state=active]:bg-state-success-bg data-[state=active]:text-state-success",
 };
 
 function openRowDraftReference(
@@ -2125,7 +2137,7 @@ function DashboardRowContent({
       {documentNumber ? (
         <>
           {" "}
-          <span className="min-w-0 truncate font-mono text-xs font-semibold tabular-nums text-text-primary 2xl:text-sm">
+          <span className="min-w-0 truncate font-mono text-xs font-semibold tabular-nums text-text-primary min-[1920px]:text-sm">
             {documentNumber}
           </span>
         </>
@@ -2163,18 +2175,18 @@ function SideListCard({
       data-tone={tone}
       className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-bg-surface ${SIDE_EDGE[side]}`}
     >
-      <div className={`shrink-0 px-2 py-1 2xl:px-2.5 2xl:py-1.5 ${TONE_BAND[tone]}`}>
-        <h3 className="text-sm font-semibold text-text-primary 2xl:text-[0.9375rem] 2xl:leading-[1.375rem]">
+      <div className={`shrink-0 px-2 py-1 min-[1920px]:px-2.5 min-[1920px]:py-1.5 ${TONE_BAND[tone]}`}>
+        <h3 className="text-sm font-semibold text-text-primary min-[1920px]:text-[0.9375rem] min-[1920px]:leading-[1.375rem]">
           {title}
         </h3>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 p-2 2xl:p-2.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 p-2 min-[1920px]:p-2.5">
         <Input
           aria-label={`${title} search`}
           value={search}
           placeholder="Short code or bill"
           onChange={(event) => onSearch(event.target.value)}
-          className="h-8 shrink-0 rounded-sm px-2 py-1 text-xs font-medium 2xl:text-sm"
+          className="h-8 shrink-0 rounded-sm px-2 py-1 text-xs font-medium min-[1920px]:text-sm"
         />
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
           {loading ? <BillingStaffStateView state="loading" /> : null}
