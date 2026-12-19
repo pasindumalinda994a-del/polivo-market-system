@@ -8,17 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import {
-  ChevronLeft,
-  ChevronRight,
-  CircleAlert,
-  CircleX,
-  FileText,
-  Info,
-  Search,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { CircleAlert, CircleX, Info, type LucideIcon } from "lucide-react";
 import type {
   EligibleObligationsResponse,
   FarmerBillListItemDto,
@@ -61,7 +51,7 @@ import { formatWeightHundredths, newClientId } from "../billing/billing-format";
 import { classifyFinalizeFailure, shouldResolveFinalizeOutcome } from "../billing/finalize-failure";
 import { ReferenceCombobox, type ReferenceOption } from "../billing/ReferenceCombobox";
 import { PrintActions } from "../printing/PrintActions";
-import { isTemporaryParty, stepIsoDate } from "./buyer-bill-draft";
+import { isTemporaryParty } from "./buyer-bill-draft";
 import { BillToBillAllocation } from "./BillToBillAllocation";
 import { FarmerDraftLineEdit, type DraftLineFocusTarget } from "./FarmerDraftLineEdit";
 import { MISSING_PAY_CAPABILITY_MESSAGE, type SettlementMode } from "./bill-to-bill-settlement";
@@ -183,7 +173,6 @@ export type FarmerBillPopupProps = {
   onRegisterEscapeEntry?: (handler: (() => boolean) | null) => void;
 };
 
-type DateFilterMode = "date" | "all";
 type BillNoticeTone = "info" | "warning" | "error";
 
 const BILL_NOTICE_STYLE: Record<BillNoticeTone, { Icon: LucideIcon; box: string; icon: string }> = {
@@ -386,7 +375,6 @@ export function FarmerBillPopup({
   const issuingRef = useRef(false);
   const issueKeyRef = useRef<string | null>(null);
   const focusRowRef = useRef(0);
-  const billsRequestGen = useRef(0);
   const historyRequestGen = useRef(0);
   const bareShiftPendingRef = useRef(false);
 
@@ -416,10 +404,6 @@ export function FarmerBillPopup({
   const [focusIndex, setFocusIndex] = useState(0);
   const [dirty, setDirty] = useState(false);
 
-  const [billsFinderOpen, setBillsFinderOpen] = useState(false);
-  const [billsFinderQuery, setBillsFinderQuery] = useState("");
-  const [dateIssuedBills, setDateIssuedBills] = useState<FarmerBillListItemDto[]>([]);
-  const [dateIssuedBillsLoading, setDateIssuedBillsLoading] = useState(false);
   const [farmerHistory, setFarmerHistory] = useState<FarmerBillListItemDto[]>([]);
   const [historyScope, setHistoryScope] = useState<"date" | "all">("date");
   const [amountPaidText, setAmountPaidText] = useState("");
@@ -432,18 +416,7 @@ export function FarmerBillPopup({
   const [billRemainingById, setBillRemainingById] = useState<Record<string, number>>({});
 
   const workingDate = context.workingDate;
-  const [dateFilterMode, setDateFilterMode] = useState<DateFilterMode>(
-    workingDate ? "date" : "all",
-  );
-  const [selectedDate, setSelectedDate] = useState(workingDate ?? "");
-
-  const sourceDateFilter = dateFilterMode === "all" ? null : selectedDate || null;
-  const isFilteringOtherDate =
-    dateFilterMode === "date" &&
-    Boolean(selectedDate && workingDate && selectedDate !== workingDate);
-  const canStepNextDate =
-    dateFilterMode === "date" &&
-    Boolean(selectedDate && (!workingDate || selectedDate < workingDate));
+  const sourceDateFilter = workingDate || null;
 
   const selectedRows = useMemo(() => selectedRowsFromIds(rows, selectedIds), [rows, selectedIds]);
   const selectedSummary = useMemo(() => summarizeSelectedLines(selectedRows), [selectedRows]);
@@ -458,19 +431,6 @@ export function FarmerBillPopup({
       ),
     [viewMode, issuedBill, preview, selectedRows],
   );
-  const filteredFinderBills = useMemo(() => {
-    const q = billsFinderQuery.trim().toLowerCase();
-    if (!q) {
-      return dateIssuedBills;
-    }
-    return dateIssuedBills.filter(
-      (bill) =>
-        bill.billNumber.toLowerCase().includes(q) ||
-        bill.farmerDisplayName.toLowerCase().includes(q) ||
-        bill.businessDate.toLowerCase().includes(q),
-    );
-  }, [dateIssuedBills, billsFinderQuery]);
-
   const preparationAllowed =
     viewMode === "preparation" && hostAvailable && signedIn && canRead && !busy;
   const mutationsBlocked = !preparationAllowed || viewMode !== "preparation";
@@ -741,7 +701,6 @@ export function FarmerBillPopup({
     const bill = result.data as FarmerBillRecordDto;
     setIssuedBill(bill);
     setViewMode("issued");
-    setBillsFinderOpen(false);
     setVerifiedWithFarmer(false);
     if (window.polivoFarmers) {
       const farmerResult = await window.polivoFarmers.get(bill.farmerId);
@@ -1076,46 +1035,6 @@ export function FarmerBillPopup({
 
   useEffect(() => {
     if (
-      !hostAvailable ||
-      !signedIn ||
-      !canRead ||
-      viewMode !== "preparation" ||
-      !window.polivoFarmerBilling?.listBills
-    ) {
-      return;
-    }
-    const gen = ++billsRequestGen.current;
-    setDateIssuedBillsLoading(true);
-    void window.polivoFarmerBilling
-      .listBills({
-        limit: 50,
-        ...(sourceDateFilter
-          ? { businessDateFrom: sourceDateFilter, businessDateTo: sourceDateFilter }
-          : {}),
-      })
-      .then((result) => {
-        if (gen !== billsRequestGen.current) {
-          return;
-        }
-        setDateIssuedBillsLoading(false);
-        if (!result || !result.ok) {
-          setDateIssuedBills([]);
-          return;
-        }
-        const data = result.data as ListFarmerBillsResponse;
-        setDateIssuedBills(data.items ?? []);
-      })
-      .catch(() => {
-        if (gen !== billsRequestGen.current) {
-          return;
-        }
-        setDateIssuedBillsLoading(false);
-        setDateIssuedBills([]);
-      });
-  }, [hostAvailable, signedIn, canRead, viewMode, sourceDateFilter, staffKey, billsFinderOpen]);
-
-  useEffect(() => {
-    if (
       !farmer ||
       !hostAvailable ||
       !signedIn ||
@@ -1209,7 +1128,6 @@ export function FarmerBillPopup({
       viewMode !== "preparation" ||
       busy ||
       loading ||
-      billsFinderOpen ||
       returnsOpen ||
       settlementMode !== null ||
       editingSource !== null
@@ -1271,7 +1189,6 @@ export function FarmerBillPopup({
     viewMode,
     busy,
     loading,
-    billsFinderOpen,
     returnsOpen,
     settlementMode,
     editingSource,
@@ -1392,33 +1309,6 @@ export function FarmerBillPopup({
     setSelectedIds(selectUnbilledLineIds(rows));
     setPreview(null);
     setConfirmSummary(null);
-    setVerifiedWithFarmer(false);
-    setDirty(true);
-  }
-
-  function stepSourceDate(deltaDays: number) {
-    const base = selectedDate || workingDate || "";
-    if (!base) {
-      return;
-    }
-    setDateFilterMode("date");
-    setSelectedDate(stepIsoDate(base, deltaDays));
-    setVerifiedWithFarmer(false);
-    setDirty(true);
-  }
-
-  function resetSourceDateToToday() {
-    if (!workingDate) {
-      return;
-    }
-    setDateFilterMode("date");
-    setSelectedDate(workingDate);
-    setVerifiedWithFarmer(false);
-    setDirty(true);
-  }
-
-  function showAllSourceDates() {
-    setDateFilterMode("all");
     setVerifiedWithFarmer(false);
     setDirty(true);
   }
@@ -2277,7 +2167,13 @@ export function FarmerBillPopup({
               </div>
             </div>
           </section>
-          {canPrint ? <PrintActions documentKind="farmer_bill" documentId={issuedBill.id} /> : null}
+          {canPrint ? (
+            <PrintActions
+              documentKind="farmer_bill"
+              documentId={issuedBill.id}
+              showDiagnostics={false}
+            />
+          ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
             <div className="flex flex-wrap gap-2">
               <Button type="button" disabled title={settlementDisabledReason ?? undefined}>
@@ -2628,7 +2524,11 @@ export function FarmerBillPopup({
                 <span>Vegetables and quantities verified with the farmer</span>
               </label>
               {canPrint && verifiedWithFarmer ? (
-                <PrintActions documentKind="farmer_bill" documentId={issuedBill.id} />
+                <PrintActions
+                  documentKind="farmer_bill"
+                  documentId={issuedBill.id}
+                  showDiagnostics={false}
+                />
               ) : (
                 <p className="text-[11px] leading-4 text-muted-foreground">
                   {canPrint
@@ -2758,185 +2658,6 @@ export function FarmerBillPopup({
         ) : null}
       </Dialog>
 
-      <Dialog
-        open={billsFinderOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setBillsFinderOpen(false);
-          }
-        }}
-      >
-        <DialogContent
-          className="w-[34rem] max-w-[92vw]"
-          onEscapeKeyDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setBillsFinderOpen(false);
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>Find farmer bills</DialogTitle>
-            <DialogDescription>Filter issued farmer bills by date and farmer.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div
-                className={cn(
-                  "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
-                  isFilteringOtherDate
-                    ? "border-state-info/50 bg-state-info-bg/40"
-                    : "border-border",
-                )}
-              >
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 w-6 p-0"
-                  aria-label="Previous day in finder"
-                  disabled={busy || loading || !(selectedDate || workingDate)}
-                  onClick={() => stepSourceDate(-1)}
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
-                <Input
-                  type="date"
-                  aria-label="Finder date"
-                  className={cn(
-                    "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
-                    isFilteringOtherDate && "font-semibold text-state-info",
-                  )}
-                  value={dateFilterMode === "all" ? "" : selectedDate}
-                  disabled={busy || loading}
-                  onChange={(event) => {
-                    const nextDate = event.target.value;
-                    if (nextDate) {
-                      setDateFilterMode("date");
-                      setSelectedDate(nextDate);
-                    } else if (workingDate) {
-                      resetSourceDateToToday();
-                    }
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 w-6 p-0"
-                  aria-label="Next day in finder"
-                  disabled={busy || loading || !canStepNextDate}
-                  onClick={() => stepSourceDate(1)}
-                >
-                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
-                  disabled={
-                    busy ||
-                    loading ||
-                    !workingDate ||
-                    (dateFilterMode === "date" && !isFilteringOtherDate)
-                  }
-                  onClick={resetSourceDateToToday}
-                >
-                  Today
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className={cn(
-                    "h-8 w-[2.5rem] shrink-0 justify-center px-1.5",
-                    dateFilterMode === "all" &&
-                      "border-state-info/50 bg-state-info-bg/40 font-semibold text-state-info",
-                  )}
-                  disabled={busy || loading}
-                  onClick={showAllSourceDates}
-                >
-                  All
-                </Button>
-              </div>
-            </div>
-
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                type="text"
-                aria-label="Filter farmer bills by farmer or number"
-                placeholder="Filter by farmer name or bill number…"
-                className="h-8 pl-8 pr-8 text-xs"
-                value={billsFinderQuery}
-                onChange={(event) => setBillsFinderQuery(event.target.value)}
-              />
-              {billsFinderQuery.length > 0 ? (
-                <button
-                  type="button"
-                  aria-label="Clear bill filter"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-text-primary"
-                  onClick={() => setBillsFinderQuery("")}
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-
-            <div className="h-72 overflow-y-auto rounded-md border border-border bg-bg-base/40">
-              {dateIssuedBillsLoading ? (
-                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                  Loading farmer bills…
-                </div>
-              ) : filteredFinderBills.length === 0 ? (
-                <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
-                  {billsFinderQuery.trim().length > 0
-                    ? "No matching farmer bills."
-                    : sourceDateFilter
-                      ? `No farmer bills on ${sourceDateFilter}.`
-                      : "No issued farmer bills."}
-                </div>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {filteredFinderBills.map((bill) => (
-                    <li key={bill.id}>
-                      <button
-                        type="button"
-                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs tabular-nums transition-colors hover:bg-bg-selected"
-                        disabled={busy || loading}
-                        onClick={() => void openIssuedBillById(bill.id)}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="shrink-0 rounded-sm border border-border bg-bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-text-primary">
-                            {bill.billNumber}
-                          </span>
-                          <span className="truncate font-medium text-text-primary">
-                            {bill.farmerDisplayName}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="text-[11px] text-muted-foreground">
-                            {shortPaymentStatusLabel(bill.paymentStatus)}
-                          </span>
-                          <span className="font-semibold text-text-primary">
-                            {formatDashboardMoney(bill.totalFarmerReceivesMinor)}
-                          </span>
-                        </div>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
       <div className={`${POPUP_COLUMNS} grid-cols-[minmax(0,1fr)_13.5rem]`}>
         <div className={`${POPUP_COLUMN} gap-2`}>
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 rounded-lg border border-border border-t-2 [border-top-color:var(--brand-leaf)] bg-bg-surface px-3 py-1.5 shadow-[0_1px_2px_rgb(16_47_70_/_0.05)]">
@@ -3028,7 +2749,7 @@ export function FarmerBillPopup({
             </section>
 
             <header
-              className="flex shrink-0 items-center gap-1.5 border-l border-border pl-3"
+              className="flex shrink-0 items-center gap-2 border-l border-border pl-3"
               aria-label="Farmer bill details"
             >
               <span
@@ -3037,113 +2758,12 @@ export function FarmerBillPopup({
               >
                 Not Issued
               </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Label htmlFor={`${baseId}-source-date`} className="sr-only">
-                  Source date
-                </Label>
-                <div
-                  className={cn(
-                    "inline-flex h-8 shrink-0 items-center rounded-md border bg-bg-surface px-0.5",
-                    isFilteringOtherDate
-                      ? "border-state-info/50 bg-state-info-bg/40"
-                      : "border-border",
-                  )}
-                >
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 w-6 p-0"
-                    aria-label="Previous day"
-                    disabled={mutationsBlocked || !(selectedDate || workingDate)}
-                    onClick={() => stepSourceDate(-1)}
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                  <Input
-                    id={`${baseId}-source-date`}
-                    type="date"
-                    aria-label="Source date"
-                    className={cn(
-                      "h-6 w-[7.75rem] border-0 bg-transparent px-1 text-xs tabular-nums shadow-none focus-visible:ring-0",
-                      isFilteringOtherDate && "font-semibold text-state-info",
-                    )}
-                    value={dateFilterMode === "all" ? "" : selectedDate}
-                    disabled={mutationsBlocked}
-                    onChange={(event) => {
-                      const nextDate = event.target.value;
-                      if (nextDate) {
-                        setDateFilterMode("date");
-                        setSelectedDate(nextDate);
-                        setVerifiedWithFarmer(false);
-                        setDirty(true);
-                      } else if (workingDate) {
-                        resetSourceDateToToday();
-                      }
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 w-6 p-0"
-                    aria-label="Next day"
-                    disabled={mutationsBlocked || !canStepNextDate}
-                    onClick={() => stepSourceDate(1)}
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="h-8 w-[3.25rem] shrink-0 justify-center px-1.5"
-                  disabled={
-                    mutationsBlocked ||
-                    !workingDate ||
-                    (dateFilterMode === "date" && !isFilteringOtherDate)
-                  }
-                  onClick={resetSourceDateToToday}
-                >
-                  Today
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className={cn(
-                    "h-8 w-[2.5rem] shrink-0 justify-center px-1.5",
-                    dateFilterMode === "all" &&
-                      "border-state-info/50 bg-state-info-bg/40 font-semibold text-state-info",
-                  )}
-                  disabled={mutationsBlocked}
-                  onClick={showAllSourceDates}
-                >
-                  All
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="h-8 w-[4.75rem] shrink-0 justify-center gap-1 px-1.5"
-                  aria-label="Find farmer bills"
-                  disabled={busy || loading}
-                  onClick={() => {
-                    setBillsFinderQuery(farmer?.displayName ?? "");
-                    setBillsFinderOpen(true);
-                  }}
-                >
-                  <FileText
-                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span>Bills</span>
-                  <span className="rounded-sm bg-state-neutral-bg px-1 font-mono text-[10px] font-semibold tabular-nums text-text-primary">
-                    {dateIssuedBills.length}
-                  </span>
-                </Button>
-              </div>
+              <time
+                dateTime={workingDate || undefined}
+                className="font-mono text-[11px] tabular-nums leading-none text-muted-foreground"
+              >
+                {workingDate || "—"}
+              </time>
             </header>
           </div>
 

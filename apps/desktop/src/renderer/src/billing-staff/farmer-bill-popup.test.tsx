@@ -617,7 +617,7 @@ describe("FarmerBillPopup auto working farmer bill", () => {
     expect(screen.getByRole("button", { name: "Issue Bill" })).toBeEnabled();
   });
 
-  it("supports zero-shift source date controls (Previous day, All, Today)", async () => {
+  it("keeps a read-only working date and no in-bill date filter", async () => {
     const { listSales } = stubBridges({
       summary: {
         farmerId: "farmer-1",
@@ -638,28 +638,19 @@ describe("FarmerBillPopup auto working farmer bill", () => {
 
     await screen.findByLabelText("Select source line-1");
 
-    const todayBtn = screen.getByRole("button", { name: "Today" });
-    expect(todayBtn).toBeDisabled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    const details = screen.getByLabelText("Farmer bill details");
+    expect(within(details).getByText("Not Issued")).toBeInTheDocument();
+    expect(within(details).getByText("2026-12-09")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Source date")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Previous day" })).toBeNull();
+    expect(within(details).queryByRole("button", { name: "Today" })).toBeNull();
+    expect(within(details).queryByRole("button", { name: "All" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Find farmer bills" })).toBeNull();
     await waitFor(() => {
       expect(listSales).toHaveBeenCalledWith(
         expect.objectContaining({
-          businessDateFrom: "2026-12-08",
-          businessDateTo: "2026-12-08",
-        }),
-      );
-    });
-    expect(todayBtn).toBeEnabled();
-
-    fireEvent.click(
-      within(screen.getByLabelText("Farmer bill details")).getByRole("button", { name: "All" }),
-    );
-    await waitFor(() => {
-      expect(listSales).toHaveBeenCalledWith(
-        expect.objectContaining({
-          businessDateFrom: undefined,
-          businessDateTo: undefined,
+          businessDateFrom: "2026-12-09",
+          businessDateTo: "2026-12-09",
         }),
       );
     });

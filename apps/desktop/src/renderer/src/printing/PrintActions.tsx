@@ -20,16 +20,24 @@ type AttemptSummary = {
   reprintReason: string | null;
 };
 
+const WINDOWS_ACCEPTED_STATUS =
+  "Accepted by the Windows print system. This is not proof that paper physically printed.";
+const PRINTER_NOT_CONFIGURED_STATUS =
+  "Printer is not configured. Open Settings to choose a printer.";
+
 export function PrintActions({
   documentKind,
   documentId,
   statementSnapshotToken,
+  showDiagnostics = true,
 }: {
   documentKind: PrintDocumentKind;
   documentId: string;
   statementSnapshotToken?: string;
+  showDiagnostics?: boolean;
 }) {
   const [config, setConfig] = useState<PrinterConfig | null>(null);
+  const [configLoaded, setConfigLoaded] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reprintReason, setReprintReason] = useState("");
@@ -46,13 +54,17 @@ export function PrintActions({
     const configResult = await api.getConfig();
     if (configResult.ok) {
       setConfig((configResult.data as PrinterConfig | null) ?? null);
+      setConfigLoaded(true);
+    }
+    if (!showDiagnostics) {
+      return;
     }
     const history = await api.listAttempts({ documentKind, documentId, limit: 5 });
     if (history.ok) {
       const data = history.data as { attempts?: AttemptSummary[] };
       setAttempts(data.attempts ?? []);
     }
-  }, [documentKind, documentId]);
+  }, [documentKind, documentId, showDiagnostics]);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,6 +87,10 @@ export function PrintActions({
       }
       if (configResult.ok) {
         setConfig((configResult.data as PrinterConfig | null) ?? null);
+        setConfigLoaded(true);
+      }
+      if (!showDiagnostics) {
+        return;
       }
       const history = await api.listAttempts({ documentKind, documentId, limit: 5 });
       if (cancelled) {
@@ -88,7 +104,7 @@ export function PrintActions({
     return () => {
       cancelled = true;
     };
-  }, [documentKind, documentId]);
+  }, [documentKind, documentId, showDiagnostics]);
 
   async function runPreview(): Promise<void> {
     const api = window.polivoPrint;
@@ -137,9 +153,7 @@ export function PrintActions({
     }
     const data = result.data as { outcome?: string };
     if (data.outcome === "accepted_by_print_system") {
-      setStatus(
-        "Accepted by the Windows print system. This is not proof that paper physically printed.",
-      );
+      setStatus(showDiagnostics ? WINDOWS_ACCEPTED_STATUS : null);
     } else if (data.outcome === "outcome_unknown") {
       setStatus(
         "Print outcome unknown. Check the printer and Windows queue before requesting another copy.",
@@ -152,18 +166,26 @@ export function PrintActions({
     await refresh();
   }
 
+  const printerMissing = configLoaded && config === null;
+  const visibleStatus =
+    status ?? (!showDiagnostics && printerMissing ? PRINTER_NOT_CONFIGURED_STATUS : null);
+
   return (
     <section className="space-y-2 rounded-md border border-border p-3" aria-label="Print actions">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-sm">
-          <p>
-            Printer:{" "}
-            <strong>{config?.displayLabel ?? config?.printerSystemName ?? "Not configured"}</strong>
-          </p>
-          <p className="text-muted-foreground">
-            Paper profile: {config?.paperProfile ?? "—"} · Explicit Print only (no auto-print)
-          </p>
-        </div>
+        {showDiagnostics ? (
+          <div className="text-sm">
+            <p>
+              Printer:{" "}
+              <strong>
+                {config?.displayLabel ?? config?.printerSystemName ?? "Not configured"}
+              </strong>
+            </p>
+            <p className="text-muted-foreground">
+              Paper profile: {config?.paperProfile ?? "—"} · Explicit Print only (no auto-print)
+            </p>
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => void runPreview()}>
             Preview
@@ -195,8 +217,8 @@ export function PrintActions({
           </Button>
         </div>
       ) : null}
-      {status ? <p className="text-sm text-muted-foreground">{status}</p> : null}
-      {attempts.length > 0 ? (
+      {visibleStatus ? <p className="text-sm text-muted-foreground">{visibleStatus}</p> : null}
+      {showDiagnostics && attempts.length > 0 ? (
         <ul className="space-y-1 text-xs text-muted-foreground">
           {attempts.map((attempt) => (
             <li key={attempt.id}>

@@ -650,7 +650,11 @@ export function BillToBillAllocation({
           </div>
         </div>
         {canPrint ? (
-          <PrintActions documentKind="payment_receipt" documentId={resultPayment.paymentId} />
+          <PrintActions
+            documentKind="payment_receipt"
+            documentId={resultPayment.paymentId}
+            showDiagnostics={false}
+          />
         ) : (
           <p className="text-sm text-muted-foreground">
             Print requires documents.print. Financial status is independent of print status.

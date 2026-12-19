@@ -2668,7 +2668,13 @@ export function BuyerBillPopup({
             </div>
           </div>
         </section>
-        {canPrint ? <PrintActions documentKind="buyer_bill" documentId={postedBill.id} /> : null}
+        {canPrint ? (
+          <PrintActions
+            documentKind="buyer_bill"
+            documentId={postedBill.id}
+            showDiagnostics={false}
+          />
+        ) : null}
         {outstandingMinor !== null && outstandingMinor > 0 ? (
           <AmountReceivedControl
             id={`${baseId}-received-today`}
